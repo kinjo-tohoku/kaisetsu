@@ -76,6 +76,13 @@ class RefineWorker(QObject):
         if self._cancel:
             raise RefinementCancelled()
 
+    def _on_step_started(self, step: Any) -> None:
+        self._step_name = step.name
+        self.progress.emit(f"[{step.name}] 開始")
+        self.step_started.emit(step.name)
+        if self._cancel:
+            raise RefinementCancelled()
+
     def _on_step_done(self, step: Any, fit: Any) -> None:
         rf = self.project.rfactors()["total"]
         label = "Rw" if self.project.pdf_datasets and not self.project.histograms else "Rwp"
@@ -88,20 +95,16 @@ class RefineWorker(QObject):
     def run(self) -> None:
         try:
             if self.recipe is not None:
-                # 段階ごとに走らせ、段階名を途中経過に出す
-                self.project.fix_all()
-                for step in self.recipe.steps:
-                    self._step_name = step.name
-                    self.progress.emit(f"[{step.name}] 開始")
-                    self.step_started.emit(step.name)
-                    Recipe(self.recipe.name, [step]).run(
-                        self.project,
-                        reset=False,
-                        progress=self._on_step_done,
-                        iteration_progress=self._on_iteration,
-                    )
-                    if self._cancel:
-                        raise RefinementCancelled()
+                # レシピ全体を 1 回で走らせる。段階ごとに別の Recipe を作って走らせると、位置補正の
+                # 試行が戻す「開始時の値」と Le Bail の初期化が段階ごとになり、同じ標準手順でも
+                # CLI と結果が変わっていた(レビュー 2026-10-18 M3)。段階名は step_started で出す
+                self.recipe.run(
+                    self.project,
+                    reset=True,
+                    progress=self._on_step_done,
+                    iteration_progress=self._on_iteration,
+                    step_started=self._on_step_started,
+                )
                 self._step_name = ""
             else:
                 self.project.refine(max_cycles=self.max_cycles, progress=self._on_iteration)

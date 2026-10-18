@@ -200,6 +200,9 @@ def _contribution_to_dict(pc: PhaseContribution) -> dict[str, Any]:
         "sh_coefficients": (
             None if pc.sh_coefficients is None else [float(v) for v in pc.sh_coefficients]
         ),
+        # Le Bail / Pawley の表に無い反射(格子が動いて新しく現れた)に使う |F|²。保存しないと
+        # 読み込み後は既定の 1.0 に戻っていた(レビュー 2026-10-18 その他)
+        "f2_default": float(pc.f2_default),
     }
 
 
@@ -399,6 +402,7 @@ def project_from_dict(d: dict[str, Any]) -> Project:
             pc.extinction = float(cd.get("extinction", 0.0))
             if cd.get("sh_coefficients") is not None:
                 pc.sh_coefficients = np.asarray(cd["sh_coefficients"], dtype=float)
+            pc.f2_default = float(cd.get("f2_default", 1.0))
     for gd in d.get("pdf_datasets", []):
         dd = gd["data"]
         pdata = PDFData(

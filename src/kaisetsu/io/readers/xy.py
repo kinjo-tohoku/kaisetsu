@@ -55,11 +55,18 @@ def parse_xy_text(text: str, name: str, path: str = "") -> PowderData:
         line = raw.strip()
         if not line or line[0] in "#!/;'":
             continue
-        parts = [t for t in _SPLIT.split(line) if t]
-        try:
-            vals = [float(t) for t in parts[:3]]
-        except ValueError:
-            continue  # ヘッダ行
+        # 先頭から数値の続く分(3 列まで)を使う。行末のコメント("10.0 100 # 注")や 4 列目以降の
+        # 文字で行ごと捨てない(レビュー 2026-10-18 その他)。先頭が数値でなければヘッダ行
+        vals: list[float] = []
+        for t in _SPLIT.split(line):
+            if not t:
+                continue
+            try:
+                vals.append(float(t))
+            except ValueError:
+                break
+            if len(vals) == 3:
+                break
         if len(vals) < 2:
             continue
         xs.append(vals[0])

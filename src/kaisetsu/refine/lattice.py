@@ -477,15 +477,21 @@ def refine_lattice_batch(
     *,
     progress: Callable[[str], None] | None = None,
     keep_projects: bool = False,
+    cancel: Callable[[], bool] | None = None,
     **kwargs: object,
 ) -> LatticeBatch:
     """複数のデータ(マッピング、その場測定)を同じ条件で順に処理する。
 
     kwargs は `refine_lattice` に渡す(x_min, x_max, n_background, position, widths, names)。
+    cancel が真を返したら、次のデータに移る前に止めて途中までの結果を返す(GUI の中止)。
     """
     phases = _load_structures(structures, kwargs.pop("names", None))  # type: ignore[arg-type]
     batch = LatticeBatch()
     for p in paths:
+        if cancel is not None and cancel():
+            if progress is not None:
+                progress("中止しました(途中までの結果を返します)")
+            break
         res = refine_lattice(
             p,
             [st for _, st in phases],

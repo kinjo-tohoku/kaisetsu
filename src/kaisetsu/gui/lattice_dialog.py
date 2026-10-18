@@ -88,6 +88,11 @@ class _LatticeWorker(QObject):
         self.instrument = instrument
         self.sample = sample
         self.options = options
+        self._cancel = False
+
+    def cancel(self) -> None:
+        """次のデータに移る前に止める(処理中のデータは最後まで走る)。"""
+        self._cancel = True
 
     def run(self) -> None:
         try:
@@ -98,6 +103,7 @@ class _LatticeWorker(QObject):
                 self.sample,
                 progress=self.progress.emit,
                 keep_projects=len(self.paths) <= 20,
+                cancel=lambda: self._cancel,
                 **self.options,
             )
             n_ok = sum(1 for r in batch.results if r.ok)
@@ -170,13 +176,13 @@ class LatticeDialog(QDialog):
         g_opt = QGroupBox("精密化の条件")
         v_opt = QVBoxLayout(g_opt)
         row1 = QHBoxLayout()
-        self.use_range = QCheckBox("範囲を限る 2θ")
+        self.use_range = QCheckBox("範囲を限る(2θ [deg]、TOF は [μs])")
         self.x_min = QDoubleSpinBox()
-        self.x_min.setRange(0.0, 180.0)
+        self.x_min.setRange(0.0, 1.0e6)  # TOF の μs も入るように(レビュー 2026-10-18 その他)
         self.x_min.setDecimals(3)
         self.x_min.setValue(2.0)
         self.x_max = QDoubleSpinBox()
-        self.x_max.setRange(0.0, 180.0)
+        self.x_max.setRange(0.0, 1.0e6)
         self.x_max.setDecimals(3)
         self.x_max.setValue(40.0)
         row1.addWidget(self.use_range)
@@ -406,7 +412,11 @@ class LatticeDialog(QDialog):
 
     def closeEvent(self, event) -> None:  # type: ignore[no-untyped-def]
         if self._thread is not None and self._thread.isRunning():
-            self._thread.wait(10000)
+            # 解析中に閉じたら中止を頼んで待つ(以前は頼まずに 10 秒待って閉じていたので、
+            # 多数のデータを処理中だとスレッドが走ったまま破棄された。レビュー 2026-10-18 その他)
+            if self._worker is not None:
+                self._worker.cancel()
+            self._thread.wait(60000)
         event.accept()
 
 

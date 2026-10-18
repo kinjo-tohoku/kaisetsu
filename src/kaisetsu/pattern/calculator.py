@@ -271,21 +271,6 @@ def window_size_message(
     )
 
 
-def peak_window(
-    pos: float, fwhm: float, s_l: float, h_l: float, low_fwhm: float, high_fwhm: float
-) -> tuple[float, float]:
-    """ピークを計算する 2θ 範囲(GSAS-II と同じ規則: 低角側 50 幅 + 軸発散分、高角側 75 幅)。
-
-    幅には Γ_G + Γ_L(TCH の全 FWHM より少し大きい)を使う。GSAS-II と同じ。
-    """
-    fwhm = max(fwhm, 1e-4)
-    lo = low_fwhm * (fwhm + (s_l + h_l) * abs(math.cos(math.radians(pos))))
-    hi = high_fwhm * fwhm
-    if pos > 90.0:
-        lo, hi = hi, lo
-    return pos - lo, pos + hi
-
-
 def calculate_pattern(
     x: npt.ArrayLike,
     phases: Sequence[PhaseContribution],
@@ -406,7 +391,10 @@ def calculate_pattern(
             fwhm = np.array(
                 [tch_fwhm_eta(float(a), float(b))[0] for a, b in zip(fg, fl, strict=True)]
             )
-            # ピーク窓(GSAS-II と同じ規則)をまとめて決め、全ピークを一括計算する
+            # ピーク窓(GSAS-II と同じ規則: 低角側 50 幅 + 軸発散分、高角側 75 幅。90° を越えたら
+            # 入れ替え。幅は Γ_G + Γ_L で TCH の全 FWHM より少し大きい)をまとめて決め、全ピークを
+            # 一括計算する。この式はここだけにある(以前あった同じ式の関数 peak_window は未使用の
+            # 二重実装だったので外した。レビュー 2026-10-18 その他)
             pos_safe = np.where(ok, pos, 0.0)
             width = np.maximum(fg + fl, 1e-4)
             lo_w = window_fwhm[0] * (

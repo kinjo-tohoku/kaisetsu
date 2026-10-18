@@ -3,6 +3,15 @@
 from __future__ import annotations
 
 
+class InvalidLatticeError(ValueError):
+    """格子定数の組が実在する単位胞にならない(長さが正でない、角度の組で体積が正にならない)。
+
+    `Lattice` の検証が投げる。最小二乗の試行点(三斜晶の角度が上下限の端)で起こり得るので、
+    `kaisetsu.refine.lsq` の残差評価は `PatternSizeError` と同じく「その試行点は不可」として
+    扱い、精密化自体は続ける(レビュー 2026-10-18 M1)。
+    """
+
+
 class PatternSizeError(ValueError):
     """パターン計算が大きすぎる(hkl の候補やピーク窓の点数が上限を超えた)。
 

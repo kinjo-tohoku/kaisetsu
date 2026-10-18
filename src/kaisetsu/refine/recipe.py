@@ -112,8 +112,15 @@ class Recipe:
         reset: bool = True,
         progress: Callable[[Step, FitResult], None] | None = None,
         iteration_progress: Callable[[int, float], None] | None = None,
+        step_started: Callable[[Step], None] | None = None,
     ) -> list[FitResult]:
-        """レシピを順に実行する。reset=True なら最初に全パラメータを固定に戻す。"""
+        """レシピを順に実行する。reset=True なら最初に全パラメータを固定に戻す。
+
+        step_started は各段階の最初に呼ぶ(GUI が段階名を途中経過に出すため)。GUI も含めて
+        レシピは必ずこの 1 回の呼び出しで最後まで走らせる。段階ごとに別の Recipe を作ると、
+        位置補正の試行が戻す「開始時の値」(`_position_start`)と Le Bail の初期化が段階ごとに
+        なって、同じ標準手順でも CLI と GUI で結果が変わる(レビュー 2026-10-18 M3)。
+        """
         from kaisetsu.refine.project import LE_BAIL_UPDATE_MAX
 
         if reset:
@@ -127,6 +134,8 @@ class Recipe:
         lb_initialized = False
         results: list[FitResult] = []
         for step in self.steps:
+            if step_started is not None:
+                step_started(step)
             if step.kind == "cell_scan":
                 # 格子定数が谷の外のまま Le Bail の強度を抽出すると意味の無い表になるので、
                 # 走査は抽出の初期化より前に走らせる
@@ -564,7 +573,7 @@ class Recipe:
         for n in all_pos:
             project.fix(n)
         project.vary(*best.names)
-        project.params.set_esd(best.fit.esd)
+        project.params.set_esd(best.fit.esd, best.fit.covariance)
         project.last_fit = best.fit
         shown = "、".join(
             f"{t.label} χ² = {t.chi2:.4f}(Rwp {100 * t.rwp:.2f}%"

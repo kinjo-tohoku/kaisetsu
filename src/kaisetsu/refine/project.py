@@ -33,6 +33,7 @@ from __future__ import annotations
 import copy
 import logging
 import math
+import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from functools import partial
@@ -101,6 +102,8 @@ SIZE_START_UM = 1.0
 #: 結晶子サイズがこれ未満 [μm] まで小さくなったら診断で知らせる(2 nm。幅のモデルが疑わしい)
 SIZE_COLLAPSE_UM = 2e-3
 _XYZ = ("x", "y", "z")
+#: 相の名前に使えない予約語(ヒストグラム側のパラメータ名の接頭辞・R 因子の辞書のキーと重なる)
+_RESERVED_PHASE_NAME = re.compile(r"^(bkg|inst|sample|total|hump\d*|h\d+|g\d+)$")
 
 
 def _attr_setter(obj: object, attr: str) -> Callable[[float], None]:
@@ -404,8 +407,20 @@ class Project:
         name = name or structure.name or f"phase{len(self.phases) + 1}"
         if name in self.phases:
             raise ValueError(f"相の名前が重複しています: {name}")
-        if ":" in name:
-            raise ValueError("相の名前に ':' は使えません")
+        # パラメータ名は "相:サイト:x" / "h0:相:scale" のようにコロンで区切り、レシピは
+        # "h*:bkg:*" のようなパターンで選ぶので、区切りとパターン文字は使えない。bkg や h0 の
+        # ような予約語を相の名前にすると "h0:bkg:scale" が背景と誤判定されて精密化が落ちる
+        # (レビュー 2026-10-18 その他)
+        if not name.strip() or any(ch in name for ch in ":*?[]"):
+            raise ValueError(
+                f"相の名前 {name!r} は使えません(':' とパターン文字 * ? [ ] は不可、空も不可)。"
+                "別の名前を付けてください"
+            )
+        if _RESERVED_PHASE_NAME.match(name):
+            raise ValueError(
+                f"相の名前 {name!r} はパラメータ名の予約語(bkg、inst、sample、total、hump0…、"
+                "h0…、g0…)と重なるので使えません。別の名前を付けてください"
+            )
         entry = PhaseEntry(name=name, structure=structure, le_bail=le_bail)
         entry._cell = structure.lattice.parameters.copy()
         self.phases[name] = entry
@@ -540,6 +555,15 @@ class Project:
             qmin = float(q0) if isinstance(q0, int | float) else 0.0
         if lorch is None:
             lorch = bool(data.metadata.get("lorch", False)) if own else False
+        r_lo = max(float(data.r[0]), 1.0) if r_min is None else float(r_min)
+        r_hi = float(data.r[-1]) if r_max is None else float(r_max)
+        if not r_hi > r_lo:
+            # 逆順のまま受けると mask が空になり、Rw = nan のまま精密化で初めて止まる
+            # (レビュー 2026-10-18 その他)
+            raise ValueError(
+                f"PDF のフィット範囲が不正です(r_min = {r_lo:g} Å、r_max = {r_hi:g} Å)。"
+                "r_max は r_min より大きくしてください"
+            )
         g = PDFEntry(
             name=name or data.name or f"g{len(self.pdf_datasets)}",
             data=data,
@@ -550,8 +574,8 @@ class Project:
             qbroad=qbroad,
             lorch=lorch,
             phases={n: PDFPhase(self.phases[n].structure) for n in names},
-            r_min=max(float(data.r[0]), 1.0) if r_min is None else r_min,
-            r_max=float(data.r[-1]) if r_max is None else r_max,
+            r_min=r_lo,
+            r_max=r_hi,
             weight_factor=weight_factor,
         )
         self.pdf_datasets.append(g)
@@ -718,9 +742,26 @@ class Project:
             if p.initial is None:
                 p.initial = p.value
         self.params = ps
+        self._invalidate_results()
         return ps
 
+    def _invalidate_results(self) -> None:
+        """直近の計算パターン(`HistogramEntry.result` / `PDFEntry.result`)を捨てる。
+
+        `rfactors()` は result があればそれを使うので、モデルを変えた(パラメータの作り直し、
+        値の復元)後に、表示していないヒストグラムの Rwp・χ² が古いまま返っていた
+        (レビュー 2026-10-18 M4)。
+        """
+        for h in self.histograms:
+            h.result = None
+        for g in self.pdf_datasets:
+            g.result = None
+
     def _build_phase_params(self, ps: ParameterSet, ph: PhaseEntry) -> None:
+        # 表や API で格子定数を変えた(set_cell)直後に、計算を挟まずに相やヒストグラムを足すと、
+        # 下の `ph._cell = st.lattice.parameters.copy()` が同期前の格子で上書きして編集が消えて
+        # いた(レビュー 2026-10-18 H2)。先に structure.lattice へ書き込んでから作り直す
+        ph.sync()
         st = ph.structure
         pre = ph.name
         # 格子
@@ -856,6 +897,18 @@ class Project:
                 [-1.0] * (len(group) - 1),
                 total,
             )
+            # 従属側(最後の種)の占有率は最小二乗の変数ではないので上下限 [0, 1] が効かず、
+            # 主側が 1 まで動くと負になっていた(レビュー 2026-10-18 H3)。主側の上下限を
+            # 「従属側が 0〜1 に収まる範囲」に狭める。2 種なら厳密、3 種以上は各主側の上限だけ
+            # (和の条件は 1 変数の上下限では書けないので diagnostics で知らせる)
+            for site in group[:-1]:
+                m = ps[f"{pre}:{site.label}:occ"]
+                lo = max(m.min, total - 1.0) if len(group) == 2 else m.min
+                hi = min(m.max, total)
+                if hi - lo > 1e-9:
+                    m.min, m.max = lo, hi
+                else:
+                    m.locked = True
 
     def _build_tof_inst_params(self, ps: ParameterSet, pre: str, inst: TOFInstrument) -> None:
         spec: list[tuple[str, str, float, float, float, str, str]] = [
@@ -1010,6 +1063,9 @@ class Project:
                 )
             )
         span = float(h.data.x[-1] - h.data.x[0])
+        # ハンプの中心・幅は x 軸の単位(2θ は deg、TOF は μs)。刻みも x の幅に合わせる
+        xunit = "μs" if isinstance(h.instrument, TOFInstrument) else "deg"
+        xstep = max(1e-4 * span, 1e-3)
         for k, hmp in enumerate(h.humps):
             hpre = f"{pre}:hump{k}"
             ps.add(
@@ -1018,9 +1074,9 @@ class Project:
                     hmp.center,
                     min=float(h.data.x[0]) - span,
                     max=float(h.data.x[-1]) + span,
-                    step=1e-2,
+                    step=xstep,
                     setter=_attr_setter(hmp, "center"),
-                    unit="deg",
+                    unit=xunit,
                     description=f"非晶質ハンプ {k} の中心",
                 )
             )
@@ -1030,9 +1086,9 @@ class Project:
                     hmp.fwhm,
                     min=0.1,
                     max=4.0 * span,
-                    step=1e-2,
+                    step=xstep,
                     setter=_attr_setter(hmp, "fwhm"),
-                    unit="deg",
+                    unit=xunit,
                     description=f"非晶質ハンプ {k} の半値全幅",
                 )
             )
@@ -1296,6 +1352,7 @@ class Project:
                 names.append(p.name)
         self.params.evaluate_ties()
         self.params.apply_all()
+        self._invalidate_results()
         if names:
             self.last_fit = None
         return names
@@ -1542,7 +1599,10 @@ class Project:
         最小二乗のあとにもう一度回す。le_bail_cycles > 0 ならその回数だけ繰り返し、
         0 なら Rwp の改善が LE_BAIL_AUTO_TOL 未満になるまで(最大 LE_BAIL_AUTO_CYCLES 回)
         繰り返す。終わったときの計算パターン(`HistogramEntry.result`)は更新後の強度で
-        計算し直してあるので、Rwp と図は返り値の最小二乗と同じ強度を見ている。
+        計算し直してあるので、Rwp と図は返り値の最小二乗と同じ強度を見ている。返り値の
+        `FitResult.chi2` と esd は最後の最小二乗の時点の値(その後の分配更新で `rfactors()` の
+        χ² とはわずかにずれる。PbSO4 の Le Bail で 37.27 と 37.16)。esd は最小二乗の
+        ヤコビアンから決まるものなので、こちらは更新しない(レビュー 2026-10-18 その他)。
         analytic_jacobian が真なら、背景・スケール・構造パラメータの微分を半解析的に求める
         (`kaisetsu.refine.jacobian`)。Pawley 相があるときは数値微分に戻す。
         """
@@ -1673,6 +1733,10 @@ class Project:
         hists = range(len(self.histograms)) if hist is None else [hist]
         for i in hists:
             h = self.histograms[i]
+            if phase not in h.contributions:
+                # その相を含まないヒストグラム(add_histogram(phases=...) で限った。レビュー
+                # 2026-10-18 M5)
+                continue
             pc = h.contributions[phase]
             ph.sync()
             from kaisetsu.reflections.hkl import generate_reflections
@@ -1794,7 +1858,9 @@ class Project:
 
         R_exp と χ² の自由度は、ヒストグラムごとの値でもプロジェクト全体の変数の数で引く
         (FullProf の多パターン精密化と同じ約束。複数ヒストグラムではヒストグラムごとの χ² が
-        少し小さめに出る。Rwp は自由度を含まないので影響しない)。
+        少し小さめに出る。Rwp は自由度を含まないので影響しない)。ヒストグラムごとの値には
+        `weight_factor`(ヒストグラム間の相対重み)を掛けない(そのデータ単独の統計として読める
+        ように)。"total" だけが重み付きで、最小二乗が最小化している量と同じ。
         """
         n_par = len(self.params.free())
         out: dict[str, RFactors] = {}
@@ -1914,6 +1980,13 @@ class Project:
                 notes.append(
                     f"{p.name} が大きすぎます({p.value:.3f} Å²)。"
                     "そのサイトの元素や占有率、初期モデルの空間群を疑ってください。"
+                )
+        for p in ps:
+            if p.tie is not None and p.name.endswith(":occ") and not -1e-6 <= p.value <= 1.0 + 1e-6:
+                # 混合サイト(3 種以上)の従属側は上下限で守れない(_build_phase_params の注記)
+                notes.append(
+                    f"{p.name} が占有率の範囲 0〜1 の外({p.value:.4f})です。同じ位置の他の種の"
+                    "占有率が大きすぎます。和が合うように初期値を見直すか、どれかを固定してください。"
                 )
         notes.extend(self._uiso_outliers())
         for p in ps.free():

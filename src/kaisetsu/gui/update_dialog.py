@@ -173,6 +173,8 @@ class UpdateDialog(QDialog):
         self.installer_path: Path | None = None
         self._thread: QThread | None = None
         self._worker: _DownloadWorker | None = None
+        #: 閉じた後に届いたダウンロード完了でインストーラを起動しないための印
+        self._closed = False
         self.setWindowTitle(tr("更新の確認"))
         self.resize(640, 520)
         layout = QVBoxLayout(self)
@@ -285,6 +287,10 @@ class UpdateDialog(QDialog):
             self.status.setText(f"ダウンロード中: {done / 1e6:.0f} MB")
 
     def _on_downloaded(self, ok: bool, message: str, path: str) -> None:
+        if self._closed:
+            # ダイアログを閉じた(中止した)あとに完了が届いた: 中止したつもりでインストーラが
+            # 起動しないようにする(レビュー 2026-10-18 その他)
+            return
         self.install_btn.setText(tr("ダウンロードしてインストール"))
         self.skip_btn.setEnabled(True)
         self.later_btn.setEnabled(True)
@@ -327,6 +333,7 @@ class UpdateDialog(QDialog):
             app.closeAllWindows()
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        self._closed = True
         if self._thread is not None and self._thread.isRunning():
             if self._worker is not None:
                 self._worker.cancel()

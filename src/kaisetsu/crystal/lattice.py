@@ -17,6 +17,8 @@ from enum import StrEnum
 import numpy as np
 import numpy.typing as npt
 
+from kaisetsu.errors import InvalidLatticeError
+
 FloatArray = npt.NDArray[np.float64]
 
 
@@ -51,13 +53,19 @@ class Lattice:
     def __post_init__(self) -> None:
         for name in ("a", "b", "c"):
             if getattr(self, name) <= 0:
-                raise ValueError(f"格子定数 {name} は正でなければなりません: {getattr(self, name)}")
+                raise InvalidLatticeError(
+                    f"格子定数 {name} は正でなければなりません: {getattr(self, name)}"
+                )
         for name in ("alpha", "beta", "gamma"):
             v = getattr(self, name)
             if not 0.0 < v < 180.0:
-                raise ValueError(f"軸角 {name} は 0° と 180° の間でなければなりません: {v}")
+                raise InvalidLatticeError(
+                    f"軸角 {name} は 0° と 180° の間でなければなりません: {v}"
+                )
         if self.volume <= 0.0 or not math.isfinite(self.volume):
-            raise ValueError("この格子定数の組では実在する単位胞になりません(体積が正になりません)")
+            raise InvalidLatticeError(
+                "この格子定数の組では実在する単位胞になりません(体積が正になりません)"
+            )
 
     # ------------------------------------------------------------------
     # 構築ヘルパー
@@ -222,8 +230,9 @@ class Lattice:
         if system is CrystalSystem.HEXAGONAL:
             return Lattice(a, a, c, 90.0, 90.0, 120.0)
         if system is CrystalSystem.TRIGONAL:
-            # 六方軸設定を既定とする。菱面体軸は rhombohedral() を使う。
-            if abs(ga - 120.0) < 1e-6 or abs(al - 90.0) < 1e-6:
+            # 六方軸設定を既定とする。菱面体軸は rhombohedral() を使う。判定の許容差は
+            # Project の lattice_constraint と同じ 1e-3°(丸めた 119.99° でも六方軸と見る)
+            if abs(ga - 120.0) < 1e-3 or abs(al - 90.0) < 1e-3:
                 return Lattice(a, a, c, 90.0, 90.0, 120.0)
             return Lattice(a, a, a, al, al, al)
         if system is CrystalSystem.MONOCLINIC:

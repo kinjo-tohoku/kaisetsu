@@ -93,9 +93,18 @@ class PDFDataDialog(QDialog):
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
-        buttons.accepted.connect(self.accept)
+        buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
+
+    def _accept(self) -> None:
+        # 逆順のまま通すと mask が空で Rw = nan になり、精密化で初めて止まる(レビュー 2026-10-18)
+        if not self.r_max.value() > self.r_min.value():
+            QMessageBox.warning(
+                self, "PDF データの条件", "フィット範囲は r_min < r_max にしてください"
+            )
+            return
+        self.accept()
 
     def values(self) -> dict[str, object]:
         return {
@@ -222,7 +231,22 @@ class TransformDialog(QDialog):
         self._fq = self.plot_fq.plot([], [], pen=pg.mkPen("r"), name="補正後")
         self._poly = self.plot_fq.plot([], [], pen=pg.mkPen("g", width=1), name="多項式")
         self._gr = self.plot_gr.plot([], [], pen=pg.mkPen("k"))
+        # 条件やファイルを変えたらプレビューの結果を捨てる(OK は作り直す)。以前は試料 A で変換 →
+        # 試料 B に変えて OK とすると A の G(r) が B の名前と今の設定で追加された(レビュー 2026-10-18 M7)
+        for edit in (self.sample_edit, self.bg_edit, self.composition):
+            edit.textChanged.connect(self._invalidate)
+        for combo in (self.x_is_q, self.radiation):
+            combo.currentIndexChanged.connect(self._invalidate)
+        for spin in (
+            self.wavelength, self.qmin, self.qmax, self.qmaxinst, self.rpoly, self.bgscale,
+            self.polarization, self.mu_r, self.rmax, self.rstep,
+        ):  # fmt: skip
+            spin.valueChanged.connect(self._invalidate)
+        self.lorch.toggled.connect(self._invalidate)
         fit_dialog_to_screen(self, buttons)
+
+    def _invalidate(self, *_args: object) -> None:
+        self.result = None
 
     def _browse(self, edit: QLineEdit) -> None:
         path, _ = QFileDialog.getOpenFileName(

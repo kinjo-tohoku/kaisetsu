@@ -239,22 +239,39 @@ class ParameterSet:
         for p in self._params.values():
             p.apply()
 
-    def set_esd(self, esd: npt.ArrayLike) -> None:
-        """精密化変数の esd を入れ、拘束されたパラメータへ伝播する。"""
+    def set_esd(self, esd: npt.ArrayLike, cov: npt.ArrayLike | None = None) -> None:
+        """精密化変数の esd を入れ、拘束されたパラメータへ伝播する。
+
+        cov(精密化変数の共分散行列、`free()` の順)を与えると、従属パラメータの分散は
+        c^T C c で求める。主パラメータが 2 個以上の拘束(3 種以上の混合サイトの占有率など)で
+        主どうしの共分散を無視すると esd を過大・過小に見積もる(レビュー 2026-10-18 M6)。
+        与えなければ、または形が合わなければ対角だけの Σ (c_i σ_i)²。
+        """
         fr = self.free()
         e = np.asarray(esd, dtype=np.float64).ravel()
+        c_mat = None if cov is None else np.asarray(cov, dtype=np.float64)
+        if c_mat is not None and c_mat.shape != (len(fr), len(fr)):
+            c_mat = None
+        index = {p.name: k for k, p in enumerate(fr)}
         for p in self._params.values():
             p.esd = None
         for p, v in zip(fr, e, strict=True):
             p.esd = float(v)
         for p in self._params.values():
-            if p.tie is not None:
-                var = 0.0
-                for m, c in zip(p.tie.masters, p.tie.coeffs, strict=True):
-                    me = self._params[m].esd
-                    if me is not None:
-                        var += (c * me) ** 2
-                p.esd = math.sqrt(var) if var > 0 else None
+            if p.tie is None:
+                continue
+            terms: list[tuple[str, float, float]] = []
+            for m, c in zip(p.tie.masters, p.tie.coeffs, strict=True):
+                me = self._params[m].esd
+                if me is not None:
+                    terms.append((m, float(c), me))
+            if c_mat is not None and terms and all(m in index for m, _, _ in terms):
+                idx = [index[m] for m, _, _ in terms]
+                cvec = np.array([c for _, c, _ in terms])
+                var = float(cvec @ c_mat[np.ix_(idx, idx)] @ cvec)
+            else:
+                var = sum((c * me) ** 2 for _, c, me in terms)
+            p.esd = math.sqrt(var) if var > 0 else None
 
     # ------------------------------------------------------------------
     def summary(self, only_varied: bool = False) -> str:

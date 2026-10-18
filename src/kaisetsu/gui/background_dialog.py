@@ -27,6 +27,8 @@ class BackgroundDialog(QDialog):
         n_humps: int = 0,
         x_range: tuple[float, float] = (10.0, 90.0),
         parent: QWidget | None = None,
+        *,
+        x_unit: str = "deg",
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("背景の設定")
@@ -60,17 +62,21 @@ class BackgroundDialog(QDialog):
         self.n_humps.setValue(n_humps)
         hf.addRow("個数", self.n_humps)
         row = QHBoxLayout()
+        # 範囲は x 軸(2θ [deg] か TOF [μs])のデータの範囲から決める。0〜180 の固定だと TOF の
+        # 中心が 180 μs に押し込まれて置けなかった(レビュー 2026-10-18 その他)
+        span = max(float(x_range[1] - x_range[0]), 1e-6)
+        decimals = 1 if span < 1000.0 else 0
         self.hump_center = QDoubleSpinBox()
-        self.hump_center.setRange(0.0, 180.0)
-        self.hump_center.setDecimals(1)
+        self.hump_center.setDecimals(decimals)
+        self.hump_center.setRange(float(x_range[0]), float(x_range[1]))
         self.hump_center.setValue(0.5 * (x_range[0] + x_range[1]))
         self.hump_fwhm = QDoubleSpinBox()
-        self.hump_fwhm.setRange(0.5, 90.0)
-        self.hump_fwhm.setDecimals(1)
-        self.hump_fwhm.setValue(10.0)
-        row.addWidget(QLabel("中心 [deg]"))
+        self.hump_fwhm.setDecimals(decimals)
+        self.hump_fwhm.setRange(max(span / 1000.0, 0.1), 4.0 * span)
+        self.hump_fwhm.setValue(span / 8.0)
+        row.addWidget(QLabel(f"中心 [{x_unit}]"))
         row.addWidget(self.hump_center)
-        row.addWidget(QLabel("半値全幅 [deg]"))
+        row.addWidget(QLabel(f"半値全幅 [{x_unit}]"))
         row.addWidget(self.hump_fwhm)
         hf.addRow("新しいハンプの初期値", row)
         hf.addRow(QLabel("高さは観測から自動で決めます。複数個のときは中心を等間隔にずらします。"))
