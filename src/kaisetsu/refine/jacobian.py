@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import numpy.typing as npt
 
+from kaisetsu.errors import InvalidLatticeError, PatternSizeError
 from kaisetsu.pattern.calculator import PeakTable, PhaseContribution
 from kaisetsu.pattern.tof import TOFInstrument
 from kaisetsu.profile.texture import coefficient_names
@@ -267,10 +268,17 @@ def project_jacobian(
         step = bounded_step(p.value, p.step, p.min, p.max)
         if step == 0.0:
             continue  # 上下限が一致していて動かせない(列は 0 のまま)
-        _perturbed(project, p, step)
-        r1 = fn()
+        r1: FloatArray | None
+        try:
+            _perturbed(project, p, step)
+            r1 = fn()
+        except (PatternSizeError, InvalidLatticeError):
+            # 動かした先が実在しない格子か巨大なパターン(三斜晶の角度が端にあるとき)。
+            # 列は 0 のままにして、最小二乗にその方向を使わせない(レビュー 2026-10-18 M1)
+            r1 = None
         _perturbed(project, p, -step)
         restore_results()
-        jac[:, col] = (r1 - base) / step
+        if r1 is not None:
+            jac[:, col] = (r1 - base) / step
     # 数値微分で動かした結果は列ごとに基準の result に戻してあるので、最後の再計算は要らない
     return jac

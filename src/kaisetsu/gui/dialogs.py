@@ -116,7 +116,12 @@ class InstrumentDialog(QDialog):
         self.use_ka2 = QCheckBox("Kα2 あり")
         self.use_ka2.setChecked(inst.radiation.wavelength2 is not None)
         self.lam2 = _spin(inst.radiation.wavelength2 or 1.5444274, 0.1, 10.0, 6, 0.0001)
-        self.ratio2 = _spin(inst.radiation.ratio2 or 0.5, 0.0, 1.0, 3, 0.01)
+        # Kα2 がある装置では比 0(レシピの「Kα2 なし」や手動の 0)もそのまま出す。`or 0.5` だと
+        # 開いて OK しただけで Kα2 が 50% で復活していた(レビュー 2026-10-18 H6)
+        self.ratio2 = _spin(
+            inst.radiation.ratio2 if inst.radiation.wavelength2 is not None else 0.5,
+            0.0, 1.0, 3, 0.01,
+        )  # fmt: skip
         row = QHBoxLayout()
         row.addWidget(self.use_ka2)
         row.addWidget(QLabel("λ2 [Å]"))
@@ -130,7 +135,10 @@ class InstrumentDialog(QDialog):
         )
         self.use_kb.setChecked(inst.radiation.wavelength3 is not None)
         self.lam3 = _spin(inst.radiation.wavelength3 or 1.392225, 0.1, 10.0, 6, 0.0001)
-        self.ratio3 = _spin(inst.radiation.ratio3 or 0.01, 0.0, 0.5, 4, 0.001)
+        self.ratio3 = _spin(
+            inst.radiation.ratio3 if inst.radiation.wavelength3 is not None else 0.01,
+            0.0, 0.5, 4, 0.001,
+        )  # fmt: skip
         row3 = QHBoxLayout()
         row3.addWidget(self.use_kb)
         row3.addWidget(QLabel("λβ [Å]"))
@@ -320,11 +328,11 @@ class InstrumentDialog(QDialog):
         self.use_ka2.setChecked(rad.wavelength2 is not None)
         if rad.wavelength2 is not None:
             self.lam2.setValue(rad.wavelength2)
-            self.ratio2.setValue(rad.ratio2 or 0.5)
+            self.ratio2.setValue(rad.ratio2)
         self.use_kb.setChecked(rad.wavelength3 is not None)
         if rad.wavelength3 is not None:
             self.lam3.setValue(rad.wavelength3)
-            self.ratio3.setValue(rad.ratio3 or 0.0)
+            self.ratio3.setValue(rad.ratio3)
         self._set_target_from_wavelength(rad.wavelength, rad.is_neutron)
         self.pol.setValue(inst.polarization)
         self.zero.setValue(inst.zero)

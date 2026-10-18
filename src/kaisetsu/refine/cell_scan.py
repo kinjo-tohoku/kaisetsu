@@ -178,12 +178,16 @@ def _scan_1d(
     base = [p.value for p in params]
     factors = 1.0 + step * np.arange(-half, half + 1)
     rwp = np.empty(len(factors))
-    for k, f in enumerate(factors):
-        _set_scaled(project, params, base, float(f))
-        rwp[k] = analytic_rwp(project)
-        if progress is not None:
-            progress(k + 1, len(factors))
-    _set_scaled(project, params, base, 1.0)
+    try:
+        for k, f in enumerate(factors):
+            _set_scaled(project, params, base, float(f))
+            rwp[k] = analytic_rwp(project)
+            if progress is not None:
+                progress(k + 1, len(factors))
+    finally:
+        # 途中で例外(パターンが大きすぎる等)が出ても格子を元に戻す。戻さないと呼び出し側が
+        # 「初期値のまま進めます」と言いながら失敗した倍率の格子で次へ進む(レビュー 2026-10-18 M2)
+        _set_scaled(project, params, base, 1.0)
     return factors, rwp
 
 

@@ -318,8 +318,12 @@ class ResidualDialog(QDialog):
 
     def _refresh_main(self) -> None:
         if self.main is not None:
-            self.main.param_model.refresh()
+            # add_hump は build_parameters() で ParameterSet を作り直すので、表には新しい集合を
+            # 渡す(refresh() は古い集合を並べ直すだけだった)。変更は未保存の印にも反映する
+            # (レビュー 2026-10-18 H4、H7)
+            self.main._refresh_params()
             self.main._refresh_plot()
+            self.main.mark_dirty()
             for line in self.project.log[-3:]:
                 if "残差の点検から" in line:
                     self.main.log(line)

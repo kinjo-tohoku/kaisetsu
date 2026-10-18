@@ -93,7 +93,7 @@ class SequenceDialog(QDialog):
         project: Project,
         parent: QWidget | None = None,
         *,
-        apply: Callable[[Project], None] | None = None,
+        apply: Callable[[Project], bool | None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.source_project = project
@@ -244,7 +244,13 @@ class SequenceDialog(QDialog):
         """最後のデータの状態(精密化済みのコピー)をメインウィンドウに渡す。"""
         if self.apply is None or self.result is None or self.is_running():
             return
-        self.apply(self.project)
+        # apply が False を返したら反映していない(メインの未保存の確認でキャンセル、実行中)。
+        # 以前は見ずに「反映しました」と書いていた(レビュー 2026-10-18 M8)
+        if self.apply(self.project) is False:
+            self.log.appendPlainText(
+                "メインウィンドウには反映しませんでした(未保存の確認でやめたか、精密化の実行中)"
+            )
+            return
         self.log.appendPlainText("メインウィンドウに反映しました(最後のデータの状態)")
 
     def save_csv(self) -> None:

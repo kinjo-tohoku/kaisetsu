@@ -20,7 +20,7 @@ import numpy as np
 import numpy.typing as npt
 from scipy.optimize import least_squares
 
-from kaisetsu.errors import PatternSizeError
+from kaisetsu.errors import InvalidLatticeError, PatternSizeError
 from kaisetsu.refine.parameters import ParameterSet
 
 FloatArray = npt.NDArray[np.float64]
@@ -173,9 +173,10 @@ def refine_least_squares(
         params.set_vector(x)
         try:
             r = residual_fn()
-        except PatternSizeError:
-            # 格子定数や幅が発散した試行点。最初の点なら呼び出し側に知らせ、途中なら
-            # 「残差が巨大」として扱い、信頼領域を縮めて別の点を試させる
+        except (PatternSizeError, InvalidLatticeError):
+            # 格子定数や幅が発散した試行点、または実在しない格子(三斜晶の角度が端)。最初の
+            # 点なら呼び出し側に知らせ、途中なら「残差が巨大」として扱い、信頼領域を縮めて
+            # 別の点を試させる(InvalidLatticeError はレビュー 2026-10-18 M1)
             if state["n_data"] == 0:
                 raise
             r = np.full(int(state["n_data"]) + n_penalty, 1e10)
@@ -248,7 +249,7 @@ def refine_least_squares(
     dof = max(n_data - n_par, 1)
     chi2 = float(np.sum(r**2) / dof)
     cov, esd, corr, insens, degen = covariance_from_jacobian(res.jac, chi2)
-    params.set_esd(esd)
+    params.set_esd(esd, cov)
     names = [p.name for p in free]
     return FitResult(
         names=names,

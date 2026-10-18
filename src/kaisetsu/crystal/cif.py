@@ -206,6 +206,10 @@ def _read_sites(
                 f"CIF {notes.fname}: サイト {s.label} の占有率が負です({occ:g})。"
                 "0 以上 1 以下に直してください"
             )
+        if occ > 1.0 + 1e-6:
+            # 精密化の結果で 1.02 のような値はあり得るので止めずに 1 にするが、黙っては通さない
+            # (入力ミスを隠す。レビュー 2026-10-18 その他)
+            notes.warn(f"サイト {s.label} の占有率 {occ:g} が 1 を超えているので 1 にしました")
         try:
             site = AtomSite(
                 label=s.label,

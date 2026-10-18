@@ -1181,6 +1181,7 @@ class MainWindow(QMainWindow):
             len(h.humps),
             (float(h.data.x[0]), float(h.data.x[-1])),
             self,
+            x_unit="μs" if isinstance(h.instrument, TOFInstrument) else "deg",
         )
         if dlg.exec() != BackgroundDialog.DialogCode.Accepted:
             return
@@ -1220,8 +1221,13 @@ class MainWindow(QMainWindow):
             tdlg = TOFInstrumentDialog(h.instrument, self, h.sample)
             if tdlg.exec() != TOFInstrumentDialog.DialogCode.Accepted:
                 return
-            h.instrument = tdlg.result_instrument()
-            h.sample = tdlg.result_sample()
+            tinst, tsmp = tdlg.result_instrument(), tdlg.result_sample()
+            if tinst == h.instrument and tsmp == h.sample:
+                # 開いて OK を押しただけ(CW と同じ。レビュー 2026-10-18 H5)
+                self.log("装置パラメータは変更なし")
+                return
+            h.instrument = tinst
+            h.sample = tsmp
             self.project.build_parameters()
             self.log("TOF 装置パラメータを更新しました")
             self.mark_dirty()
@@ -1541,7 +1547,9 @@ class MainWindow(QMainWindow):
             # 閉じる操作を中止で待っていた: 表示を更新したら閉じ直す(未保存の確認はそこで)
             self._close_requested = False
             QTimer.singleShot(0, self.close)
-        self.param_model.refresh()
+        # 標準手順のハンプ試行は build_parameters() で ParameterSet を作り直すことがあるので、
+        # 表には今の集合を渡し直す(refresh() だと古い集合を表示し続けた。レビュー 2026-10-18 H4)
+        self._refresh_params()
         self._refresh_plot()
         self._refresh_structure()
         if ok and self.project.last_fit is not None:
@@ -1617,8 +1625,9 @@ class MainWindow(QMainWindow):
         dlg.exec()
         self._refresh_all()
 
-    def _adopt_sequence_result(self, project: Project) -> None:
-        self.adopt_project(project, source="逐次精密化の最後のデータ")
+    def _adopt_sequence_result(self, project: Project) -> bool:
+        """逐次精密化の「結果をメインに反映」。未保存の確認でやめたら False(ダイアログが知らせる)。"""
+        return self.adopt_project(project, source="逐次精密化の最後のデータ")
 
     # ------------------------------------------------------------------
     # ウィザード

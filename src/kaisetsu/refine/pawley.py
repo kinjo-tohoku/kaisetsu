@@ -26,6 +26,36 @@ from scipy.optimize import lsq_linear
 
 FloatArray = npt.NDArray[np.float64]
 
+#: 対角で正規化した A^T A の固有値が(最大 × この比)より小さい方向は特異として捨てる
+#: (Rietveld 側の `kaisetsu.refine.lsq.COV_RCOND` と同じ値)
+_COV_RCOND = 1.0e-14
+
+
+def _stable_inverse(ata: FloatArray, rcond: float = _COV_RCOND) -> FloatArray:
+    """A^T A の擬似逆行列を固有値分解で求める。
+
+    `np.linalg.inv` は特異に近い行列でも例外を出さずに桁違いの値を返し、巨大な esd と |ρ| > 1 の
+    相関になる(Rietveld 側の `covariance_from_jacobian` で直した問題と同じ。レビュー 2026-10-18
+    その他)。対角で正規化してから固有値分解し、最大固有値 × rcond より小さい固有方向を 0 にする
+    ので、結果は常に半正定値。
+
+    出典: Press et al., *Numerical Recipes*, Ch. 2.6(SVD による擬似逆行列)
+    """
+    a = np.asarray(ata, dtype=np.float64)
+    d = np.sqrt(np.maximum(np.diag(a), 0.0))
+    good = d > 0.0
+    s = np.where(good, d, 1.0)
+    m = a / np.outer(s, s)
+    m = 0.5 * (m + m.T)
+    w, v = np.linalg.eigh(m)
+    w_max = float(w.max()) if len(w) else 0.0
+    keep = w > max(rcond * w_max, 0.0)
+    inv_w = np.where(keep, 1.0 / np.where(keep, w, 1.0), 0.0)
+    inv = ((v * inv_w) @ v.T) / np.outer(s, s)
+    inv[~good, :] = 0.0
+    inv[:, ~good] = 0.0
+    return np.asarray(inv, dtype=np.float64)
+
 
 @dataclass
 class PawleySolution:
@@ -143,10 +173,7 @@ def solve_pawley(
             ata = a_mat.T @ a_mat
         else:
             ata = (a_sp.T @ a_sp).toarray()
-        try:
-            cov = np.linalg.inv(ata) * chi2
-        except np.linalg.LinAlgError:
-            cov = np.linalg.pinv(ata) * chi2
+        cov = _stable_inverse(ata) * chi2
         d = np.sqrt(np.maximum(np.diag(cov), 0.0))
         for j, g in enumerate(groups):
             for k in g:

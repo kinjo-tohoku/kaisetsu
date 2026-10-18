@@ -97,9 +97,11 @@ def read_gsas(path: str | Path, bank: int = 1) -> PowderData:
         is_tof = True  # ALT 形式は ISIS の TOF でしか使われない
     if not is_tof and len(header) > 6:
         # CONST ビニングでも TOF(μs)のことがある(ISIS の古いファイル)。
-        # centidegree と見なして 180° を超えるなら TOF
-        span = (float(header[5]) + nchan * float(header[6])) / 100.0
-        if span > 180.0:
+        # centidegree と見なして最後の点が 180° を超えるなら TOF。
+        # 「開始 + 点数 × 刻み」で見ると 180° ちょうどで終わる走査が 1 刻み分だけ超えて
+        # TOF と誤判定され、x が 100 倍になっていた(レビュー 2026-10-18 H1)
+        last = (float(header[5]) + (nchan - 1) * float(header[6])) / 100.0
+        if last > 180.0 + 1e-6:
             is_tof = True
     if is_tof and fmt not in ("FXYE", "FXY", "ALT", "STD", "ESD"):
         raise ValueError(f"{p.name}: TOF の {binning} ビニングで {fmt} 形式は読めません")

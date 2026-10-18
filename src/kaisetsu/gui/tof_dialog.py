@@ -75,6 +75,8 @@ class TOFInstrumentDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("TOF 装置パラメータ")
         inst = inst or TOFInstrument(difc=20000.0)
+        #: 元の装置(変えていない欄は表示桁で丸める前の値を保つため)
+        self._inst = inst
         self._sample = sample or SampleGeometry(kind=GeometryKind.DEBYE_SCHERRER)
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel(
@@ -170,6 +172,7 @@ class TOFInstrumentDialog(QDialog):
             self.spins[attr].setEnabled(not zr)
 
     def set_instrument(self, inst: TOFInstrument) -> None:
+        self._inst = inst
         for attr, sp in self.spins.items():
             sp.setValue(float(getattr(inst, attr)))
         for attr, sp in self.zr_spins.items():
@@ -177,10 +180,23 @@ class TOFInstrumentDialog(QDialog):
         self.kind.setCurrentIndex(max(self.kind.findData(inst.profile_kind), 0))
         self._update_enabled()
 
+    @staticmethod
+    def _keep(spin: QDoubleSpinBox, original: float) -> float:
+        """スピンボックスの値が元の値と表示桁の範囲で同じなら、元の値(丸める前)を返す。
+
+        精密化した値(sig-0 = 0.00042 など)は表示桁(3 桁)に丸まって入るので、開いて OK を
+        押しただけで値が変わり esd も消えていた(CW 側と同じ。レビュー 2026-10-18 H5)。
+        """
+        v = float(spin.value())
+        return original if abs(v - original) < 0.5 * 10.0 ** (-spin.decimals()) else v
+
     def result_instrument(self) -> TOFInstrument:
-        kw: dict[str, object] = {attr: float(sp.value()) for attr, sp in self.spins.items()}
-        kw.update({attr: float(sp.value()) for attr, sp in self.zr_spins.items()})
+        """ダイアログの値から装置を作る。変えていない欄は元の値(丸める前)を保つ。"""
+        kw: dict[str, object] = {}
+        for attr, sp in (*self.spins.items(), *self.zr_spins.items()):
+            kw[attr] = self._keep(sp, float(getattr(self._inst, attr)))
         kw["profile_kind"] = str(self.kind.currentData())
+        kw["flight_path_m"] = self._inst.flight_path_m
         return TOFInstrument(**kw)
 
     def result_sample(self) -> SampleGeometry:
@@ -188,7 +204,9 @@ class TOFInstrumentDialog(QDialog):
         from dataclasses import replace
 
         return replace(
-            self._sample, kind=GeometryKind.DEBYE_SCHERRER, mu_r=float(self.mu_r.value())
+            self._sample,
+            kind=GeometryKind.DEBYE_SCHERRER,
+            mu_r=self._keep(self.mu_r, float(self._sample.mu_r)),
         )
 
 

@@ -255,6 +255,13 @@ def transform(
     q_top = float(np.max(qa[np.isfinite(ic)]))
     qmax_eff = min(settings.qmax, q_top)
     qmaxinst = min(qmaxinst, q_top)
+    if qmax_eff <= settings.qmin:
+        # そのまま進むとフーリエ変換の範囲が空になり NumPy の英語の例外で止まる
+        # (レビュー 2026-10-18 その他)
+        raise ValueError(
+            f"Q_max({qmax_eff:.3f} Å⁻¹)が Q_min({settings.qmin:g} Å⁻¹)以下です。Q_min を下げるか、"
+            "データの Q の範囲を確かめてください(2θ のデータなら波長の指定も)"
+        )
     if qmax_eff < settings.qmax * (1.0 - 1e-9):
         log.append(
             f"Q_max をデータの上限 {qmax_eff:.3f} Å⁻¹ に下げました(設定 {settings.qmax:g} Å⁻¹)"

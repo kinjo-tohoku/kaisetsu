@@ -375,6 +375,11 @@ def run_mpf(
         ph.le_bail = True
         ph.f2_update = False
         ph.f2_tables[hist] = table
+        # 表に無い反射(格子が動いて新しく現れた)には既定の 1.0 ではなく表の平均を使う
+        # (レビュー 2026-10-18 その他)
+        project.histograms[hist].contributions[phase].f2_default = (
+            float(np.mean(list(table.values()))) if table else 1.0
+        )
         project.fix_all()
         pats = [s.format(i=hist, p=phase) for s in fit_patterns]
         for pat in pats:
