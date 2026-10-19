@@ -30,6 +30,7 @@ from kaisetsu.refine.lattice import (
     le_bail_recipe,
     refine_lattice,
     refine_lattice_batch,
+    with_wavelength,
 )
 
 A_TRUE = 5.4113  # CeO2
@@ -47,18 +48,18 @@ def _ceo2(a: float) -> Structure:
     )
 
 
-def _instrument() -> CWInstrument:
+def _instrument(lam: float = LAM) -> CWInstrument:
     # 2 次元検出器を積分した放射光データの典型: ほぼガウス型で幅 0.03° 程度
     return CWInstrument(
-        Radiation.xray(LAM), u=0.0002, v=-0.0001, w=0.0008, x=0.003, y=0.002, polarization=0.98
+        Radiation.xray(lam), u=0.0002, v=-0.0001, w=0.0008, x=0.003, y=0.002, polarization=0.98
     )
 
 
 def _simulate(
-    a: float, disp_y_mm: float = 0.0, seed: int = 0, peak_counts: float = 2e4
+    a: float, disp_y_mm: float = 0.0, seed: int = 0, peak_counts: float = 2e4, lam: float = LAM
 ) -> PowderData:
     x = np.arange(4.0, 36.0, 0.01)
-    inst = _instrument()
+    inst = _instrument(lam)
     smp = SampleGeometry(kind=GeometryKind.DEBYE_SCHERRER, radius_mm=300.0, displace_y_mm=disp_y_mm)
     bkg = ChebyshevBackground([200.0, -40.0, 10.0], 4.0, 36.0)
     y = calculate_pattern(x, [PhaseContribution(_ceo2(a), scale=1.0)], inst, smp, bkg).y_calc
@@ -143,6 +144,31 @@ def test_batch_to_csv(tmp_path: Path) -> None:
     assert "CeO2:V" in lines[0] and len(lines) == 4
     assert "map_1" in lines[2] and "5.4113" in lines[2]
     assert "Rwp" in batch.summary()
+
+
+def test_wavelength_override_replaces_instrument_wavelength() -> None:
+    """0.6 Å で測ったデータを 0.5 Å のプリセットのまま渡しても、wavelength=0.6 で正しい a が出る。
+
+    放射光はビームタイムごとに波長が違うのに、一括処理のダイアログに波長を変える欄が無かった
+    (2026-10-19 の報告)。
+    """
+    data = _simulate(A_TRUE, seed=5, lam=0.6)
+    smp = SampleGeometry(kind=GeometryKind.DEBYE_SCHERRER, radius_mm=300.0)
+    res = refine_lattice(data, [_ceo2(5.41)], _instrument(), smp, position="none", wavelength=0.6)
+    assert res.ok, res.message
+    assert abs(res.cells[0].values["a"] - A_TRUE) < 1e-4, res.summary()
+    assert res.project is not None
+    rad = res.project.histograms[0].instrument.radiation
+    assert rad.wavelength == 0.6 and rad.wavelength2 is None and rad.is_xray
+    # 単一波長になる(Kα2 は外れる)。中性子は中性子のまま。元の装置は変えない
+    cu = CWInstrument(Radiation.characteristic("Cu"), w=0.01)
+    cu2 = with_wavelength(cu, 0.4138)
+    assert cu2.radiation.wavelength == 0.4138 and cu2.radiation.wavelength2 is None
+    assert cu2.w == 0.01 and cu.radiation.wavelength2 is not None
+    n = with_wavelength(CWInstrument(Radiation.neutron(1.8)), 1.5)
+    assert n.radiation.is_neutron and n.radiation.wavelength == 1.5
+    with pytest.raises(ValueError):
+        with_wavelength(cu, 0.0)
 
 
 def test_failure_is_reported_not_raised(tmp_path: Path) -> None:

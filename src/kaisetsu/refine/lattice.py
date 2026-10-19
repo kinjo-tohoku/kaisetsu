@@ -31,6 +31,7 @@
 
 from __future__ import annotations
 
+import copy
 import math
 import time
 from collections.abc import Callable, Iterable, Sequence
@@ -48,6 +49,7 @@ from kaisetsu.pattern.instrument import CWInstrument, GeometryKind, SampleGeomet
 from kaisetsu.pattern.tof import TOFInstrument
 from kaisetsu.refine.project import Project
 from kaisetsu.refine.recipe import POSITION_TAILS, Recipe
+from kaisetsu.scattering.radiation import Radiation
 
 PositionMode = Literal["none", "zero", "distance", "both", "auto"]
 WidthMode = Literal["none", "sample", "instrument"]
@@ -375,6 +377,23 @@ def _diagnostics_for_lattice(project: Project, widths: WidthMode) -> list[str]:
     return notes
 
 
+def with_wavelength(instrument: CWInstrument | TOFInstrument, wavelength: float) -> CWInstrument:
+    """装置の波長を wavelength [Å] に置き換えた複製を返す(単一波長。Kα2・Kβ は外れる)。
+
+    放射光で、プリセット(仮の 0.5 Å)や他のビームタイムのテンプレートと波長が違うときに使う。
+    中性子の装置なら中性子のまま。TOF には波長が無いので ValueError。
+    """
+    if not isinstance(instrument, CWInstrument):
+        raise ValueError("TOF の装置には波長の指定はありません(TOF は飛行時間で測るので)")
+    lam = float(wavelength)
+    if not (lam > 0.0):
+        raise ValueError(f"波長は正でなければなりません: {wavelength}")
+    old = instrument.radiation
+    inst = copy.deepcopy(instrument)
+    inst.radiation = Radiation.neutron(lam) if old.is_neutron else Radiation.xray(lam)
+    return inst
+
+
 def refine_lattice(
     data: PowderData | str | Path,
     structures: Sequence[Structure | str | Path],
@@ -387,6 +406,7 @@ def refine_lattice(
     n_background: int = 6,
     position: PositionMode = "zero",
     widths: WidthMode = "sample",
+    wavelength: float | None = None,
     progress: Callable[[str], None] | None = None,
     keep_project: bool = True,
 ) -> LatticeResult:
@@ -400,6 +420,8 @@ def refine_lattice(
         x_min, x_max: フィット範囲(省略で全体)
         n_background: Chebyshev 背景の項数
         position, widths: モジュール docstring を参照
+        wavelength: 指定すると装置の波長をこの値 [Å] に置き換える(`with_wavelength`。
+            放射光でプリセットやテンプレートと波長が違うとき。単一波長になる)
         progress: 段階ごとの 1 行を受け取る関数
         keep_project: 真なら結果に Project を残す(図を見る、続きを手で精密化するため)
     """
@@ -407,15 +429,14 @@ def refine_lattice(
     path = "" if isinstance(data, PowderData) else str(data)
     label = (data.name or "data") if isinstance(data, PowderData) else Path(data).stem
     try:
+        inst = instrument if wavelength is None else with_wavelength(instrument, wavelength)
         pd = data if isinstance(data, PowderData) else read_powder_data(data)
         phases = _load_structures(structures, names)
         if not phases:
             raise ValueError("相(CIF)がありません")
         proj = Project(f"Le Bail {label}")
         smp = sample if sample is not None else SampleGeometry(kind=GeometryKind.DEBYE_SCHERRER)
-        h = proj.add_histogram(
-            pd, instrument, smp, n_background=n_background, x_min=x_min, x_max=x_max
-        )
+        h = proj.add_histogram(pd, inst, smp, n_background=n_background, x_min=x_min, x_max=x_max)
         for name, st in phases:
             proj.add_phase(st.copy(), name=name, le_bail=True)
             proj.start_le_bail(name)
@@ -482,7 +503,8 @@ def refine_lattice_batch(
 ) -> LatticeBatch:
     """複数のデータ(マッピング、その場測定)を同じ条件で順に処理する。
 
-    kwargs は `refine_lattice` に渡す(x_min, x_max, n_background, position, widths, names)。
+    kwargs は `refine_lattice` に渡す(x_min, x_max, n_background, position, widths, wavelength,
+    names)。
     cancel が真を返したら、次のデータに移る前に止めて途中までの結果を返す(GUI の中止)。
     """
     phases = _load_structures(structures, kwargs.pop("names", None))  # type: ignore[arg-type]
@@ -517,4 +539,5 @@ __all__ = [
     "le_bail_recipe",
     "refine_lattice",
     "refine_lattice_batch",
+    "with_wavelength",
 ]

@@ -135,6 +135,10 @@ def test_refine_position_option(tmp_path: Path, capsys: pytest.CaptureFixture[st
     with pytest.raises(SystemExit):
         parser.parse_args(["refine", "p.json", "--position", "distance"])
     assert parser.parse_args(["lattice", "d.xy", "--cif", "c.cif", "--position", "auto"]).position
+    # 放射光の波長の上書き(既定は無し = 装置の波長のまま)
+    assert parser.parse_args(["lattice", "d.xy", "--cif", "c.cif"]).wavelength is None
+    lat = parser.parse_args(["lattice", "d.xy", "--cif", "c.cif", "--wavelength", "0.41378"])
+    assert lat.wavelength == pytest.approx(0.41378)
     pf = _project_file(tmp_path)
     code = main(
         ["refine", str(pf), "--cycles", "3", "--no-coordinates", "--no-adp", "--no-kalpha2-trial",
