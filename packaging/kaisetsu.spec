@@ -11,11 +11,20 @@ PyInstaller 自体は GPL(ブートローダ例外付き)で、生成した配�
 """
 
 import json
+import sys
+import tomllib
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 ROOT = Path(SPECPATH).resolve().parent  # noqa: F821  (SPECPATH は PyInstaller が与える)
+sys.path.insert(0, str(ROOT / "packaging"))
+from exe_version import version_info  # noqa: E402  (packaging/exe_version.py)
+
+# exe に埋め込む版。pyproject.toml の version(kaisetsu.__version__ と同じ値に保つ。
+# build_windows.ps1 が出来上がった exe の ProductVersion を kaisetsu.__version__ と突き合わせる)
+with (ROOT / "pyproject.toml").open("rb") as _f:
+    VERSION = tomllib.load(_f)["project"]["version"]
 
 # 配布物に入れてはいけない開発用パッケージ(ライセンス一覧に載らないまま同梱されていた:
 # 外部レビュー 2026-10-17 #11)。uv sync の既定で dev グループが入るので、ビルドは
@@ -116,6 +125,8 @@ exe = EXE(  # noqa: F821
     upx=False,
     console=False,
     icon=str(ROOT / "packaging" / "kaisetsu.ico"),
+    # 会社名・製品名・版(未署名でバージョン情報も無い exe はウイルス対策ソフトに疑われやすい)
+    version=version_info(VERSION, "kaisetsu.exe", "kaisetsu - powder diffraction analysis (Rietveld / PDF / MEM)"),
 )
 # コマンドライン版: 同じ解析結果(pyz)を使い、起動スクリプトだけ差し替えたコンソール exe
 cli_scripts = [s for s in a.scripts if not str(s[1]).replace("\\", "/").endswith("packaging/launch.py")]
@@ -132,6 +143,7 @@ exe_cli = EXE(  # noqa: F821
     upx=False,
     console=True,
     icon=str(ROOT / "packaging" / "kaisetsu.ico"),
+    version=version_info(VERSION, "kaisetsu-cli.exe", "kaisetsu command line (Rietveld / PDF / MEM)"),
 )
 coll = COLLECT(  # noqa: F821
     exe,

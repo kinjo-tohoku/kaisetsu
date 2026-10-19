@@ -14,6 +14,7 @@ import importlib.util
 import json
 import re
 import sys
+import tomllib
 from pathlib import Path
 from types import ModuleType
 
@@ -190,3 +191,67 @@ def test_iss_does_not_delete_whole_app_dir() -> None:
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows の配布物の設定")
 def test_spec_parses() -> None:
     ast.parse((PACKAGING / "kaisetsu.spec").read_text(encoding="utf-8"))
+
+
+# ---- exe のバージョン情報と bootloader の自前ビルド(2026-10-19、ウイルスバスターの機械学習判定で
+# ---- v0.1.16 の kaisetsu.exe が隔離された件) ----
+
+
+def _load_exe_version() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("exe_version", PACKAGING / "exe_version.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_exe_version_tuple() -> None:
+    ev = _load_exe_version()
+    assert ev.version_tuple("0.1.17") == (0, 1, 17, 0)
+    assert ev.version_tuple("1.2.3.4") == (1, 2, 3, 4)
+    assert ev.version_tuple("0.2.0rc1") == (0, 2, 0, 0)  # 接尾辞は無視
+    assert ev.version_tuple("1.2.3.4.5") == (1, 2, 3, 4)
+    assert ev.version_tuple("") == (0, 0, 0, 0)
+
+
+def test_exe_version_info_matches_package_version() -> None:
+    pytest.importorskip("PyInstaller")
+    from kaisetsu import __version__
+
+    ev = _load_exe_version()
+    info = ev.version_info(__version__, "kaisetsu.exe", "desc")
+    strings = {s.name: s.val for s in info.kids[0].kids[0].kids}
+    assert strings["ProductVersion"] == __version__ and strings["FileVersion"] == __version__
+    assert strings["OriginalFilename"] == "kaisetsu.exe" and strings["InternalName"] == "kaisetsu"
+    assert strings["CompanyName"] == "Katsuki Kinjo" and strings["ProductName"] == "kaisetsu"
+    vt = ev.version_tuple(__version__)
+    assert info.ffi.fileVersionMS == (vt[0] << 16) | vt[1]
+    assert info.ffi.fileVersionLS == (vt[2] << 16) | vt[3]
+
+
+def test_spec_sets_version_info_for_both_exes() -> None:
+    from kaisetsu import __version__
+
+    text = (PACKAGING / "kaisetsu.spec").read_text(encoding="utf-8")
+    assert "from exe_version import version_info" in text
+    assert text.count("version=version_info(VERSION, ") == 2
+    # spec は pyproject.toml の version を exe に埋める。kaisetsu.__version__ と同じであること
+    with (ROOT / "pyproject.toml").open("rb") as f:
+        assert tomllib.load(f)["project"]["version"] == __version__
+
+
+def test_build_script_compiles_bootloader_in_ci_and_knows_stock_hashes() -> None:
+    ps1 = (PACKAGING / "build_windows.ps1").read_text(encoding="utf-8")
+    assert '$env:PYINSTALLER_COMPILE_BOOTLOADER = "1"' in ps1
+    assert "--no-binary-package pyinstaller" in ps1 and "--reinstall-package pyinstaller" in ps1
+    assert "bootloader $exe が配布版のままです" in ps1
+    # 配布版 bootloader のハッシュの表に、uv.lock の PyInstaller の版がある(版を上げたら表も更新)
+    with (ROOT / "uv.lock").open("rb") as f:
+        lock = tomllib.load(f)
+    pyi = [p for p in lock["package"] if p["name"] == "pyinstaller"]
+    assert len(pyi) == 1
+    entry = f'"{pyi[0]["version"]}" = @{{'
+    assert entry in ps1, "build_windows.ps1 の配布版 bootloader の表を更新する"
+    assert "ProductVersion" in ps1  # 出来上がった exe のバージョン情報を確かめる
+    iss = (PACKAGING / "kaisetsu.iss").read_text(encoding="utf-8-sig")
+    assert "VersionInfoVersion={#AppVersion}" in iss and "VersionInfoCompany=" in iss

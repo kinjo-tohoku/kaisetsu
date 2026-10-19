@@ -27,6 +27,13 @@ AppPublisher={#AppPublisher}
 AppPublisherURL={#AppURL}
 AppSupportURL={#AppURL}/issues
 AppUpdatesURL={#AppURL}/releases
+AppCopyright=Copyright (c) 2026 {#AppPublisher}
+; インストーラ exe のバージョン情報(未署名でバージョン情報も無い exe はウイルス対策ソフトに疑われやすい)
+VersionInfoVersion={#AppVersion}
+VersionInfoCompany={#AppPublisher}
+VersionInfoDescription={#AppName} {#AppVersion} setup
+VersionInfoProductName={#AppName}
+VersionInfoCopyright=Copyright (c) 2026 {#AppPublisher}
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
