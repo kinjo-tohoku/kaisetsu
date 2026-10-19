@@ -9,12 +9,55 @@ $ErrorActionPreference = "Stop"
 Set-Location (Split-Path $PSScriptRoot -Parent)
 $env:PYTHONUTF8 = "1"
 
-# 0. 依存(dev グループ無し)。以降の uv run は --no-sync で、同期し直して dev が戻らないようにする
-uv sync --no-default-groups --extra gui --group build
+# 0. 依存(dev グループ無し)。以降の uv run は --no-sync で、同期し直して dev が戻らないようにする。
+#    CI(GitHub Actions は CI=true)か KAISETSU_BOOTLOADER_FROM_SOURCE=1 のときは、PyInstaller を wheel では
+#    なく sdist から入れ、起動部分(bootloader の run.exe / runw.exe)をその場で MSVC でコンパイルする
+#    (PYINSTALLER_COMPILE_BOOTLOADER は PyInstaller の hatch_build.py が見る公式の仕組み)。
+#    配布版の bootloader は世界中の PyInstaller 製 exe と同じバイト列で、未署名だとウイルス対策ソフトの
+#    機械学習判定に引っかかりやすい(2026-10-19、v0.1.16 の kaisetsu.exe がウイルスバスターで
+#    TROJ.Win32.TRX.XXPE50F13035 として隔離された)。KAISETSU_BOOTLOADER_FROM_SOURCE=0 で CI でも止められる。
+#    手元で試すには Visual Studio Build Tools(C++)が要る。
+$fromSource = ($env:KAISETSU_BOOTLOADER_FROM_SOURCE -eq "1") -or
+    ($env:CI -and $env:KAISETSU_BOOTLOADER_FROM_SOURCE -ne "0")
+if ($fromSource) {
+    Write-Host "== PyInstaller を sdist から入れて bootloader をコンパイルする"
+    $env:PYINSTALLER_COMPILE_BOOTLOADER = "1"
+    uv sync --no-default-groups --extra gui --group build `
+        --no-binary-package pyinstaller --reinstall-package pyinstaller --refresh-package pyinstaller
+} else {
+    uv sync --no-default-groups --extra gui --group build
+}
 if ($LASTEXITCODE -ne 0) { throw "uv sync に失敗しました" }
 
 $version = (uv run --no-sync python -c "import kaisetsu; print(kaisetsu.__version__)").Trim()
 Write-Host "== kaisetsu $version"
+
+# 0b. bootloader の確認。自前ビルドのときは配布版(wheel と sdist に同梱のもの。同じバイト列)の
+#     ハッシュと違うことを確かめる(uv のキャッシュに配布版のまま作った wheel が残っていても気付ける)。
+#     PyInstaller の版を上げたら、配布版の .venv\Lib\site-packages\PyInstaller\bootloader\Windows-64bit-intel の
+#     run.exe / runw.exe の SHA-256 をこの表に足す(tests/unit/test_packaging.py が uv.lock の版と突き合わせる)。
+$stockBootloaders = @{
+    "6.22.3" = @{
+        "run.exe"  = "581EA23EB35CEE8F9DF8835C892E91416DF95CA629B1A6050289AEA19390E08D"
+        "runw.exe" = "2291F269C3A3804FDE1079462239E09A8B32FFFBEEAA8F628A531FAF5BE77D41"
+    }
+}
+$pyiVersion = (uv run --no-sync python -c "import PyInstaller; print(PyInstaller.__version__)").Trim()
+$pyiBootloaderDir = (uv run --no-sync python -c "import os, PyInstaller; print(os.path.join(os.path.dirname(PyInstaller.__file__), 'bootloader', PyInstaller.PLATFORM))").Trim()
+Write-Host "== PyInstaller $pyiVersion  bootloader: $pyiBootloaderDir"
+foreach ($exe in @("run.exe", "runw.exe")) {
+    $hash = (Get-FileHash -Algorithm SHA256 (Join-Path $pyiBootloaderDir $exe)).Hash
+    $mark = if ($fromSource) { "(自前ビルド)" } else { "(配布版)" }
+    Write-Host "  $exe  sha256=$hash $mark"
+    if ($fromSource) {
+        if (-not $stockBootloaders.ContainsKey($pyiVersion)) {
+            throw "PyInstaller $pyiVersion の配布版 bootloader のハッシュが表にありません(build_windows.ps1 の表を更新)"
+        }
+        if ($hash -eq $stockBootloaders[$pyiVersion][$exe]) {
+            throw "bootloader $exe が配布版のままです(sdist からのコンパイルが行われていない)"
+        }
+    }
+}
 
 # 1. PyInstaller
 if (-not (Test-Path "packaging\kaisetsu.ico")) {
@@ -27,6 +70,18 @@ if ($LASTEXITCODE -ne 0) { throw "PyInstaller が失敗しました" }
 # 1b. 開発用パッケージが混ざっていないか(spec の excludes と uv sync の両方で防いでいるが、念のため)
 foreach ($bad in @("hypothesis", "coverage", "pytest", "_pytest", "setuptools", "pkg_resources")) {
     if (Test-Path "dist\kaisetsu\_internal\$bad") { throw "開発用パッケージ $bad が配布物に入っています" }
+}
+
+# 1c. exe のバージョン情報(packaging/exe_version.py。spec は pyproject.toml の version を使うので、
+#     kaisetsu.__version__ とずれていればここで止まる)
+foreach ($exe in @("kaisetsu.exe", "kaisetsu-cli.exe")) {
+    $vi = (Get-Item "dist\kaisetsu\$exe").VersionInfo
+    $pv = "$($vi.ProductVersion)".Trim()
+    $co = "$($vi.CompanyName)".Trim()
+    if ($pv -ne $version -or $co -ne "Katsuki Kinjo") {
+        throw "$exe のバージョン情報が違います(ProductVersion=$pv, CompanyName=$co)"
+    }
+    Write-Host "  $exe  $co  $("$($vi.ProductName)".Trim()) $pv"
 }
 
 # 2. ライセンス文書を同梱(実際に同梱したものの一覧 build\kaisetsu\bundle_manifest.json から作る。
@@ -87,6 +142,10 @@ if ($iscc) {
     Write-Host "== Inno Setup: $iscc"
     & $iscc "/DAppVersion=$version" "packaging\kaisetsu.iss"
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup が失敗しました" }
+    $setupVi = (Get-Item "dist\kaisetsu-$version-windows-setup.exe").VersionInfo
+    if ("$($setupVi.ProductVersion)".Trim() -ne $version) {
+        throw "インストーラのバージョン情報が違います(ProductVersion=$($setupVi.ProductVersion))"
+    }
 } else {
     Write-Warning "Inno Setup 6 が見つからないのでインストーラは作りません(winget install JRSoftware.InnoSetup)"
 }
