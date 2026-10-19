@@ -191,6 +191,7 @@ def cmd_lattice(args: argparse.Namespace) -> int:
         n_background=args.background,
         x_min=args.x_min,
         x_max=args.x_max,
+        wavelength=args.wavelength,
     )
     print(batch.summary())
     if args.csv:
@@ -329,6 +330,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cif", action="append", required=True, help="相の CIF(複数回指定可)")
     p.add_argument("--inst", help="装置テンプレート(.json)か GSAS-II の .instprm / GSAS の .prm")
     p.add_argument("--preset", help="装置プリセット(番号か短い名前。`kaisetsu presets` で一覧)")
+    p.add_argument(
+        "--wavelength",
+        type=float,
+        metavar="Å",
+        help="装置の波長をこの値 [Å] に置き換える(放射光で --preset synchrotron の 0.5 Å や"
+        "テンプレートと波長が違うとき。単一波長になり Kα2 は外れる)",
+    )
     p.add_argument(
         "--position",
         choices=["none", "zero", "distance", "both", "auto"],

@@ -10,7 +10,7 @@ from __future__ import annotations
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QObject, QSignalBlocker, QThread, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 from kaisetsu.gui.i18n import tr
 from kaisetsu.gui.paths import last_dir, remember_dir
 from kaisetsu.io.project import INSTRUMENT_TEMPLATE_FILTER, load_instrument_template
+from kaisetsu.io.readers import read_powder_data
 from kaisetsu.pattern.instrument import CWInstrument, GeometryKind, SampleGeometry
 from kaisetsu.pattern.presets import PRESETS, instrument_from_preset
 from kaisetsu.pattern.tof import TOFInstrument
@@ -49,6 +50,7 @@ from kaisetsu.refine.lattice import (
     refine_lattice_batch,
 )
 from kaisetsu.refine.project import Project
+from kaisetsu.scattering.radiation import Radiation
 
 DATA_FILTER = (
     "回折データ (*.xy *.xye *.chi *.dat *.txt *.csv *.asc *.ras *.rasx *.xrdml "
@@ -124,6 +126,7 @@ class LatticeDialog(QDialog):
         self.batch: LatticeBatch | None = None
         self._thread: QThread | None = None
         self._worker: _LatticeWorker | None = None
+        self._file_wavelength: float | None = None  # データのヘッダにあった波長 [Å]
         self.setWindowTitle(tr("Le Bail で自動解析"))
         self.resize(1000, 720)
         layout = QVBoxLayout(self)
@@ -168,9 +171,34 @@ class LatticeDialog(QDialog):
         row_p.addWidget(self.rb_preset)
         row_p.addWidget(self.preset, 1)
         v_inst.addLayout(row_p)
+        # 波長の上書き(放射光はビームタイムごとに波長が違うのに、プリセットは仮の 0.5 Å で
+        # 変える欄が無かった)。チェックしないときは選んだ装置の波長を表示するだけ
+        row_w = QHBoxLayout()
+        self.use_wavelength = QCheckBox("波長を変える:")
+        self.use_wavelength.setToolTip(
+            "放射光など、プリセット(仮の 0.5 Å)やテンプレートと波長が違うときにチェックして、"
+            "ビームラインの校正値 [Å] を入れます。単一波長(Kα2 なし)として扱います。"
+            "中性子の装置なら中性子のまま。TOF には波長がありません"
+        )
+        self.wavelength = QDoubleSpinBox()
+        self.wavelength.setRange(0.1, 10.0)
+        self.wavelength.setDecimals(6)
+        self.wavelength.setSingleStep(0.0001)
+        self.wavelength.setSuffix(" Å")
+        self.wavelength.setEnabled(False)
+        self.wavelength_note = QLabel("")
+        row_w.addWidget(self.use_wavelength)
+        row_w.addWidget(self.wavelength)
+        row_w.addWidget(self.wavelength_note, 1)
+        v_inst.addLayout(row_w)
         has_hist = bool(project.histograms)
         self.rb_main.setEnabled(has_hist)
         (self.rb_main if has_hist else self.rb_preset).setChecked(True)
+        for rb in (self.rb_main, self.rb_template, self.rb_preset):
+            rb.toggled.connect(self._sync_wavelength)
+        self.preset.currentIndexChanged.connect(self._sync_wavelength)
+        self.template_path.editingFinished.connect(self._sync_wavelength)
+        self.use_wavelength.toggled.connect(self._on_wavelength_toggled)
         layout.addWidget(g_inst)
 
         g_opt = QGroupBox("精密化の条件")
@@ -236,6 +264,7 @@ class LatticeDialog(QDialog):
         self.open_btn.clicked.connect(self.open_in_main)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        self._sync_wavelength()
 
     # ------------------------------------------------------------------
     def _list_box(self, title: str, kind: str) -> QGroupBox:
@@ -267,6 +296,7 @@ class LatticeDialog(QDialog):
             self.files.addItem(p)
         if paths:
             remember_dir(paths[0])
+            self._note_file_wavelength(paths[0])
 
     def add_cifs(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(self, "相の CIF(複数選択)", last_dir(), CIF_FILTER)
@@ -282,6 +312,8 @@ class LatticeDialog(QDialog):
             self.files.addItem(p)
         for p in cifs:
             self.cifs.addItem(p)
+        if data:
+            self._note_file_wavelength(data[0])
 
     def _browse_template(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -291,9 +323,10 @@ class LatticeDialog(QDialog):
             self.template_path.setText(path)
             self.rb_template.setChecked(True)
             remember_dir(path)
+            self._sync_wavelength()
 
     def instrument_and_sample(self) -> tuple[CWInstrument | TOFInstrument, SampleGeometry]:
-        """選ばれた装置と試料形状。"""
+        """選ばれた装置と試料形状(波長の上書きは `options()` の "wavelength" で別に渡す)。"""
         if self.rb_main.isChecked() and self.project.histograms:
             h = self.project.histograms[0]
             return h.instrument, h.sample
@@ -304,6 +337,79 @@ class LatticeDialog(QDialog):
             return load_instrument_template(path)
         return instrument_from_preset(self.preset.currentText())
 
+    def _source_radiation(self) -> Radiation | None:
+        """選んだ装置の放射線。決められない(テンプレート未選択など)か TOF なら None。"""
+        try:
+            inst, _ = self.instrument_and_sample()
+        except Exception:
+            return None
+        return inst.radiation if isinstance(inst, CWInstrument) else None
+
+    def _sync_wavelength(self) -> None:
+        """選んだ装置の波長を波長欄に映す(「波長を変える」を外しているとき)。"""
+        rad = self._source_radiation()
+        is_tof = False
+        try:
+            inst, _ = self.instrument_and_sample()
+            is_tof = isinstance(inst, TOFInstrument)
+        except Exception:
+            pass
+        if is_tof:
+            self.use_wavelength.setChecked(False)
+            self.use_wavelength.setEnabled(False)
+            self.wavelength_note.setText("(TOF には波長の指定はありません)")
+            return
+        self.use_wavelength.setEnabled(True)
+        if self.use_wavelength.isChecked():
+            return
+        if rad is None:
+            self.wavelength_note.setText("")
+            return
+        with QSignalBlocker(self.wavelength):
+            self.wavelength.setValue(rad.wavelength)
+        kind = "中性子" if rad.is_neutron else "X 線"
+        ka2 = "、Kα2 あり" if rad.wavelength2 is not None else ""
+        self.wavelength_note.setText(f"(選んだ装置の波長 {rad.wavelength:.6g} Å、{kind}{ka2})")
+
+    def _on_wavelength_toggled(self, checked: bool) -> None:
+        self.wavelength.setEnabled(checked)
+        if checked:
+            if self._file_wavelength is not None:
+                self.wavelength.setValue(self._file_wavelength)
+            self.wavelength_note.setText("(この波長を単一波長として使います)")
+        else:
+            self._sync_wavelength()
+
+    def _note_file_wavelength(self, path: str) -> None:
+        """1 つ目のデータのヘッダに波長があれば控えて、ログで知らせる。"""
+        try:
+            meta = read_powder_data(path).metadata
+        except Exception:
+            return
+        self.apply_file_wavelength(Path(path).name, dict(meta) if meta else {})
+
+    def apply_file_wavelength(self, name: str, meta: dict[str, object]) -> None:
+        """データのヘッダの波長(metadata["wavelength"])を控え、装置の波長と違えば知らせる。
+
+        勝手には上書きしない(実験室 X 線のファイルで Kα2 を外してしまわないように)。
+        「波長を変える」にチェックしたときの初期値にする。
+        """
+        lam = meta.get("wavelength")
+        if not isinstance(lam, int | float) or not lam > 0:
+            return
+        self._file_wavelength = float(lam)
+        msg = f"{name} のヘッダの波長: {lam:.6g} Å"
+        rad = self._source_radiation()
+        if self.use_wavelength.isChecked():
+            if abs(self.wavelength.value() - lam) > 1e-4:
+                msg += f"(「波長を変える」の {self.wavelength.value():.6g} Å と違います)"
+        elif rad is not None and abs(rad.wavelength - lam) > 1e-4:
+            msg += (
+                f"。選んだ装置の波長 {rad.wavelength:.6g} Å と違います。"
+                f"「波長を変える」にチェックすると {lam:.6g} Å を使います"
+            )
+        self.log.appendPlainText(msg)
+
     def options(self) -> dict[str, object]:
         opts: dict[str, object] = {
             "n_background": self.n_bkg.value(),
@@ -313,6 +419,8 @@ class LatticeDialog(QDialog):
         if self.use_range.isChecked():
             opts["x_min"] = self.x_min.value()
             opts["x_max"] = self.x_max.value()
+        if self.use_wavelength.isChecked():
+            opts["wavelength"] = self.wavelength.value()
         return opts
 
     # ------------------------------------------------------------------
@@ -334,7 +442,19 @@ class LatticeDialog(QDialog):
                 "注意: 試料形状が Bragg-Brentano(平板)です。透過(2 次元検出器・キャピラリ)なら"
                 "装置設定で Debye-Scherrer にしてください"
             )
-        self._worker = _LatticeWorker(paths, cifs, inst, smp, self.options())
+        options = self.options()
+        if "wavelength" in options:
+            if isinstance(inst, TOFInstrument):
+                QMessageBox.warning(
+                    self,
+                    "波長",
+                    "TOF の装置には波長の指定はありません(「波長を変える」を外してください)",
+                )
+                return
+            self.log.appendPlainText(
+                f"波長を {options['wavelength']:.6g} Å(単一波長)に変えて計算します"
+            )
+        self._worker = _LatticeWorker(paths, cifs, inst, smp, options)
         self._thread = QThread(self)
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
