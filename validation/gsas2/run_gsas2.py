@@ -19,7 +19,7 @@ DATA = ROOT / "data" / "public"
 REF_DIR = ROOT / "validation" / "reference"
 EXPORT = Path(__file__).with_name("export_reference.py")
 
-DEFAULT_G2_PYTHON = r"~\gsas2main\python.exe"
+DEFAULT_G2_PYTHON = str(Path.home() / "gsas2main" / "python.exe")
 
 # 精密化の段階(kaisetsu 側の検証テストと同じ順序)
 _FIT_STAGES = [

@@ -44,7 +44,7 @@ GSAS-II / FullProf は強力だが、初心者には操作が難しく日本語�
 | 品質水準 | 企業の研究所でも使えるレベル(検証記録・テスト・再現性・ドキュメント) |
 | 最初の目標 | エンジン先行。スクリプトで実データを精密化できる状態を先に作り、GSAS-II と結果を突き合わせてから GUI に進む |
 | 検証データ | 手元に実データなし。公開データ(GSAS-II 同梱の PbSO4 ラウンドロビンデータ等)と合成データで進める |
-| 比較ソフト | GSAS-II 5.7.4 が `~\gsas2main` に導入済み(Python 3.13)。`GSASIIscriptable` で同じデータ・同じモデルを精密化し、結果を突き合わせる |
+| 比較ソフト | GSAS-II 5.7.4 をローカルに導入済み(`~/gsas2main`、Python 3.13)。`GSASIIscriptable` で同じデータ・同じモデルを精密化し、結果を突き合わせる |
 | 配布 | GitHub(kinjo-tohoku/kaisetsu)で公開。タグ `v*` を push すると GitHub Actions が Windows のインストーラ(Inno Setup)と zip を Release に載せ、`releases/latest/download/kaisetsu-windows-setup.exe` の固定 URL で配る。macOS/Linux は `uv tool install`。v0.1.14: 同梱ライセンス一覧は実際に同梱したものから作り、Qt の LGPL-3.0 / GPL-3.0、OpenSSL、Qt third-party の本文を `packaging/licenses/` から必ず入れる(開発用パッケージが混ざればビルドが失敗)。更新は Release の asset digest と SHA-256 を照合。Release は draft で作って asset をそろえてから公開。保存の初期フォルダは「ドキュメント\kaisetsu」。コード署名は利用者が増えてから |
 | 名前・ライセンス | パッケージ名 `kaisetsu`(PyPI でも空いている)。自作コードは MIT(2026-10-12 決定)。依存ライブラリのライセンス一覧は `packaging/collect_licenses.py` で配布物に同梱 |
 | OS | Windows 中心で開発・テスト。OS固有機能は使わず Mac/Linux でも動くよう書く |
@@ -86,7 +86,7 @@ GSAS-II / FullProf は強力だが、初心者には操作が難しく日本語�
 
 ```
 RietveldProgram/
-+- pyproject.toml / uv.lock / README.md / CLAUDE.md / LICENSE
++- pyproject.toml / uv.lock / README.md / LICENSE
 +- src/kaisetsu/
 |   +- crystal/      lattice.py, spacegroup.py, atoms.py, structure.py, cif.py
 |   +- scattering/   xray.py (f0, f', f''), neutron.py (b), tables/

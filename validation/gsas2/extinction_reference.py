@@ -32,7 +32,8 @@ CASES: list[tuple[float, float, float, float, float]] = [
 
 def _inner() -> None:
     """gsas2main の Python で実行される部分。"""
-    sys.path.insert(0, r"~\gsas2main\GSAS-II")
+    g2dir = os.environ.get("KAISETSU_GSAS2_DIR", str(Path.home() / "gsas2main" / "GSAS-II"))
+    sys.path.insert(0, g2dir)
     os.environ["GSASII_QUIET"] = "1"
     from GSASII import GSASIIstrMath as G2stMth  # type: ignore[import-not-found]
 

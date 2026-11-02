@@ -2,8 +2,8 @@
 
     uv run python validation/pdffit2/run_pdffit2.py
 
-pdffit2 の入った Python を環境変数 KAISETSU_PDFFIT2_PYTHON で指定する(既定はこのリポジトリの
-scratch 用 venv)。出力は validation/reference/pdffit2_ni.json。
+pdffit2 の入った Python を環境変数 KAISETSU_PDFFIT2_PYTHON で指定する。
+出力は validation/reference/pdffit2_ni.json。
 
 内容:
     calc: 固定パラメータ(a = 3.524, U_iso = 0.005, δ2 = 2.0, Q_damp = 0.06, Q_max = 40)
@@ -23,11 +23,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "validation" / "reference" / "pdffit2_ni.json"
-DEFAULT_PY = (
-    Path(os.environ.get("LOCALAPPDATA", ""))
-    / "pdffit2env"
-    / ".venv/Scripts/python.exe"
-)
 
 WORKER = r"""
 import json, sys
@@ -115,7 +110,10 @@ json.dump(out, open(sys.argv[4], "w"))
 
 
 def main() -> None:
-    py = Path(os.environ.get("KAISETSU_PDFFIT2_PYTHON", str(DEFAULT_PY)))
+    env_py = os.environ.get("KAISETSU_PDFFIT2_PYTHON")
+    if not env_py:
+        sys.exit("KAISETSU_PDFFIT2_PYTHON に pdffit2 の入った Python を指定してください")
+    py = Path(env_py)
     if not py.exists():
         sys.exit(f"pdffit2 の Python が見つかりません: {py}(KAISETSU_PDFFIT2_PYTHON で指定)")
     with tempfile.TemporaryDirectory() as td:

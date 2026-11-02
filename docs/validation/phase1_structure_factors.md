@@ -2,7 +2,7 @@
 
 実施日: 2026-10-11
 kaisetsu: 0.1.0(Phase 1 完了時点)
-比較対象: GSAS-II 5.7.4(tag 5833、2026-03-17)、`~\gsas2main`
+比較対象: GSAS-II 5.7.4(tag 5833、2026-03-17)
 参照値: `validation/reference/*.json`(生成スクリプト `validation/gsas2/run_gsas2.py`)
 テスト: `tests/validation/test_gsas2_phase1.py`
 
