@@ -35,6 +35,23 @@ import tempfile
 import numpy as np
 
 HC_KEV_ANGSTROM = 12.398419843320026
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def _portable(value):
+    """参照 JSON に残すパスを、リポジトリ内なら相対、ホーム以下なら ~ 始まりにする。"""
+    if isinstance(value, list):
+        return [_portable(v) for v in value]
+    if not isinstance(value, str) or not os.path.isabs(value):
+        return value
+    for base, label in ((_REPO_ROOT, ""), (os.path.expanduser("~"), "~")):
+        try:
+            rel = os.path.relpath(value, base)
+        except ValueError:  # 別ドライブ
+            continue
+        if not rel.startswith(".."):
+            return os.path.join(label, rel) if label else rel
+    return value
 
 
 def to_jsonable(obj, depth=0):
@@ -211,7 +228,9 @@ def main() -> int:
     if args.simulate and len(args.instprm) != 1:
         ap.error("--simulate には --instprm を 1 つ指定してください")
 
-    g2dir = os.environ.get("KAISETSU_GSAS2_DIR", r"~\gsas2main\GSAS-II")
+    g2dir = os.environ.get(
+        "KAISETSU_GSAS2_DIR", os.path.join(os.path.expanduser("~"), "gsas2main", "GSAS-II")
+    )
     sys.path.insert(0, g2dir)
     from GSASII import GSASIIscriptable as G2sc
 
@@ -284,7 +303,11 @@ def main() -> int:
         gpx.set_Controls("cycles", 0)
         gpx.refine()
 
-    out: dict = {"gsas2_dir": g2dir, "case": vars(args), "stages": stages_log}
+    out: dict = {
+        "gsas2_dir": _portable(g2dir),
+        "case": {k: _portable(v) for k, v in vars(args).items()},
+        "stages": stages_log,
+    }
     try:
         from GSASII import GSASIIpath
 
