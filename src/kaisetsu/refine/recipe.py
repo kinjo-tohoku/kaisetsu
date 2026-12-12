@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from kaisetsu.refine.lsq import FitResult
     from kaisetsu.refine.parameters import Parameter
     from kaisetsu.refine.project import HistogramEntry, Project
+    from kaisetsu.scattering.radiation import Radiation
 
 FloatArray = npt.NDArray[np.float64]
 
@@ -91,6 +92,51 @@ class _PositionTrial:
 
 
 @dataclass
+class _ModelState:
+    """試行の前のモデルの状態。試行を採らなかったとき・途中で止められたときに `restore` で戻す。
+
+    パラメータの値と抽出強度だけでなく、試行が変えるモデルの形(Kα2 の強度比、ハンプの数)と
+    vary の旗も持つ。GUI の中止は反復のコールバックから例外を投げるので、試行の途中で止められると
+    Kα2 を外したままの装置や、試しに足しただけのハンプがモデルに残っていた(「精密化前に戻す」
+    でも戻らない。レビュー 2026-12-12 RA-4 / GM-2)。
+    """
+
+    values: dict[str, float]
+    tables: dict[str, dict[int, dict[tuple[int, int, int], float]]]
+    vary: dict[str, bool]
+    radiations: list[Radiation | None]
+    n_humps: list[int]
+
+    @classmethod
+    def capture(cls, project: Project) -> _ModelState:
+        return cls(
+            values=project.snapshot(),
+            tables=_copy_f2_tables(project),
+            vary={p.name: p.vary for p in project.params},
+            radiations=[
+                h.instrument.radiation if isinstance(h.instrument, CWInstrument) else None
+                for h in project.histograms
+            ],
+            n_humps=[len(h.humps) for h in project.histograms],
+        )
+
+    def restore(self, project: Project) -> None:
+        rebuild = False
+        for h, rad, n in zip(project.histograms, self.radiations, self.n_humps, strict=True):
+            if rad is not None and isinstance(h.instrument, CWInstrument):
+                h.instrument.radiation = rad
+            if len(h.humps) > n:
+                del h.humps[n:]
+                rebuild = True
+        if rebuild:
+            project.build_parameters()
+        for p in project.params:
+            if p.name in self.vary:
+                p.vary = self.vary[p.name]
+        _restore_trial_state(project, self.values, self.tables)
+
+
+@dataclass
 class Recipe:
     name: str
     steps: list[Step] = field(default_factory=list)
@@ -100,6 +146,11 @@ class Recipe:
     #: `run` の開始時のピーク位置の補正(ゼロ点・試料変位)の値。位置の試行で動かさない候補は
     #: この値(校正済みのゼロ点など)に戻す
     _position_start: dict[str, float] = field(default_factory=dict, init=False, repr=False)
+    #: この `run` の中で幅の番人(`_guard_widths`)が固定したパラメータ。Kα2 なしを採用したら解いて
+    #: やり直す(Kα2 ありの誤ったモデルで「負になった」と判断して固定したものかもしれない)
+    _guard_fixed: list[str] = field(default_factory=list, init=False, repr=False)
+    #: `run` の開始時の全パラメータの値(Kα2 なしの試行が幅を合わせ直す出発点)
+    _run_start: dict[str, float] = field(default_factory=dict, init=False, repr=False)
 
     def add(self, name: str, patterns: Iterable[str], max_cycles: int = 15, **kw: object) -> Recipe:
         self.steps.append(Step(name, tuple(patterns), max_cycles, **kw))  # type: ignore[arg-type]
@@ -130,6 +181,8 @@ class Recipe:
             for p in project.params
             if any(p.name.endswith(f":{tail}") for tail in POSITION_TAILS)
         }
+        self._guard_fixed = []
+        self._run_start = project.snapshot()
         lb_cycles = 3 if _has_le_bail(project) else 0
         lb_initialized = False
         results: list[FitResult] = []
@@ -226,7 +279,8 @@ class Recipe:
         res: FitResult,
         iteration_progress: Callable[[int, float], None] | None,
     ) -> FitResult:
-        """ガウス幅 Γ_G²(TOF では σ²)が負になったら、段階の前の値に戻して固定しやり直す。
+        """ピーク幅(ガウス Γ_G²、ローレンツ Γ_L、TOF の σ²)が負になったら、段階の前の値に戻して
+        固定しやり直す。
 
         負の範囲はガウス成分を 0 として計算される(GSAS-II と同じ)ので精密化は通るが、
         U < 0 に流れていく解は装置の特性として意味を失う。U を初期値に固定しても Rwp は
@@ -241,6 +295,12 @@ class Recipe:
         合っていなくて幅の辻褄を σ² < 0 で合わせようとしたときなので、sig1 を段階前の値に
         固定して次の段階(α, β も動く)に進む(iMATERIA の CeO2 で α の既定値のまま sig1 を
         動かすと σ² = −4000 μs² まで流れた)。
+
+        ローレンツ幅 Γ_L = X tanθ + Y/cosθ + Z も同じ。負の範囲は 0 に切られるので、X と Y が
+        逆符号で打ち消し合う解(付属のガーネット、D1A 中性子: X = +0.16、Y = −0.11 で 24〜85° が
+        負)は「高角だけローレンツ成分がある」という意味の無い形になり、標準手順の最後に注意が
+        残っていた。いちばん負になっている角度で負の寄与が大きい項(低角なら Y、高角なら X)から
+        段階前の値に固定する。
         """
         from kaisetsu.refine.width_check import G2_REF, width_violations
 
@@ -263,6 +323,12 @@ class Recipe:
                     cands = [f"h{v.hist}:inst:sig0", f"h{v.hist}:inst:sig2"]
                     if not any(is_free(n) for n in cands):
                         cands = [f"h{v.hist}:inst:sig1"]
+                elif v.kind == "lorentz":
+                    cands = _lorentz_culprits(project, v.hist, v.at, is_free)[:1]
+                    for n in cands:
+                        # 段階前の値が負なら 0 に(負のまま固定しても違反は消えない)
+                        if snapshot.get(n, 0.0) < 0.0:
+                            floors[n] = 0.0
                 else:
                     continue
                 fixed.extend(n for n in cands if is_free(n) and n not in fixed)
@@ -277,10 +343,12 @@ class Recipe:
             project.params.apply_all()
             for name in fixed:
                 project.fix(name)
+                if name not in self._guard_fixed:
+                    self._guard_fixed.append(name)
             what = ", ".join(f"{n} = {project.params[n].value:g}" for n in fixed)
             project.log.append(
-                f"レシピ '{self.name}' 段階 '{step.name}': ガウス幅(Γ_G² または σ²)がデータの"
-                f"一部で負になったので {what} を固定してやり直します"
+                f"レシピ '{self.name}' 段階 '{step.name}': ピーク幅(ガウス Γ_G²、ローレンツ Γ_L、"
+                f"TOF の σ²)がデータの一部で負になったので {what} を固定してやり直します"
             )
             res = project.refine(
                 max_cycles=step.max_cycles,
@@ -318,55 +386,106 @@ class Recipe:
         今の自由パラメータのまま Kα2 の強度比を 0 にして精密化し、Rwp が KALPHA2_GAIN
         (0.3 ポイント)以上下がれば採用、そうでなければ値も比も元に戻す。
         Kα2 の無い装置(放射光、中性子、単色化済み)なら何もしない。
+
+        Kα2 なしの側では、この実行で幅の番人(`_guard_widths`)が固定した幅を動かし直す。
+        単色のデータを Kα1 + Kα2 のモデルで合わせると、二重線を 1 本の山に重ねようとして幅が
+        負に流れ、番人が U, V, Y を固定する。Kα2 を外したあともその固定が残ると、正しいモデルに
+        なったのに幅が合わない(Kα1 だけの合成 CeO2: 最終 χ² 65、最初から Kα1 のモデルなら 4.8。
+        レビュー 2026-12-12 RA-2)。採らなかったときは固定も元に戻す。同じ理由で、この試行は
+        位置の補正の選択と残差のこぶの試行より前に置く(誤った放射線のモデルのまま選ぶと、
+        Bragg ピークの上にハンプを 3 個採用することがあった)。
         """
-        targets = [
-            h
-            for h in project.histograms
+        target_idx = [
+            i
+            for i, h in enumerate(project.histograms)
             if isinstance(h.instrument, CWInstrument)
             and h.instrument.radiation.is_xray
             and h.instrument.radiation.wavelength2 is not None
             and h.instrument.radiation.ratio2 > 0.0
         ]
+        targets = [project.histograms[i] for i in target_idx]
         prefix = f"レシピ '{self.name}' 段階 '{step.name}'"
         if not targets or not project.params.free():
             project.log.append(f"{prefix}: Kα2 の無い装置なので飛ばします")
             return None
-        values = project.snapshot()
-        tables = {
-            name: {i: dict(t) for i, t in ph.f2_tables.items()}
-            for name, ph in project.phases.items()
-        }
+        state = _ModelState.capture(project)
+        guard_fixed = list(self._guard_fixed)
         rwp0 = project.rfactors()["total"].rwp
-        ratios: list[float] = []
-        for h in targets:
-            assert isinstance(h.instrument, CWInstrument)
-            ratios.append(h.instrument.radiation.ratio2)
-            h.instrument.radiation = replace(h.instrument.radiation, ratio2=0.0)
         res: FitResult | None = None
         rwp1 = float("inf")
+        released: list[str] = []
         try:
-            res = project.refine(
-                max_cycles=step.max_cycles,
-                progress=iteration_progress,
-                le_bail_cycles=3 if _has_le_bail(project) else 0,
+            for h in targets:
+                assert isinstance(h.instrument, CWInstrument)
+                h.instrument.radiation = replace(h.instrument.radiation, ratio2=0.0)
+            released = [
+                n
+                for n in guard_fixed
+                if n in project.params
+                and project.params[n].tie is None
+                and not project.params[n].locked
+                and not project.params[n].vary
+            ]
+            if released:
+                project.vary(*released)
+                self._guard_fixed = [n for n in guard_fixed if n not in released]
+            # 幅は Kα2 ありのモデルで合わせた値(二重線を 1 本で覆う太い幅や、番人が固定した 0・下限)
+            # から始めず、この実行の開始時の値から標準手順と同じ順(W → U, V, X, Y)で合わせ直す。
+            # 全部を一度に動かすと途中で幅が負になって番人がまた 0・下限に固定し、Kα1 だけの
+            # 合成 Ni で Rwp 23%(最初から Kα1 のモデルなら 6.8%)に留まった
+            widths = [
+                f"h{i}:inst:{k}"
+                for i in target_idx
+                for k in ("u", "v", "w", "x", "y", "z")
+                if f"h{i}:inst:{k}" in project.params
+            ]
+            project.restore(
+                {
+                    n: self._run_start[n]
+                    for n in widths
+                    if n in self._run_start and project.params[n].is_free
+                }
             )
-            rwp1 = project.rfactors()["total"].rwp
-        except (PatternSizeError, ValueError, np.linalg.LinAlgError) as exc:
-            project.log.append(f"{prefix}: Kα2 なしの試行でエラー({exc})")
+            later = [n for n in widths if not n.endswith(":w") and project.params[n].is_free]
+            lb = 3 if _has_le_bail(project) else 0
+            try:
+                for stage in ("w", "all"):
+                    if stage == "w" and later:
+                        project.fix(*later)
+                    elif stage == "all":
+                        if not later:
+                            continue
+                        project.vary(*later)
+                    snapshot = project.snapshot()
+                    res = project.refine(
+                        max_cycles=step.max_cycles, progress=iteration_progress, le_bail_cycles=lb
+                    )
+                    if self.guard_widths:
+                        res = self._guard_widths(project, step, snapshot, res, iteration_progress)
+                rwp1 = project.rfactors()["total"].rwp
+            except (PatternSizeError, ValueError, np.linalg.LinAlgError) as exc:
+                res = None
+                project.log.append(f"{prefix}: Kα2 なしの試行でエラー({exc})")
+        except BaseException:
+            # 中止など。Kα2 を外したままにしない
+            state.restore(project)
+            self._guard_fixed = guard_fixed
+            raise
         if res is not None and rwp0 - rwp1 >= KALPHA2_GAIN:
+            again = [n for n in released if project.params[n].is_free]
             project.log.append(
                 f"{prefix}: Kα2 なしの方が合います(Rwp {100 * rwp0:.2f}% → {100 * rwp1:.2f}%)。"
                 "単色化されたデータとみなして Kα2 を外しました"
+                + (
+                    f"。Kα2 ありのモデルで負になって固定していた幅({', '.join(again)})は"
+                    "動かし直しています"
+                    if again
+                    else ""
+                )
             )
             return res
-        for h, r2 in zip(targets, ratios, strict=True):
-            assert isinstance(h.instrument, CWInstrument)
-            h.instrument.radiation = replace(h.instrument.radiation, ratio2=r2)
-        project.restore(values)
-        for name, tbl in tables.items():
-            project.phases[name].f2_tables = tbl
-        for h in project.histograms:
-            h.result = None
+        state.restore(project)
+        self._guard_fixed = guard_fixed
         project.log.append(
             f"{prefix}: Kα2 なしでは良くなりません(Rwp {100 * rwp0:.2f}% → {100 * rwp1:.2f}%)。"
             "Kα2 ありのまま進めます"
@@ -387,65 +506,108 @@ class Recipe:
         (0.5 ポイント)以上下がれば採用して以後の段階でもハンプを動かし、そうでなければ外して
         値を戻す。Chebyshev の項数を増やしても広いこぶは吸えるが、ピークの裾まで吸い始める
         (PbSO4 に幅 12° のこぶを合成した試験: 12 項 Rwp 28% → ハンプ 8%、20 項 11%)。
+
+        足したハンプの幅には下限(代表のピーク幅の HUMP_MIN_WIDTH_FACTOR 倍)を付ける。下限まで
+        縮んだハンプは、非晶質のこぶではなく Bragg ピークの合わなさ(プロファイル、強度)を
+        吸おうとしているので外してやり直す。下限が無いと、ピークの上に幅 0.1° のハンプが乗って
+        Rwp だけ良くなり、次の段階でスケールや U_iso を壊す(Kα1 だけの合成 Ni を Kα1 + Kα2 の
+        モデルで合わせた例: 中心 44.49°、幅 0.12°、高さ 19000 の「ハンプ」と U_iso = −0.006。
+        レビュー 2026-12-12 GM)。
         """
         prefix = f"レシピ '{self.name}' 段階 '{step.name}'"
-        values = project.snapshot()
-        tables = {
-            name: {i: dict(t) for i, t in ph.f2_tables.items()}
-            for name, ph in project.phases.items()
-        }
+        state = _ModelState.capture(project)
         rwp0 = project.rfactors()["total"].rwp
-        added: dict[int, int] = {}
-        notes: list[str] = []
+        #: 候補: (ヒストグラム, 中心, 幅, 高さ, 幅の下限, ログ用の説明)
+        cands: list[tuple[int, float, float, float, float, str]] = []
         for i in range(len(project.histograms)):
             feats = find_residual_features(project, i, hump_min_fraction=HUMP_MIN_FRACTION)
-            cands = feats.humps[:HUMP_MAX_PER_HISTOGRAM]
-            if not cands:
-                continue
-            for hm in cands:
-                project.add_hump(i, hm.center, hm.fwhm, hm.height)
-                notes.append(
+            for hm in feats.humps[:HUMP_MAX_PER_HISTOGRAM]:
+                note = (
                     f"h{i}: {hm.center:.1f}{feats.unit} を中心に幅 {hm.fwhm:.1f}{feats.unit}"
                     f"(高さは最大ピークの {100 * hm.height / feats.net_max:.0f}%)"
                 )
-            added[i] = len(cands)
-        if not added:
+                lower = HUMP_MIN_WIDTH_FACTOR * feats.fwhm
+                cands.append((i, hm.center, hm.fwhm, hm.height, lower, note))
+        if not cands:
             project.log.append(f"{prefix}: 残差に広いこぶは無いので飛ばします")
             return None
-        names = [q.name for q in project.params.select("h*:hump*:*", "h*:bkg:*", "h*:*:scale")]
-        project.vary(*names)
+        all_notes = [c[5] for c in cands]
         res: FitResult | None = None
         rwp1 = float("inf")
+        narrow: list[str] = []
         try:
-            res = project.refine(
-                max_cycles=step.max_cycles,
-                progress=iteration_progress,
-                le_bail_cycles=3 if _has_le_bail(project) else 0,
+            for _attempt in range(2):
+                fwhm_names: list[tuple[str, float]] = []
+                for i, center, fwhm, height, lower, _note in cands:
+                    project.add_hump(i, center, max(fwhm, lower), height)
+                    name = f"h{i}:hump{len(project.histograms[i].humps) - 1}:fwhm"
+                    fwhm_names.append((name, lower))
+                for name, lower in fwhm_names:
+                    # add_hump のたびにパラメータを作り直すので、下限は全部足してから付ける
+                    project.params[name].limit(lower=lower)
+                names = [
+                    q.name for q in project.params.select("h*:hump*:*", "h*:bkg:*", "h*:*:scale")
+                ]
+                project.vary(*names)
+                res = None
+                rwp1 = float("inf")
+                try:
+                    res = project.refine(
+                        max_cycles=step.max_cycles,
+                        progress=iteration_progress,
+                        le_bail_cycles=3 if _has_le_bail(project) else 0,
+                    )
+                    rwp1 = project.rfactors()["total"].rwp
+                except (PatternSizeError, ValueError, np.linalg.LinAlgError) as exc:
+                    project.log.append(f"{prefix}: こぶをハンプにする試行でエラー({exc})")
+                    break
+                stuck = [
+                    k
+                    for k, (name, _lower) in enumerate(fwhm_names)
+                    # 実際の下限(limit と既定の 0.1 の大きい方)まで縮んだか
+                    if project.params[name].value <= 1.02 * project.params[name].min
+                ]
+                if not stuck:
+                    break
+                # 幅が下限まで縮んだ候補を外して、残りでやり直す
+                narrow.extend(cands[k][5] for k in stuck)
+                cands = [c for k, c in enumerate(cands) if k not in stuck]
+                state.restore(project)
+                res = None
+                rwp1 = float("inf")
+                if not cands:
+                    break
+        except BaseException:
+            # 中止など。試しに足したハンプを残さない
+            state.restore(project)
+            raise
+        if narrow:
+            project.log.append(
+                f"{prefix}: 残差のこぶ(" + "、".join(narrow) + ")はハンプにすると幅がピーク幅の "
+                f"{HUMP_MIN_WIDTH_FACTOR:g} 倍まで縮みます。非晶質のこぶではなく Bragg ピークの"
+                "合わなさ(プロファイル、強度、第二相)とみて、ハンプにはしません"
             )
-            rwp1 = project.rfactors()["total"].rwp
-        except (PatternSizeError, ValueError, np.linalg.LinAlgError) as exc:
-            project.log.append(f"{prefix}: こぶをハンプにする試行でエラー({exc})")
-        if res is not None and rwp0 - rwp1 >= HUMP_GAIN:
+        if res is not None and cands and rwp0 - rwp1 >= HUMP_GAIN:
             project.log.append(
                 f"{prefix}: 残差の広いこぶを背景のガウスのハンプにしました("
-                + "、".join(notes)
+                + "、".join(c[5] for c in cands)
                 + f"。Rwp {100 * rwp0:.2f}% → {100 * rwp1:.2f}%)。非晶質成分(ガラスキャピラリ"
                 "など)の可能性があります。第二相の広いピークなら、その相の CIF を足してください。"
                 "パラメータは h*:hump*:center|fwhm|height です"
             )
             return res
-        for i, n in added.items():
-            del project.histograms[i].humps[-n:]
-        project.build_parameters()
-        project.restore(values)
-        for name, tbl in tables.items():
-            project.phases[name].f2_tables = tbl
-        for h in project.histograms:
-            h.result = None
-        project.log.append(
-            f"{prefix}: 残差のこぶ(" + "、".join(notes) + f")を背景のハンプにしても良くなりません"
-            f"(Rwp {100 * rwp0:.2f}% → {100 * rwp1:.2f}%)。ハンプ無しのまま進めます"
-        )
+        state.restore(project)
+        if cands:
+            project.log.append(
+                f"{prefix}: 残差のこぶ("
+                + "、".join(c[5] for c in cands)
+                + ")を背景のハンプにしても良くなりません"
+                f"(Rwp {100 * rwp0:.2f}% → {100 * rwp1:.2f}%)。ハンプ無しのまま進めます"
+            )
+        elif not narrow:
+            project.log.append(
+                f"{prefix}: 残差のこぶ(" + "、".join(all_notes) + ")は試せませんでした"
+            )
         return None
 
     def _position_trial(
@@ -469,8 +631,8 @@ class Recipe:
 
         ピーク幅が合う前(格子定数の段階)は幅のずれが χ² を支配して候補の差が埋もれるので、
         Kα2 の試行と同じく幅の段階の後に置く。候補で動かさない補正はレシピ開始時の値
-        (校正済みのゼロ点など)に戻す。両方を採ったときは、ゼロ点と変位の相関が |ρ| ≥ 0.95 なら
-        2θ 範囲が狭くて区別できていないので、ログと `Project.diagnostics()` で知らせる。候補は
+        (校正済みのゼロ点など)に戻す。「両方」が勝っても、ゼロ点と変位の相関が |ρ| ≥ 0.95 なら
+        区別できていない(採ると格子定数が流れる)ので採らず、単独の補正の良い方にする。候補は
         ヒストグラムの種類で絞る(`_shift_matches_geometry`: 平板は高さずれ、Debye-Scherrer は
         x, y ずれ、TOF はゼロ点)。試す候補が 1 つしか無ければ(TOF だけ、など)何もしない。
 
@@ -501,12 +663,93 @@ class Recipe:
             # 試す候補が無い(TOF だけ、位置のパラメータが無い)。前の段階で動かした補正のまま進む
             project.log.append(f"{prefix}: 試す候補が無い(ゼロ点だけ)ので飛ばします")
             return None
-        lb_cycles = 3 if _has_le_bail(project) else 0
+        state = _ModelState.capture(project)
         if cell:
             project.vary(*cell)
         start = project.snapshot()
         tables0 = _copy_f2_tables(project)
         initial = {n: self._position_start.get(n, start[n]) for n in all_pos}
+        try:
+            tried, last_exc = self._try_positions(
+                project, step, candidates, all_pos, start, tables0, initial, iteration_progress
+            )
+        except BaseException:
+            # 中止など。候補の途中の値と vary を残さず、試行の前に戻す
+            state.restore(project)
+            raise
+        if not tried:
+            state.restore(project)
+            assert last_exc is not None
+            raise last_exc
+        best = tried[0]
+        for c in tried[1:]:
+            extra = len(c.names) - len(best.names)
+            if extra <= 0:
+                if c.chi2 < best.chi2:
+                    best = c
+                continue
+            # Hamilton の比検定は自由度で割る前の Σw(y_o − y_c)² で比べる(換算 χ² で比べると
+            # 変数の少ない側の自由度が大きい分だけ閾値が厳しくなる。GLM レビュー 2026-10-17 #1)
+            gain = (best.ssq - c.ssq) / max(c.ssq, 1e-300)
+            if gain >= POSITION_F_CRIT * extra / c.dof:
+                best = c
+        # 「両方」が比検定で勝っても、同じヒストグラムのゼロ点と試料変位の相関が強すぎれば
+        # (|ρ| ≥ 0.95)2 つは区別できていない。そのまま採ると、プロファイルの僅かな合わなさを
+        # 相関の方向(ゼロ点・変位・格子定数の組み合わせ)で吸って格子定数が流れる。Rwp は少し
+        # 良くなるので気付けない(付属の PbSO4 実験室データ、10〜160°: a が −610 ppm、ゼロ点
+        # −0.30°、変位 −0.43 mm、ρ = +1.000。10〜60° では −0.24%。レビュー 2026-12-12 RA-1)。
+        # 以前は採った上で注意を出すだけだった。相関の問題が無い候補のうち良い方に落とす
+        degenerate = position_correlations(best.fit)
+        if degenerate:
+            singles = [t for t in tried if t is not best and not position_correlations(t.fit)]
+            if singles:
+                fallback = min(singles, key=lambda t: t.chi2)
+                z, d, rho = degenerate[0]
+                project.log.append(
+                    f"{prefix}: {best.label} は χ² が最小(χ² = {best.chi2:.4f})ですが、"
+                    f"{z} と {d} の相関が {rho:+.3f} で、このデータでは 2 つを区別できません。"
+                    f"両方を動かすと格子定数がその相関の方向に流れるので、{fallback.label}"
+                    f"(χ² = {fallback.chi2:.4f})を採ります"
+                )
+                best = fallback
+        _restore_trial_state(project, best.values, best.tables)
+        for n in all_pos:
+            project.fix(n)
+        project.vary(*best.names)
+        project.params.set_esd(best.fit.esd, best.fit.covariance)
+        project.last_fit = best.fit
+        shown = "、".join(
+            f"{t.label} χ² = {t.chi2:.4f}(Rwp {100 * t.rwp:.2f}%"
+            + ("、未収束" if not t.fit.success else "")
+            + ")"
+            for t in tried
+        )
+        project.log.append(
+            f"{prefix}: ピーク位置の補正は {best.label}({', '.join(best.names)})を採用。"
+            f"候補: {shown}。差が小さいときは変数の少ない方を採ります"
+        )
+        for z, d, rho in position_correlations(best.fit):
+            project.log.append(
+                f"{prefix}: {z} と {d} の相関が {rho:+.3f} と強く、2θ 範囲が狭いか反射が少ないので"
+                "両方は区別できていません。格子定数の絶対値が要るなら、どちらかを標準試料で"
+                "校正した値に固定してください"
+            )
+        return best.fit
+
+    def _try_positions(
+        self,
+        project: Project,
+        step: Step,
+        candidates: list[tuple[str, list[str]]],
+        all_pos: list[str],
+        start: dict[str, float],
+        tables0: dict[str, dict[int, dict[tuple[int, int, int], float]]],
+        initial: dict[str, float],
+        iteration_progress: Callable[[int, float], None] | None,
+    ) -> tuple[list[_PositionTrial], Exception | None]:
+        """位置の補正の候補を、同じ値から 1 つずつ精密化する(`_position_trial` の本体)。"""
+        prefix = f"レシピ '{self.name}' 段階 '{step.name}'"
+        lb_cycles = 3 if _has_le_bail(project) else 0
         tried: list[_PositionTrial] = []
         last_exc: Exception | None = None
         for label, names in candidates:
@@ -553,45 +796,27 @@ class Recipe:
                     tables=_copy_f2_tables(project),
                 )
             )
-        if not tried:
-            _restore_trial_state(project, start, tables0)
-            assert last_exc is not None
-            raise last_exc
-        best = tried[0]
-        for c in tried[1:]:
-            extra = len(c.names) - len(best.names)
-            if extra <= 0:
-                if c.chi2 < best.chi2:
-                    best = c
-                continue
-            # Hamilton の比検定は自由度で割る前の Σw(y_o − y_c)² で比べる(換算 χ² で比べると
-            # 変数の少ない側の自由度が大きい分だけ閾値が厳しくなる。GLM レビュー 2026-10-17 #1)
-            gain = (best.ssq - c.ssq) / max(c.ssq, 1e-300)
-            if gain >= POSITION_F_CRIT * extra / c.dof:
-                best = c
-        _restore_trial_state(project, best.values, best.tables)
-        for n in all_pos:
-            project.fix(n)
-        project.vary(*best.names)
-        project.params.set_esd(best.fit.esd, best.fit.covariance)
-        project.last_fit = best.fit
-        shown = "、".join(
-            f"{t.label} χ² = {t.chi2:.4f}(Rwp {100 * t.rwp:.2f}%"
-            + ("、未収束" if not t.fit.success else "")
-            + ")"
-            for t in tried
-        )
-        project.log.append(
-            f"{prefix}: ピーク位置の補正は {best.label}({', '.join(best.names)})を採用。"
-            f"候補: {shown}。差が小さいときは変数の少ない方を採ります"
-        )
-        for z, d, rho in position_correlations(best.fit):
-            project.log.append(
-                f"{prefix}: {z} と {d} の相関が {rho:+.3f} と強く、2θ 範囲が狭いか反射が少ないので"
-                "両方は区別できていません。格子定数の絶対値が要るなら、どちらかを標準試料で"
-                "校正した値に固定してください"
-            )
-        return best.fit
+        return tried, last_exc
+
+
+def _lorentz_culprits(
+    project: Project, hist: int, at: float, is_free: Callable[[str], bool]
+) -> list[str]:
+    """ローレンツ幅 Γ_L が負のとき、固定する候補(動いている X, Y, Z)を負の寄与が大きい順に返す。
+
+    at はいちばん負になっている 2θ [deg]。そこでの各項 X tanθ、Y/cosθ、Z を比べる。
+    """
+    inst = project.histograms[hist].instrument
+    if not isinstance(inst, CWInstrument):
+        return []
+    th = np.radians(0.5 * at)
+    terms = {
+        "x": inst.x * float(np.tan(th)),
+        "y": inst.y / max(float(np.cos(th)), 1e-9),
+        "z": inst.z,
+    }
+    names = [f"h{hist}:inst:{k}" for k in sorted(terms, key=lambda k: terms[k])]
+    return [n for n in names if is_free(n)]
 
 
 def _copy_f2_tables(
@@ -694,6 +919,10 @@ HUMP_GAIN = 0.005
 HUMP_MIN_FRACTION = 0.01
 #: 1 ヒストグラムあたり試すこぶの数の上限
 HUMP_MAX_PER_HISTOGRAM = 3
+#: 標準手順が足すハンプの幅の下限(代表のピーク幅の何倍か)。非晶質のこぶは Bragg ピークより
+#: 桁で広い(実験室 X 線のガラスで 5〜10°、ピーク幅 0.1° の 50 倍以上)。下限まで縮むハンプは
+#: ピークの合わなさを吸っている
+HUMP_MIN_WIDTH_FACTOR = 10.0
 #: 放射光とみなす波長の上限 [Å](軸発散 SH/L も動かす)
 SYNCHROTRON_WAVELENGTH_MAX = 1.2
 
@@ -779,8 +1008,9 @@ def _tie_uiso_group(
     positive = [v for v in values if v > 0.0]
     mean = float(np.mean(positive)) if positive else 0.01
     project.params[master].value = max(mean, 0.005)
-    # 共通の U_iso が負なのは意味が無い(個別の負は「決まらない」印だが、共通なら 0 で止める)
-    project.params[master].min = max(project.params[master].min, 0.0)
+    # 共通の U_iso が負なのは意味が無い(個別の負は「決まらない」印だが、共通なら 0 で止める)。
+    # limit で指定するので、範囲の変更や背景の設定でモデルを作り直しても「0 以上」は残る
+    project.params[master].limit(lower=0.0)
     for n in dependents:
         project.tie(n, master)
     project.params.evaluate_ties()
@@ -1025,6 +1255,10 @@ def standard_recipe(
         ],
         15,
     )
+    if try_no_kalpha2:
+        # 放射線のモデルを先に決める。誤ったモデル(単色のデータに Kα2)のまま位置の補正や
+        # 残差のこぶを選ぶと、その判断が後で見直されない(レビュー 2026-12-12 RA-2)
+        r.add("Kα2 なしを試す", [], 10, kind="kalpha2_trial")
     if position == "auto":
         # 幅が合ったところで、ゼロ点のみ / 試料変位のみ / 両方を試して χ² で選ぶ(候補は
         # _position_trial がヒストグラムの種類で絞る)
@@ -1033,8 +1267,6 @@ def standard_recipe(
         )
     if humps:
         r.add("残差のこぶを背景に試す", [], 10, kind="hump_trial")
-    if try_no_kalpha2:
-        r.add("Kα2 なしを試す", [], 10, kind="kalpha2_trial")
     if asymmetry:
         r.add("非対称", [f"{hist}:inst:sh_l"], 10)
     elif asymmetry is None:

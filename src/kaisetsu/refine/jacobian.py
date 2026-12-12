@@ -68,9 +68,15 @@ def classify(project: Project, p: Parameter) -> tuple[str, int | None, str | Non
     return "other", None, None
 
 
-def _perturbed(project: Project, p: Parameter, h: float) -> None:
-    """p を h だけ動かし、拘束を評価してモデルに書き込む。"""
-    p.value += h
+def _set_value(project: Project, p: Parameter, value: float) -> None:
+    """p の値を value にし、拘束を評価してモデルに書き込む。
+
+    微分のために動かした値を戻すときは、動かす前の値をそのまま代入する。`p.value += h` のあと
+    `p.value -= h` では (v + h) − h が 1 ulp ずれることがあり、後の数値微分の列が僅かに違う状態との
+    差になる(感度の無い変数の列が厳密な 0 にならず 1e-9 の雑音になって「感度がありません」の
+    判定を逃し、他の変数の esd が数 % 変わった。レビュー 2026-12-12 RC-5)。
+    """
+    p.value = value
     project.params.evaluate_ties()
     project.params.apply_all()
     for ph in project.phases.values():
@@ -180,12 +186,15 @@ def project_jacobian(
         if deps and (
             hi is not None
             or kind != "intensity"
-            or any(not d.startswith(f"{phase}:") for d in deps)
+            or any(classify(project, params[d]) != ("intensity", None, phase) for d in deps)
         ):
             # 背景・スケールの解析列は自分のヒストグラムの行しか埋めず、他のヒストグラムや
             # 他の相に従属パラメータがあっても連鎖が入らない(レビュー 2026-10-17 #3)。
-            # 同じ相の構造パラメータ同士の拘束だけは _perturbed → _f2_for で相ごと再計算される
-            # ので解析のまま。それ以外は残差全体の数値微分に落とす。
+            # 同じ相の構造パラメータ(強度だけを変える量)同士の拘束だけは _set_value → _f2_for で
+            # 相ごと再計算されるので解析のまま。従属側が同じ相でも格子定数のように強度以外
+            # (ピーク位置・体積)を変える量なら、その分が解析列に入らない(占有率に格子定数を
+            # 連動させた拘束で列の 99.99% が欠けた。レビュー 2026-12-12 C-07)。
+            # それ以外は残差全体の数値微分に落とす。
             kind = "other"
         if kind == "bkg" and hi is not None:
             h = hists[hi]
@@ -211,11 +220,12 @@ def project_jacobian(
                     if phase not in h.contributions or h.result is None:
                         continue
                     if kind == "intensity":
-                        _perturbed(project, p, step)
+                        v0 = p.value
+                        _set_value(project, p, v0 + step)
                         f2_plus = _f2_for(project, h, phase)
-                        _perturbed(project, p, -2.0 * step)
+                        _set_value(project, p, v0 - step)
                         f2_minus = _f2_for(project, h, phase)
-                        _perturbed(project, p, step)
+                        _set_value(project, p, v0)
                         tbl = h.result.peaks[list(h.contributions).index(phase)]
                         pc = h.contributions[phase]
                         if pc.extinction != 0.0:
@@ -253,14 +263,15 @@ def project_jacobian(
                     jac[o : o + len(sw_h[i]), col] = -sw_h[i] * dy[masks[i]]
                 if pdfs and kind == "intensity":
                     # PDF の行は数値微分
-                    _perturbed(project, p, step)
+                    v0 = p.value
+                    _set_value(project, p, v0 + step)
                     for gi, g in enumerate(pdfs):
                         gres = project.calculate_pdf(gi)
                         o = offsets_g[gi]
                         base_g = base[o : o + len(sw_g[gi])]
                         new_g = sw_g[gi] * (g.data.g[pdf_masks[gi]] - gres.g_calc[pdf_masks[gi]])
                         jac[o : o + len(sw_g[gi]), col] = (new_g - base_g) / step
-                    _perturbed(project, p, -step)
+                    _set_value(project, p, v0)
                     restore_results()
                 # 相がどのヒストグラムにも入っていなければ列は 0 のまま(数値微分でも 0 になる)
                 continue
@@ -269,14 +280,15 @@ def project_jacobian(
         if step == 0.0:
             continue  # 上下限が一致していて動かせない(列は 0 のまま)
         r1: FloatArray | None
+        v0 = p.value
         try:
-            _perturbed(project, p, step)
+            _set_value(project, p, v0 + step)
             r1 = fn()
         except (PatternSizeError, InvalidLatticeError):
             # 動かした先が実在しない格子か巨大なパターン(三斜晶の角度が端にあるとき)。
             # 列は 0 のままにして、最小二乗にその方向を使わせない(レビュー 2026-10-18 M1)
             r1 = None
-        _perturbed(project, p, -step)
+        _set_value(project, p, v0)
         restore_results()
         if r1 is not None:
             jac[:, col] = (r1 - base) / step

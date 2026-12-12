@@ -75,13 +75,24 @@ class CWInstrument:
 
         FCJ の式は S と H の入れ替えに対称で、S/L = H/L のときは両者の微分が一致して
         同時には決められない(FAP の実データで相関 −1.000)。精密化では和だけを動かし、
-        内部では S/L = H/L = SH/L / 2 とする。
+        S/L と H/L の比は保つ(既定は 1 : 1。GSAS の .prm のように別々の値を取り込んだ装置では
+        その比のまま)。
         """
         return self.s_l + self.h_l
 
     @sh_l.setter
     def sh_l(self, value: float) -> None:
-        self.s_l = self.h_l = 0.5 * float(value)
+        # 以前は常に等分していたので、S/L ≠ H/L の装置(0.03 と 0.005 など)は、プロジェクトを
+        # 保存して開く・精密化を始める(どちらもパラメータを書き戻す)だけで 0.0175 ずつになり、
+        # 何も変えていないのにピーク形が変わっていた(最大でピーク高さの 7%。
+        # レビュー 2026-12-12 C-19)
+        v = float(value)
+        total = self.s_l + self.h_l
+        if total > 0.0 and self.s_l >= 0.0 and self.h_l >= 0.0:
+            f = self.s_l / total
+            self.s_l, self.h_l = f * v, (1.0 - f) * v
+        else:
+            self.s_l = self.h_l = 0.5 * v
 
     # ------------------------------------------------------------------
     def gauss_fwhm2(self, two_theta: npt.ArrayLike) -> FloatArray:

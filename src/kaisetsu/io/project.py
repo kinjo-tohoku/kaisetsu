@@ -308,6 +308,9 @@ def project_to_dict(proj: Project) -> dict[str, Any]:
             "vary": p.vary,
             "min": _f(p.min),
             "max": _f(p.max),
+            # レシピや利用者が狭めた上下限(Parameter.limit)。読み込み後にモデルを作り直しても残る
+            "min_limit": p.min_limit,
+            "max_limit": p.max_limit,
             "step": p.step,
             "esd": p.esd,
             "initial": p.initial,
@@ -376,6 +379,7 @@ def project_from_dict(d: dict[str, Any]) -> Project:
             excluded=[(float(a), float(b)) for a, b in hd.get("excluded", [])],
             kalpha2_mode=hd.get("kalpha2_mode", "exact"),
             weight_factor=hd.get("weight_factor", 1.0),
+            check_units=False,  # 保存されている組み合わせのまま開く
         )
         h.d_min = hd.get("d_min")
         h.d_min_margin_deg = hd.get("d_min_margin_deg", 2.0)
@@ -444,6 +448,10 @@ def project_from_dict(d: dict[str, Any]) -> Project:
             p.min = -math.inf if pd["min"] is None else float(pd["min"])
         if "max" in pd:
             p.max = math.inf if pd["max"] is None else float(pd["max"])
+        if pd.get("min_limit") is not None:
+            p.min_limit = float(pd["min_limit"])
+        if pd.get("max_limit") is not None:
+            p.max_limit = float(pd["max_limit"])
         p.step = float(pd.get("step", p.step))
         p.esd = pd.get("esd")
         init = pd.get("initial")

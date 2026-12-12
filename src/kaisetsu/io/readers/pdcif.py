@@ -106,7 +106,18 @@ def read_pdcif(path: str | Path) -> PowderData:
             meta["wavelength"] = lam
         rt = block.find_value("_diffrn_radiation_type")
         if rt is not None:
-            meta["radiation_type"] = gemmi.cif.as_string(rt)
+            rtype = gemmi.cif.as_string(rt)
+            meta["radiation_type"] = rtype
+            # CIF の表記で Kα1 だけ(K + バックスラッシュ a + ~1~、または Kα1)なら
+            # 単色化されたデータ。
+            # GUI は Kα2 なしで始める。英数字とカンマだけ残して "cuka1" の形で判定する
+            flat = "".join(ch for ch in rtype.lower() if ch.isalnum() or ch == ",")
+            flat = flat.replace("α", "a")
+            if "ka1" in flat and not any(k in flat for k in ("ka2", "ka1,2", "ka12")):
+                meta["monochromatic"] = True
+        probe = block.find_value("_diffrn_radiation_probe")
+        if probe is not None:
+            meta["probe"] = gemmi.cif.as_string(probe)
         x, y = x[keep], y[keep]
         order = np.argsort(x, kind="stable")
         weight = w[keep][order] if w is not None else None

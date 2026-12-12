@@ -31,6 +31,7 @@ from kaisetsu.gui.dialogs import InstrumentDialog
 from kaisetsu.gui.i18n import tr
 from kaisetsu.gui.paths import last_dir, remember_dir
 from kaisetsu.io.readers import read_powder_data, too_few_points_message
+from kaisetsu.refine.project import safe_phase_name
 from kaisetsu.refine.recipe import standard_recipe
 
 if TYPE_CHECKING:
@@ -66,8 +67,11 @@ class _FilePage(QWizardPage):
         if path:
             remember_dir(path)
         if path:
+            # 先に中身を調べてから欄に入れる(欄の変更で装置ページへのヒントが走る。調べた結果を
+            # そこで使い回す)
+            text = self.describe(path)
             self.edit.setText(path)
-            self.info.setText(self.describe(path))
+            self.info.setText(text)
             self.completeChanged.emit()
 
     def describe(self, path: str) -> str:
@@ -86,8 +90,11 @@ class DataPage(_FilePage):
             DATA_FILTER,
             parent,
         )
+        self._meta_path = ""
+        self._metadata: dict[str, object] = {}
 
     def describe(self, path: str) -> str:
+        self._meta_path, self._metadata = path, {}
         try:
             d = read_powder_data(path)
         except Exception as exc:
@@ -95,7 +102,32 @@ class DataPage(_FilePage):
         few = too_few_points_message(d, Path(path).name)
         if few:
             return f"読み込めません: {few}"
+        self._metadata = dict(d.metadata)
+        if d.metadata.get("xunit") == "tof_us":
+            from kaisetsu.io.readers import bank_count
+
+            n_banks = bank_count(path)
+            banks = f"(BANK が {n_banks} 個。読み込むバンクは「完了」のあとで選びます)" * (
+                n_banks > 1
+            )
+            return (
+                f"{len(d)} 点、TOF = {d.x[0]:.1f}〜{d.x[-1]:.1f} μs(飛行時間のデータ)、"
+                f"最大強度 {d.y.max():.0f}{banks}\n"
+                "TOF のデータでは 3 ページ目の装置の設定は使いません。「完了」を押すと TOF 装置"
+                "パラメータのダイアログが開くので、装置ファイル(.instprm / .zDiffractometer)を"
+                "読み込んでください。"
+            )
         return f"{len(d)} 点、2θ = {d.x[0]:.3f}〜{d.x[-1]:.3f}°、最大強度 {d.y.max():.0f}"
+
+    def metadata_for(self, path: str) -> dict[str, object]:
+        """データファイルのメタデータ(直前に `describe` で調べたファイルなら読み直さない)。"""
+        if path != self._meta_path:
+            self.describe(path)
+        return self._metadata
+
+    def is_tof(self, path: str) -> bool:
+        """選んだデータが TOF(飛行時間)か。"""
+        return self.metadata_for(path).get("xunit") == "tof_us"
 
 
 class PhasePage(_FilePage):
@@ -125,11 +157,24 @@ class InstrumentPage(QWizardPage):
         self.setTitle("3. 装置")
         self.setSubTitle("使った装置に近いプリセットを選び、必要なら波長や光学系を直します。")
         layout = QVBoxLayout(self)
+        self.tof_note = QLabel(
+            "選んだデータは TOF(飛行時間)です。このページの設定(定波長の装置)は使いません。"
+            "そのまま「次へ」を押してください。「完了」のあとで TOF 装置パラメータのダイアログが開きます。"
+        )
+        self.tof_note.setWordWrap(True)
+        self.tof_note.setStyleSheet("color: #b02020; font-weight: bold;")
+        self.tof_note.hide()
+        layout.addWidget(self.tof_note)
         # ダイアログの中身だけ埋め込む(OK/Cancel ボタンは隠す)
         self.dialog = InstrumentDialog(None, None, self)
         self.dialog.buttons.hide()
         layout.addWidget(self.dialog)
         self.dialog.preset.setCurrentIndex(1)
+
+    def set_tof(self, flag: bool) -> None:
+        """TOF のデータを選んだときは、定波長の装置の欄を使えなくして理由を出す。"""
+        self.tof_note.setVisible(flag)
+        self.dialog.setEnabled(not flag)
 
 
 class RunPage(QWizardPage):
@@ -283,20 +328,31 @@ class StartWizard(QWizard):
         self.page_data.edit.textChanged.connect(self._apply_data_hints)
 
     def _apply_data_hints(self, path: str) -> None:
-        """データファイルにターゲット・波長があれば装置ページに反映する。"""
+        """データファイルにターゲット・波長があれば装置ページに反映する。
+
+        TOF(飛行時間)のデータなら装置ページ(定波長の装置)は使わないので、その旨を出して
+        欄を無効にする。前に選んだファイルのヒント(Co の波長など)は残さず、いまのプリセットの値に
+        戻してから新しいファイルのヒントを当てる(レビュー 2026-12-12 GD-6)。
+        """
         if not path:
             return
-        try:
-            meta = read_powder_data(path).metadata
-        except Exception:
+        meta = self.page_data.metadata_for(path)
+        tof = meta.get("xunit") == "tof_us"
+        self.page_inst.set_tof(tof)
+        if tof:
             return
-        self.page_inst.dialog.apply_hints(meta)
+        dlg = self.page_inst.dialog
+        dlg.reset_hints()
+        dlg.apply_hints(meta)
 
     def accept(self) -> None:
-        inst, smp = self.page_inst.dialog.result_instrument()
-        # Le Bail 並走は精密化前の装置から始める(本体の精密化が inst を書き換えるので複製)
-        inst_copy, smp_copy = copy.deepcopy(inst), copy.deepcopy(smp)
         main = self.main
+        data_path = self.page_data.edit.text()
+        # TOF のデータに定波長の装置を付けない。以前は装置ページの CW 装置をそのまま渡していたので、
+        # 飛行時間(μs)を 2θ(度)として読み込んで精密化を始めていた(レビュー 2026-12-12 C-04)。
+        # 装置を渡さなければ、読み込みがバンクの選択と TOF 装置パラメータのダイアログを出す
+        tof = self.page_data.is_tof(data_path)
+        inst, smp = (None, None) if tof else self.page_inst.dialog.result_instrument()
         le_bail = self.page_run.is_le_bail()
         if main.project.histograms or main.project.phases or main.project.pdf_datasets:
             # 2 回目の完了(データを間違えたのでやり直す、など)。以前は既存のプロジェクトに
@@ -306,10 +362,19 @@ class StartWizard(QWizard):
                 return  # キャンセル: ウィザードは開いたまま
             if mode == "new" and not main.new_project():
                 return  # 今のプロジェクトを閉じるのをやめた
+        n_before = len(main.project.histograms)
         if not main.load_data_file(
-            self.page_data.edit.text(), inst, smp, n_background=self.page_run.n_background.value()
+            data_path, inst, smp, n_background=self.page_run.n_background.value()
         ):
             return
+        loaded = main.project.histograms[n_before:]
+        # Le Bail 並走は精密化前の装置から始める(本体の精密化が装置を書き換えるので複製)。
+        # 読み込んだヒストグラムの装置とデータをそのまま使う(TOF の装置、選んだバンク)
+        companion_source = (
+            (loaded[0].data, copy.deepcopy(loaded[0].instrument), copy.deepcopy(loaded[0].sample))
+            if len(loaded) == 1 and len(main.project.histograms) == 1
+            else None
+        )
         name = _phase_name(self.page_phase.edit.text())
         if not main.add_phase_file(self.page_phase.edit.text(), name=name) and (
             name not in main.project.phases
@@ -337,13 +402,15 @@ class StartWizard(QWizard):
             cell_scan=self.page_run.cell_scan.isChecked(),
         )
         companion = None
-        if not le_bail and self.page_run.lebail.isChecked():
+        if not le_bail and self.page_run.lebail.isChecked() and companion_source is not None:
+            # ヒストグラムが 1 つのときだけ(複数バンクを全部読んだときは、全体の Rwp と 1 本の
+            # Le Bail を比べても意味が無い)
             companion = le_bail_companion(
                 main,
-                self.page_data.edit.text(),
+                companion_source[0],
                 self.page_phase.edit.text(),
-                inst_copy,
-                smp_copy,
+                companion_source[1],
+                companion_source[2],
                 n_background=self.page_run.n_background.value(),
                 position=LATTICE_POSITION[self.page_run.disp.currentData()],
             )
@@ -384,7 +451,7 @@ def ask_start_mode(parent: QWidget | None) -> str | None:
 
 def le_bail_companion(
     main: MainWindow,
-    data_path: str,
+    data: object,
     cif_path: str,
     inst: object,
     sample: object,
@@ -396,17 +463,20 @@ def le_bail_companion(
 
     Le Bail が Rietveld より明らかに良ければ、残りの差はプロファイルや背景では説明できない
     分で、構造モデル(占有率・選択配向・第二相)の問題(opXRD の比較で NbBr4 4.5% 対 7.6%)。
+    data は読み込んだデータ(PowderData)かファイルのパス。
     """
 
     def run(progress: Callable[[str], None]) -> str:
+        from kaisetsu.pattern.histogram import PowderData
         from kaisetsu.pattern.instrument import CWInstrument, SampleGeometry
         from kaisetsu.pattern.tof import TOFInstrument
         from kaisetsu.refine.lattice import refine_lattice
 
         assert isinstance(inst, CWInstrument | TOFInstrument)
         assert isinstance(sample, SampleGeometry)
+        assert isinstance(data, PowderData | str)
         r = refine_lattice(
-            data_path,
+            data,
             [cif_path],
             inst,
             sample,
@@ -436,9 +506,14 @@ def le_bail_companion(
 
 
 def _phase_name(path: str) -> str:
+    """CIF から相の名前を決める(`Project.add_phase` が受け付ける形に直す)。
+
+    以前は ':' だけを置き換えていたので、名前に * や [ ] が入った CIF、名前が bkg や h0 の CIF では
+    相の追加だけが失敗し、データだけ入ったプロジェクトが残った(レビュー 2026-12-12 GM-14)。
+    """
     try:
         st = read_structure(path)
         name = st.name or Path(path).stem
     except Exception:
         name = Path(path).stem
-    return name.replace(":", "_") or "phase"
+    return safe_phase_name(name)

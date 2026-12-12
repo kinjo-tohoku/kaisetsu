@@ -30,6 +30,10 @@ from kaisetsu.pattern.presets import PRESETS
 from kaisetsu.refine.recipe import Recipe, standard_recipe
 from kaisetsu.scattering.radiation import CHARACTERISTIC_WAVELENGTHS, KBETA_WAVELENGTHS, Radiation
 
+#: 波長の入力欄の範囲 [Å](高エネルギー放射光 〜 冷中性子)
+WAVELENGTH_MIN = 0.01
+WAVELENGTH_MAX = 30.0
+
 
 def _spin(value: float, lo: float, hi: float, decimals: int, step: float) -> QDoubleSpinBox:
     s = QDoubleSpinBox()
@@ -57,6 +61,9 @@ class InstrumentDialog(QDialog):
         smp = sample or SampleGeometry()
         self._inst = inst
         self._smp = smp
+        #: データファイルのヘッダにあった波長(`apply_hints`)。波長だけのプリセット(放射光・中性子)を
+        #: 選んだときに、プリセットの仮の値ではなくこれを使う
+        self._hint_wavelength: float | None = None
 
         layout = QVBoxLayout(self)
         top = QHBoxLayout()
@@ -111,11 +118,15 @@ class InstrumentDialog(QDialog):
         self._set_target_from_wavelength(inst.radiation.wavelength, inst.radiation.is_neutron)
         self.target.currentIndexChanged.connect(self._apply_target)
         f_rad.addRow("ターゲット(対陰極)", self.target)
-        self.lam1 = _spin(inst.radiation.wavelength, 0.1, 10.0, 6, 0.0001)
+        # 高エネルギー放射光(0.07 Å)や冷中性子(10 Å 超)も入るように。以前は下限 0.1 Å で、
+        # 0.0709 Å の装置を開いて OK するだけで 0.1 Å になった(レビュー 2026-12-12 GD)
+        self.lam1 = _spin(inst.radiation.wavelength, WAVELENGTH_MIN, WAVELENGTH_MAX, 6, 0.0001)
         f_rad.addRow("波長 λ1 [Å]", self.lam1)
         self.use_ka2 = QCheckBox("Kα2 あり")
         self.use_ka2.setChecked(inst.radiation.wavelength2 is not None)
-        self.lam2 = _spin(inst.radiation.wavelength2 or 1.5444274, 0.1, 10.0, 6, 0.0001)
+        self.lam2 = _spin(
+            inst.radiation.wavelength2 or 1.5444274, WAVELENGTH_MIN, WAVELENGTH_MAX, 6, 0.0001
+        )
         # Kα2 がある装置では比 0(レシピの「Kα2 なし」や手動の 0)もそのまま出す。`or 0.5` だと
         # 開いて OK しただけで Kα2 が 50% で復活していた(レビュー 2026-10-18 H6)
         self.ratio2 = _spin(
@@ -134,7 +145,9 @@ class InstrumentDialog(QDialog):
             "Ni フィルタ付き Cu 管などで Kβ が少し残るとき。強度比は 0.005〜0.03 程度"
         )
         self.use_kb.setChecked(inst.radiation.wavelength3 is not None)
-        self.lam3 = _spin(inst.radiation.wavelength3 or 1.392225, 0.1, 10.0, 6, 0.0001)
+        self.lam3 = _spin(
+            inst.radiation.wavelength3 or 1.392225, WAVELENGTH_MIN, WAVELENGTH_MAX, 6, 0.0001
+        )
         self.ratio3 = _spin(
             inst.radiation.ratio3 if inst.radiation.wavelength3 is not None else 0.01,
             0.0, 0.5, 4, 0.001,
@@ -362,6 +375,11 @@ class InstrumentDialog(QDialog):
     def _apply_target(self, idx: int) -> None:
         t = self.target.itemData(idx)
         if not t:
+            # 「その他(波長を直接入力: 放射光・中性子など)」: 特性 X 線の Kα2 / Kβ は付かない。
+            # 以前はチェックが残り、放射光の波長に Cu Kα2(1.5444 Å、50%)が付いたままだった
+            # (レビュー 2026-12-12 GD-1)
+            self.use_ka2.setChecked(False)
+            self.use_kb.setChecked(False)
             return
         l1, l2 = CHARACTERISTIC_WAVELENGTHS[str(t)]
         self.kind.setCurrentIndex(0)
@@ -378,20 +396,66 @@ class InstrumentDialog(QDialog):
         target = str(meta.get("target", "") or "").strip().capitalize()
         lam1 = meta.get("wavelength")
         lam2 = meta.get("wavelength2")
+        has_l1 = isinstance(lam1, int | float) and not isinstance(lam1, bool) and lam1 > 0
+        has_l2 = isinstance(lam2, int | float) and not isinstance(lam2, bool) and lam2 > 0
         if target in CHARACTERISTIC_WAVELENGTHS:
             i = self.target.findData(target)
             if i >= 0:
                 self.target.setCurrentIndex(i)
-        if isinstance(lam1, int | float) and lam1 > 0:
+        if has_l1:
+            assert isinstance(lam1, int | float)
+            self._hint_wavelength = float(lam1)
             self.kind.setCurrentIndex(0)
             self.lam1.setValue(float(lam1))
             self._set_target_from_wavelength(float(lam1))
-        if isinstance(lam2, int | float) and lam2 > 0:
+            if not has_l2 and not self.target.currentData():
+                # Kα1 と Kα2 の加重平均(Cu Kα = 1.5418 Å など)だけが書かれたファイル。平均の 1 本で
+                # 合わせるのではなく、そのターゲットの Kα1 + Kα2 にする(_apply_target が入れる)
+                i = self._target_index_for_mean(float(lam1))
+                if i >= 0:
+                    self.target.setCurrentIndex(i)
+        if has_l2:
+            assert isinstance(lam2, int | float)
             self.lam2.setValue(float(lam2))
             self.use_ka2.setChecked(True)
             ratio = meta.get("ratio2")
             if isinstance(ratio, int | float) and ratio > 0:
                 self.ratio2.setValue(float(ratio))
+        elif has_l1 and (meta.get("monochromatic") or not self.target.currentData()):
+            # ファイルに λ1 しか無く、Kα1 に単色化したデータ(XRDML の intended="K-Alpha 1")か、
+            # 特性 X 線でない波長(放射光の pdCIF など): 既定の Cu Kα2 / Kβ を残さない。リーダーは
+            # 単色のデータで λ2 を出さないようにしてあったが、ここがチェックを外していなかった
+            # (レビュー 2026-10-17 GUI #9 の残り。レビュー 2026-12-12 C-02 / GD-1)。
+            # λ1 が特性 X 線の Kα1 で単色の印も無いとき(Bruker RAW など λ1 しか書かない形式)は、
+            # 実験室のデータの大半が Kα1 + Kα2 なので既定のまま(標準手順が Kα2 なしも試す)
+            self.use_ka2.setChecked(False)
+            self.use_kb.setChecked(False)
+        probe = f"{meta.get('probe', '')} {meta.get('radiation_type', '')}".lower()
+        if "neutron" in probe:
+            # pdCIF の _diffrn_radiation_probe / _type が中性子
+            self.kind.setCurrentIndex(1)
+            self.use_ka2.setChecked(False)
+            self.use_kb.setChecked(False)
+
+    def reset_hints(self) -> None:
+        """前のデータファイルのヒントを消し、いま選んでいるプリセットの値に戻す。
+
+        ウィザードでデータを選び直したとき用(Co の .ras のあとでヒントの無い Cu の xy を選ぶと、
+        プリセットは Cu Kα と表示されたまま波長だけ Co のままだった)。
+        """
+        self._hint_wavelength = None
+        self._apply_preset(self.preset.currentIndex())
+
+    def _target_index_for_mean(self, wavelength: float) -> int:
+        """波長が特性 X 線の Kα の加重平均 (2 Kα1 + Kα2) / 3 に合うターゲットの添字(無ければ −1)。"""
+        for i in range(self.target.count()):
+            t = self.target.itemData(i)
+            if not t:
+                continue
+            l1, l2 = CHARACTERISTIC_WAVELENGTHS[str(t)]
+            if abs((2.0 * l1 + l2) / 3.0 - wavelength) < 5e-4:
+                return i
+        return -1
 
     def _apply_preset(self, idx: int) -> None:
         if idx <= 0:
@@ -411,10 +475,14 @@ class InstrumentDialog(QDialog):
                 self.lam3.setValue(KBETA_WAVELENGTHS[str(p["target"])])
             self._set_target_from_wavelength(l1)
         else:
-            self.lam1.setValue(float(p["wavelength"]))
+            # 波長だけのプリセット(放射光・中性子)の波長は仮の値。データのヘッダに波長があれば
+            # そちらを使う(ヒントで入った 0.413909 Å が、プリセットを選ぶと 0.5 Å に戻っていた。
+            # レビュー 2026-12-12 GD-6)
+            lam = self._hint_wavelength if self._hint_wavelength else float(p["wavelength"])
+            self.lam1.setValue(lam)
             self.use_ka2.setChecked(False)
             self.use_kb.setChecked(False)
-            self._set_target_from_wavelength(float(p["wavelength"]), neutron)
+            self._set_target_from_wavelength(lam, neutron)
         self.pol.setValue(float(p["polarization"]))
         for key in ("u", "v", "w", "x", "y", "sh_l"):
             getattr(self, key).setValue(float(p[key]))
@@ -449,7 +517,9 @@ class InstrumentDialog(QDialog):
         if rad == orad:
             rad = orad
         sh_l = keep(self.sh_l, o.sh_l)
-        s_l, h_l = (o.s_l, o.h_l) if sh_l == o.sh_l else (0.5 * sh_l, 0.5 * sh_l)
+        # SH/L を変えたら S/L : H/L の比を保って配る(`CWInstrument.sh_l` の setter と同じ)
+        frac = o.s_l / o.sh_l if o.sh_l > 0 and o.s_l >= 0 and o.h_l >= 0 else 0.5
+        s_l, h_l = (o.s_l, o.h_l) if sh_l == o.sh_l else (frac * sh_l, (1.0 - frac) * sh_l)
         inst = CWInstrument(
             radiation=rad, zero=keep(self.zero, o.zero), u=keep(self.u, o.u), v=keep(self.v, o.v),
             w=keep(self.w, o.w), p=keep(self.p, o.p), x=keep(self.x, o.x), y=keep(self.y, o.y),

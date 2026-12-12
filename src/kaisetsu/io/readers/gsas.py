@@ -77,7 +77,10 @@ def gsas_bank_count(path: str | Path) -> int:
 def read_gsas(path: str | Path, bank: int = 1) -> PowderData:
     """GSAS 形式を読む。複数 BANK があれば bank 番号(1 始まり)で選ぶ。"""
     p = Path(path)
-    lines = p.read_text(encoding="latin-1").splitlines()
+    # DOS の EOF(Ctrl-Z、0x1A)で終わる古いファイルがある。そこから先は読まない(そのまま数値に
+    # しようとして ValueError になっていた。GSAS-II も 0x1A で読み終える。レビュー 2026-12-12 IO-6)
+    text = p.read_text(encoding="latin-1").split(chr(26), 1)[0]
+    lines = text.splitlines()
     title = lines[0].strip() if lines else ""
     bank_lines = [i for i, line in enumerate(lines) if line.startswith("BANK")]
     if not bank_lines:

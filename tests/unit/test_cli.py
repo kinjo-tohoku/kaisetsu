@@ -193,7 +193,7 @@ def test_sequence(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
          "--csv", str(csv), "-q"]
     )  # fmt: skip
     assert code == 0 and csv.exists()
-    lines = csv.read_text(encoding="utf-8").splitlines()
+    lines = csv.read_text(encoding="utf-8-sig").splitlines()
     assert lines[0].startswith("name,ok,Rwp,chi2,PbSO4:cell:a") and len(lines) == 3
     a1, a2 = (float(ln.split(",")[4]) for ln in lines[1:])
     assert abs(a1 - a2) < 1e-4 and abs(a1 - 8.48) < 0.02

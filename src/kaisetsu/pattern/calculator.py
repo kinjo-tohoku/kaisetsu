@@ -296,7 +296,8 @@ def calculate_pattern(
         instrument: 装置パラメータ
         sample: 試料形状(None なら補正なしの Bragg-Brentano)
         background: 2θ 配列 → バックグラウンドの関数(None なら 0)
-        d_min, d_max: 反射生成の範囲。None なら x の範囲と λ1 から決める。
+        d_min, d_max: 反射生成の範囲。None なら x の範囲と波長から決める(d_min はいちばん短い
+            波長、d_max はいちばん長い波長で。Kβ や Kα2 のピークだけが範囲に入る反射を落とさない)
         window_fwhm: ピーク計算範囲(低角側, 高角側)を FWHM の倍数で指定
         kalpha2_mode: 'exact' は λ2 から Bragg 式で位置を計算、
             'gsas' は GSAS-II と同じ近似 2θ2 = 2θ1 + (360/π)(Δλ/λ) tanθ
@@ -311,8 +312,9 @@ def calculate_pattern(
         sample = SampleGeometry()
     rad = instrument.radiation
     lam1 = rad.wavelength
-    dmin = d_min if d_min is not None else default_d_min(float(xa[-1]), lam1)
-    dmax = d_max if d_max is not None else default_d_max(float(xa[0]), lam1)
+    lams = [wl for wl, _ratio in rad.wavelengths]
+    dmin = d_min if d_min is not None else default_d_min(float(xa[-1]), min(lams))
+    dmax = d_max if d_max is not None else default_d_max(float(xa[0]), max(lams))
 
     y_bkg = (
         np.asarray(background(xa), dtype=np.float64)

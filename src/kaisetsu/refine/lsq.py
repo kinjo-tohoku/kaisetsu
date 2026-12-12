@@ -153,14 +153,19 @@ def refine_least_squares(
             ヤコビアン (N_resid, N_free) を返す関数。None なら前進差分
         n_penalty: residual_fn の末尾にある罰則行の数。最適化には使うが、χ² とデータ点数
             からは除く
+
+    最初の点で微分が 0 の変数(その変数を動かしても残差が変わらない。Le Bail に切り替えた相の
+    原子座標、Bragg-Brentano の disp_x、全範囲で 0 に切られた幅の U, V, W など)は、この精密化の
+    間は固定して残りだけを動かす。scipy の TRF は微分が 0 の変数にも歩を出し、値を上下限まで
+    飛ばしたり往復させたりする(構造を精密化した後に相を Le Bail にして精密化すると O の x が
+    5.9 になり、Rietveld に戻すと Rwp 138%。disp_x を入れただけで収束しなくなる。レビュー
+    2026-12-12 RC-1)。外した変数は `FitResult.insensitive` に入り、esd は 0 になる。
     """
     free = params.free()
     if not free:
         raise ValueError("精密化するパラメータがありません(vary を立ててください)")
-    x0 = params.vector()
     lower, upper = params.bounds()
-    steps = params.steps()
-    x0 = np.clip(x0, lower, upper)
+    x0 = np.clip(params.vector(), lower, upper)
     n_eval = 0
     history: list[float] = []
     t0 = time.perf_counter()
@@ -192,14 +197,23 @@ def refine_least_squares(
         return state["ssq"] / dof
 
     def jac(x: FloatArray) -> FloatArray:
+        # 上下限と刻みは今の自由変数(感度の無い変数を外した後はその残り)から取る
         base = fun(x)
         if jacobian_fn is not None:
             j = jacobian_fn(base)
             params.set_vector(x)
             return j
-        j = numerical_jacobian(fun, x, steps, lower, upper, base)
+        lo, hi = params.bounds()
+        j = numerical_jacobian(fun, x, params.steps(), lo, hi, base)
         params.set_vector(x)  # fun の副作用でずれた値を戻す
         return j
+
+    # 最初の点のヤコビアンで感度の無い変数(列が 0)を見つける。このヤコビアンは scipy の
+    # 最初の反復にそのまま渡すので、余分な計算は残差 1 回分だけ
+    j_first = jac(x0)
+    norms = np.linalg.norm(j_first, axis=0)
+    alive = np.isfinite(norms) & (norms > 0.0)
+    dead = [p for p, ok in zip(free, alive, strict=True) if not ok]
 
     kwargs: dict[str, Any] = {}
     if "callback" in inspect.signature(least_squares).parameters:
@@ -218,42 +232,58 @@ def refine_least_squares(
 
         kwargs["callback"] = _cb
 
-    try:
-        res = least_squares(
-            fun,
-            x0,
-            jac=jac,
-            bounds=(lower, upper),
-            method="trf",
-            x_scale="jac",
-            ftol=ftol,
-            xtol=xtol,
-            gtol=1e-10,
-            max_nfev=max(3 * max_cycles, 5),
-            verbose=verbose,
-            **kwargs,
-        )
-    except TypeError:
-        kwargs.pop("callback", None)
-        res = least_squares(
-            fun, x0, jac=jac, bounds=(lower, upper), method="trf", x_scale="jac",
-            ftol=ftol, xtol=xtol, gtol=1e-10, max_nfev=max(3 * max_cycles, 5), verbose=verbose,
-        )  # fmt: skip
+    x_final = x0.copy()
+    jac_final = np.zeros_like(j_first)
+    if not alive.any():
+        # どの変数もデータに感度を持たない。動かすものが無いので何もしない
+        success, message, status = True, "動かせる変数がありません(どの変数も微分が 0)", 1
+    else:
+        # 感度の無い変数は、この精密化の間だけ自由変数から外す(終わったらフラグを戻す)。
+        # fun / jac / jacobian_fn は params.free() を見るので、残りの変数だけの問題になる
+        for p in dead:
+            p.vary = False
+        x_start = x0[alive].copy()
+        cached: list[FloatArray] = [j_first[:, alive]]
 
-    params.set_vector(res.x)
+        def jac_start(x: FloatArray) -> FloatArray:
+            """最初の点では上で求めたヤコビアンを使い回す(2 回計算しない)。"""
+            if cached and np.array_equal(x, x_start):
+                return cached.pop()
+            return jac(x)
+
+        try:
+            lo, hi = params.bounds()
+            common: dict[str, Any] = {
+                "jac": jac_start, "bounds": (lo, hi), "method": "trf", "x_scale": "jac",
+                "ftol": ftol, "xtol": xtol, "gtol": 1e-10,
+                "max_nfev": max(3 * max_cycles, 5), "verbose": verbose,
+            }  # fmt: skip
+            try:
+                res = least_squares(fun, x_start, **common, **kwargs)
+            except TypeError:
+                cached[:] = [j_first[:, alive]]
+                res = least_squares(fun, x_start, **common)
+        finally:
+            for p in dead:
+                p.vary = True
+        x_final[alive] = res.x
+        jac_final[:, alive] = res.jac
+        success, message = bool(res.success), str(res.message)
+        status = int(getattr(res, "status", -1))
+
+    params.set_vector(x_final)
     r = residual_fn()
     if n_penalty:
         r = r[: len(r) - n_penalty]
     n_data = len(r)
-    n_par = len(res.x)
     dof = max(n_data - n_par, 1)
     chi2 = float(np.sum(r**2) / dof)
-    cov, esd, corr, insens, degen = covariance_from_jacobian(res.jac, chi2)
+    cov, esd, corr, insens, degen = covariance_from_jacobian(jac_final, chi2)
     params.set_esd(esd, cov)
     names = [p.name for p in free]
     return FitResult(
         names=names,
-        values=np.asarray(res.x, dtype=np.float64),
+        values=np.asarray(x_final, dtype=np.float64),
         esd=esd,
         covariance=cov,
         correlation=corr,
@@ -261,13 +291,13 @@ def refine_least_squares(
         n_data=n_data,
         n_params=n_par,
         n_evaluations=n_eval,
-        success=bool(res.success),
-        message=str(res.message),
+        success=success,
+        message=message,
         elapsed=time.perf_counter() - t0,
         history=history,
         insensitive=[names[i] for i in insens],
         degenerate=[[names[i] for i in idx] for idx in degen],
-        status=int(getattr(res, "status", -1)),
+        status=status,
     )
 
 
