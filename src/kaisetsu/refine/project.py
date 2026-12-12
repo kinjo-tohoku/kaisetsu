@@ -110,6 +110,8 @@ PAWLEY_F2_FLOOR = 1e-10
 SPDIAMETER_START_FACTOR = 2.0
 #: これより Q_max が低い PDF は終端効果で偏るので注意を出す [Å^-1](PM-4)
 PDF_LOW_QMAX = 10.0
+#: 格子定数の長さが読み込み時の値からこれだけ(5%)動いたら注意する(実データでの確認 2026-12-12)
+CELL_DRIFT_WARN = 0.05
 _XYZ = ("x", "y", "z")
 #: 相の名前に使えない予約語(ヒストグラム側のパラメータ名の接頭辞・R 因子の辞書のキーと重なる)
 _RESERVED_PHASE_NAME = re.compile(r"^(bkg|inst|sample|total|hump\d*|h\d+|g\d+)$")
@@ -1548,6 +1550,46 @@ class Project:
             scattering_override=h.scattering_override,
         )
 
+    def phase_pattern(self, hist: int, phase: str) -> FloatArray:
+        """ヒストグラム hist での相 phase だけの Bragg 強度(背景・他の相を含まない)。
+
+        格子定数の初期値の走査で、動かない相を各点で計算し直さないために使う
+        (`kaisetsu.refine.cell_scan`)。Pawley の相の強度は解き直さないので、呼び出し側で除く。
+        """
+        h = self.histograms[hist]
+        contribs = [
+            pc
+            for name, pc in zip(h.contributions, self._contributions_for(hist, h), strict=True)
+            if name == phase
+        ]
+        if isinstance(h.instrument, TOFInstrument):
+            res = calculate_pattern_tof(
+                h.data.x,
+                contribs,
+                h.instrument,
+                None,
+                d_min=h.effective_d_min(),
+                d_max=h.effective_d_max(),
+                anomalous=h.anomalous,
+                scattering_override=h.scattering_override,
+                sample=h.sample,
+            )
+        else:
+            res = calculate_pattern(
+                h.data.x,
+                contribs,
+                h.instrument,
+                h.sample,
+                None,
+                d_min=h.effective_d_min(),
+                d_max=h.effective_d_max(),
+                kalpha2_mode=h.kalpha2_mode,
+                fcj_method=h.fcj_method,
+                anomalous=h.anomalous,
+                scattering_override=h.scattering_override,
+            )
+        return np.asarray(res.y_bragg, dtype=np.float64)
+
     def _pawley_solve(self, i: int, h: HistogramEntry, res: PatternResult) -> None:
         """Pawley 相の反射強度を解き、f2_tables と計算パターンを更新する。
 
@@ -2154,6 +2196,37 @@ class Project:
     def canonical(self, phase: str, hkl: npt.ArrayLike) -> npt.NDArray[np.int64]:
         return canonical_hkl(self.phases[phase].structure.spacegroup, hkl)
 
+    def _cell_drift_notes(self) -> list[str]:
+        """格子定数の長さが読み込み時の値(CIF など)から CELL_DRIFT_WARN 以上動いた相の注意。
+
+        実際の試料の格子定数は文献値から数 % 以内に収まる(固溶体の Bi2Te3 → Sb2Te3 でも a は
+        2.8%、熱膨張は 1000 K で 1% 程度)。それより大きく動いたのは、相の選び間違いか、ピークが
+        太く強度が自由な Le Bail で格子定数が流れたとき(Fe3O4@MoS2/MoO3 のナノ複合体で 3 相とも
+        約 10% 縮み、Rwp 3.3% のまま注意が出なかった。実データでの確認 2026-12-12)。
+        """
+        notes: list[str] = []
+        for name in self.phases:
+            moved: list[str] = []
+            for axis in ("a", "b", "c"):
+                key = f"{name}:cell:{axis}"
+                if key not in self.params:
+                    continue
+                p = self.params[key]
+                if p.tie is not None or p.initial is None or p.initial <= 0.0:
+                    continue
+                rel = p.value / p.initial - 1.0
+                if abs(rel) >= CELL_DRIFT_WARN:
+                    moved.append(f"{axis}: {p.initial:.4f} → {p.value:.4f} Å, {100 * rel:+.1f}%")
+            if moved:
+                notes.append(
+                    f"相 {name} の格子定数が読み込み時の値から大きく動きました"
+                    f"({'、'.join(moved)})。実際の試料では文献値から数 % 以内に収まります。"
+                    "相の選び間違い(別の相・組成)か、ピークが太いデータで格子定数が流れた"
+                    "可能性があります。格子定数を CIF の値に戻し、固定したまま強度と幅を"
+                    "合わせてから動かしてみてください"
+                )
+        return notes
+
     def diagnostics(self) -> list[str]:
         """精密化結果の簡単な点検。初心者向けの注意点を日本語で返す(問題が無ければ空)。
 
@@ -2177,6 +2250,7 @@ class Project:
                     "影響で格子定数が数百 ppm、変位パラメータが 1 割ほど偏ることがあります。"
                     "PDF には Mo・Ag 線源(Q_max 15〜20 Å⁻¹)か放射光のデータを使ってください"
                 )
+        notes.extend(self._cell_drift_notes())
         for z, d, c in position_correlations(self.last_fit):
             notes.append(
                 f"{z} と {d} の相関が {c:+.3f} と強く、ゼロ点と試料変位は区別できていません"
