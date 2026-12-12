@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import numpy as np
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -234,11 +233,12 @@ class PhaseDialog(QDialog):
             want = self.site_boxes[site.label].isChecked()
             if want and site.u_aniso is None:
                 u = site.u_iso if site.u_iso > 0 else 0.01
-                site.u_aniso = np.array([u, u, u, 0.0, 0.0, 0.0])
+                # 非直交格子では非対角も要る(六方晶の U12 = U/2 など。レビュー 2026-12-12 C-15)
+                site.u_aniso = ph.structure.lattice.isotropic_uij(u)
                 changed = True
-                notes.append(f"{site.label} を異方性にしました(U11 = U22 = U33 = {u:g})")
+                notes.append(f"{site.label} を異方性にしました(等方の U = {u:g} と同じ形)")
             elif not want and site.u_aniso is not None:
-                site.u_iso = float(np.mean(site.u_aniso[:3]))
+                site.u_iso = ph.structure.lattice.u_equivalent(site.u_aniso)
                 site.u_aniso = None
                 changed = True
                 notes.append(f"{site.label} を等方性に戻しました(U_iso = {site.u_iso:.4f})")

@@ -132,6 +132,33 @@ class Lattice:
         """逆格子の計量テンソル G* = G^-1。"""
         return np.linalg.inv(self.metric_tensor)
 
+    def isotropic_uij(self, u_iso: float) -> FloatArray:
+        """等方的な U_iso を CIF の U_ij(U11, U22, U33, U12, U13, U23)に換算する。
+
+        U_ij = U_iso G*_ij / (a*_i a*_j)。直交格子では対角が U_iso・非対角が 0 だが、六方晶では
+        U12 = U_iso / 2、単斜晶では U13 = U_iso cos β* になる。以前は格子によらず対角に U_iso を
+        置いていたので、非直交格子で異方性に切り替えると構造因子が変わった(レビュー 2026-12-12
+        C-15)。
+
+        出典: R. X. Fischer & E. Tillmanns, Acta Cryst. C44, 775-776 (1988);
+            K. N. Trueblood et al., Acta Cryst. A52, 770-781 (1996) 式 (4)
+        """
+        gs = self.reciprocal_metric_tensor
+        n = np.sqrt(np.diag(gs))
+        m = u_iso * gs / np.outer(n, n)
+        return np.array([m[0, 0], m[1, 1], m[2, 2], m[0, 1], m[0, 2], m[1, 2]])
+
+    def u_equivalent(self, uij: npt.ArrayLike) -> float:
+        """CIF の U_ij から等価等方変位 U_eq = (1/3) Σ_ij U_ij a*_i a*_j (a_i · a_j)。
+
+        直交格子では (U11 + U22 + U33) / 3。`isotropic_uij` の逆(U_eq(isotropic_uij(u)) = u)。
+        出典: R. X. Fischer & E. Tillmanns, Acta Cryst. C44, 775-776 (1988) 式 (1)
+        """
+        u = np.asarray(uij, dtype=np.float64).reshape(6)
+        m = np.array([[u[0], u[3], u[4]], [u[3], u[1], u[5]], [u[4], u[5], u[2]]])
+        n = np.sqrt(np.diag(self.reciprocal_metric_tensor))
+        return float(np.sum(m * np.outer(n, n) * self.metric_tensor) / 3.0)
+
     @property
     def volume(self) -> float:
         """単位胞体積 [Å^3]。V = sqrt(det G)。"""

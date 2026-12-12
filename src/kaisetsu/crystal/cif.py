@@ -25,12 +25,14 @@ from pathlib import Path
 
 import gemmi
 import numpy as np
+import numpy.typing as npt
 
 from kaisetsu.crystal.atoms import AtomSite, normalize_species
 from kaisetsu.crystal.lattice import Lattice
 from kaisetsu.crystal.spacegroup import SpaceGroup
 from kaisetsu.crystal.structure import Structure
 
+FloatArray = npt.NDArray[np.float64]
 log = logging.getLogger(__name__)
 
 #: 原点選択が 2 つある空間群の国際番号(ITA の origin choice 1 / 2)
@@ -104,7 +106,7 @@ def read_structure(
     lattice = Lattice(cell.a, cell.b, cell.c, cell.alpha, cell.beta, cell.gamma)
 
     raw = _RawSites.from_block(cif_block, len(st.sites))
-    sites = _read_sites(st, cif_block, raw, notes)
+    sites = _read_sites(st, cif_block, raw, notes, lattice)
     if not sites:
         raise ValueError(f"CIF {path.name}: 原子サイトがありません")
     _rename_duplicate_labels(sites, notes)
@@ -143,6 +145,8 @@ class _RawSites:
             "?occupancy",
             "?symmetry_multiplicity",
             "?site_symmetry_multiplicity",
+            "?U_iso_or_equiv",
+            "?B_iso_or_equiv",
         ]
         table = block.find("_atom_site_", tags)
         rows: list[dict[str, str]] = []
@@ -183,21 +187,78 @@ def _as_int(text: str) -> int | None:
     return round(v)
 
 
+def _number_or_none(text: str) -> float | None:
+    """CIF の数値(esd の括弧付き可)。? や . や空なら None。"""
+    t = text.strip()
+    if not t or t in ("?", "."):
+        return None
+    try:
+        return float(t.split("(")[0])
+    except ValueError:
+        return None
+
+
+def _aniso_b_or_beta(block: gemmi.cif.Block, lattice: Lattice) -> dict[str, FloatArray]:
+    """_atom_site_aniso_B_ij か _atom_site_aniso_beta_ij の表を U_ij に換算する(ラベル → 6 成分)。
+
+    gemmi は U_ij しか読まないので、B や β で書かれた CIF では異方性が黙って落ちていた
+    (レビュー 2026-12-12 C-14)。U_ij = B_ij / (8π²)、U_ij = β_ij / (2π² a*_i a*_j)。
+    出典: K. N. Trueblood et al., Acta Cryst. A52, 770-781 (1996) 表 1
+    """
+    out: dict[str, FloatArray] = {}
+    order = ("11", "22", "33", "12", "13", "23")
+    idx = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))
+    n = np.sqrt(np.diag(lattice.reciprocal_metric_tensor))
+    for kind in ("B", "beta"):
+        tags = ["label"] + [f"{kind}_{o}" for o in order]
+        table = block.find("_atom_site_aniso_", tags)
+        if not table:
+            continue
+        for row in table:
+            vals = [_number_or_none(row[k + 1]) for k in range(6)]
+            if any(v is None for v in vals):
+                continue
+            arr = np.array([float(v) for v in vals if v is not None])
+            if kind == "B":
+                arr = arr / (8.0 * math.pi**2)
+            else:
+                arr = np.array(
+                    [arr[k] / (2.0 * math.pi**2 * n[i] * n[j]) for k, (i, j) in enumerate(idx)]
+                )
+            out.setdefault(row[0], arr)
+    return out
+
+
 def _read_sites(
-    st: gemmi.SmallStructure, block: gemmi.cif.Block, raw: _RawSites, notes: _Notes
+    st: gemmi.SmallStructure,
+    block: gemmi.cif.Block,
+    raw: _RawSites,
+    notes: _Notes,
+    lattice: Lattice,
 ) -> list[AtomSite]:
     # _atom_site_type_symbol が無い CIF(AMCSD 由来の COD エントリに多い)では
     # gemmi がラベルを type_symbol に入れるので、元素記号に落として使う
     has_type_symbol = bool(block.find_values("_atom_site_type_symbol"))
+    aniso_other = _aniso_b_or_beta(block, lattice)
     sites: list[AtomSite] = []
     for i, s in enumerate(st.sites):
         row = raw.row_for(i, s.label)
-        species = _species_of(s, has_type_symbol, notes.fname)
+        species = _species_of(s, has_type_symbol, notes)
         aniso = None
         if s.aniso.nonzero():
             aniso = np.array(
                 [s.aniso.u11, s.aniso.u22, s.aniso.u33, s.aniso.u12, s.aniso.u13, s.aniso.u23]
             )
+        elif s.label in aniso_other:
+            aniso = aniso_other[s.label]
+        u_iso = float(s.u_iso) if math.isfinite(s.u_iso) else float("nan")
+        if not (u_iso > 0.0) and _number_or_none(row.get("U_iso_or_equiv", "")) is None:
+            # U の列が ? や . で、B の列に値がある表(gemmi は B を見ない。レビュー 2026-12-12 CR-6)
+            b = _number_or_none(row.get("B_iso_or_equiv", ""))
+            if b is not None:
+                u_iso = b / (8.0 * math.pi**2)
+        if not math.isfinite(u_iso) and aniso is not None:
+            u_iso = lattice.u_equivalent(aniso)
         pos = np.array([s.fract.x, s.fract.y, s.fract.z], dtype=np.float64)
         for k, axis in enumerate("xyz"):
             if not math.isfinite(pos[k]):
@@ -228,7 +289,7 @@ def _read_sites(
                 species=species,
                 position=pos,
                 occupancy=min(occ, 1.0),
-                u_iso=float(s.u_iso) if math.isfinite(s.u_iso) else 0.0,
+                u_iso=u_iso if math.isfinite(u_iso) else 0.0,
                 u_aniso=aniso,
             )
         except ValueError as exc:
@@ -343,20 +404,50 @@ def _read_document(path: Path) -> gemmi.cif.Document:
             raise ValueError(f"CIF {path.name} を解釈できません: {exc2}") from exc2
 
 
-def _species_of(site: gemmi.SmallStructure.Site, has_type_symbol: bool, fname: str) -> str:
+#: 散乱因子の表(International Tables)がある元素の原子番号の上限(Cf)
+_MAX_TABLE_Z = 98
+
+
+def _known_element(species: str) -> bool:
+    el = re.sub(r"[0-9+-]+$", "", species)
+    z = gemmi.Element(el).atomic_number
+    return 1 <= z <= _MAX_TABLE_Z
+
+
+def _species_of(site: gemmi.SmallStructure.Site, has_type_symbol: bool, notes: _Notes) -> str:
     """サイトの散乱種を決める。
 
     _atom_site_type_symbol があればそれを正規化する('Pb2+' など)。
     'La0' のように酸化数 0 を付けた表記や、ラベルしか無い場合は元素記号に落とす。
+    元素として読めない type_symbol('NH4'、'H2O'、'Ow' など)は、黙って別の元素(NH4 → ニホニウム、
+    H2O → H)にせず、読み替えたら注意を出し、表に無い元素ならエラーにする(レビュー 2026-12-12 CR-7)。
     """
+    fname = notes.fname
     sym = site.type_symbol.strip() if has_type_symbol else ""
     if sym and sym not in ("?", ".") and sym.lower() != "x":
         try:
-            return normalize_species(sym)
+            out = normalize_species(sym)
+            if _known_element(out):
+                return out
         except ValueError:
             m = re.fullmatch(r"([A-Z][a-z]?)0", sym)
-            if m:
+            if m and _known_element(m.group(1)):
                 return m.group(1)
+        el = site.element.name
+        if (el in ("", "X") or not _known_element(el)) and sym[1:].isalpha() and sym[1:].islower():
+            # 'Ow'(水の酸素)のような「元素記号 + 小文字の印」は先頭の 1 文字の元素とみなす
+            el = sym[0]
+        if el in ("", "X") or not _known_element(el):
+            raise ValueError(
+                f"CIF {fname}: サイト {site.label!r} の type_symbol {sym!r} を元素として"
+                "解釈できません。元素記号(イオンなら 'O2-' のように)に直してください。"
+                "NH4 や H2O のような分子・基は、原子ごとのサイトに分けてください"
+            )
+        notes.warn(
+            f"サイト {site.label} の type_symbol {sym!r} は元素記号として読めないので"
+            f" {el} とみなしました"
+        )
+        return el
     el = site.element.name
     if el in ("", "X"):
         raise ValueError(
@@ -636,7 +727,7 @@ def write_structure(structure: Structure, path: str | Path) -> None:
     for s, m in zip(structure.sites, mults, strict=True):
         x, y, z = s.position
         adp = "Uani" if s.is_anisotropic else "Uiso"
-        u = _u_equiv(s) if s.is_anisotropic else s.u_iso
+        u = _u_equiv(s, structure.lattice) if s.is_anisotropic else s.u_iso
         lines.append(
             f"{s.label} {s.species} {x:.6f} {y:.6f} {z:.6f} {s.occupancy:.4f} {adp} {u:.5f} {m}"
         )
@@ -658,10 +749,10 @@ def write_structure(structure: Structure, path: str | Path) -> None:
     Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _u_equiv(site: AtomSite) -> float:
-    """U_eq の簡易値(直交格子で正確。一般格子では近似)。"""
+def _u_equiv(site: AtomSite, lattice: Lattice) -> float:
+    """U_eq(`Lattice.u_equivalent`。以前は対角の平均で、非直交格子では近似だった。C-15)。"""
     assert site.u_aniso is not None
-    return float(np.mean(site.u_aniso[:3]))
+    return lattice.u_equivalent(site.u_aniso)
 
 
 def _safe_name(name: str) -> str:
