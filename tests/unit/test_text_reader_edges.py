@@ -133,3 +133,65 @@ def test_too_few_points_message(tmp_path: Path) -> None:
     msg = too_few_points_message(d, "t.xy")
     assert msg is not None and "3 点" in msg and len(d) < MIN_POINTS
     assert too_few_points_message(read_powder_data(_write(tmp_path, "a.xy", _xy())), "a") is None
+
+
+def test_decimal_comma_edge_cases(tmp_path: Path) -> None:
+    """小数点カンマの判定の境界(Gemini のレビュー 2026-12-13)。"""
+    # ヘッダにピリオドがあっても、データの行だけで判定する
+    rows = "".join(
+        f"{a:.2f}\t{b:.3f}\n".replace(".", ",") for a, b in zip(X[:300], Y[:300], strict=True)
+    )
+    d = read_powder_data(_write(tmp_path, "h.txt", "# Wavelength 1.5406\n# v2.1\n" + rows))
+    assert d.metadata.get("decimal_comma") and d.x[1] == pytest.approx(round(X[1], 2))
+    # 刻みが粗い(10,0 / 10,5)ときも小数点として読む(以前は y = 0、σ = 183 になった)
+    coarse = "".join(f"{10 + 0.5 * i:.1f}\t{100 + i:.1f}\n".replace(".", ",") for i in range(60))
+    d = read_powder_data(_write(tmp_path, "c.txt", coarse))
+    assert d.x[1] == pytest.approx(10.5) and d.y[0] == pytest.approx(100.0)
+    # カンマの後ろがどれも 3 桁(千の位とも小数 3 桁とも読める)なら決めずに断る
+    thousands = "".join(f"{1000 + 5 * i:,}\t{1234 + i:,}\n" for i in range(60))
+    with pytest.raises(ValueError, match="小数点がカンマ"):
+        read_powder_data(_write(tmp_path, "t.txt", thousands))
+    mixed = "".join(f"{1000 + i}\t{183 + i},167\n" for i in range(60))
+    with pytest.raises(ValueError, match="小数点がカンマ"):
+        read_powder_data(_write(tmp_path, "m.txt", mixed))  # 以前は y = 183、σ = 167
+    # 数値で始まるヘッダに桁区切りの多い数があっても、ファイル全体は読める
+    d = read_powder_data(_write(tmp_path, "g.txt", "2026 1,234,567 counts\n" + rows))
+    assert d.metadata.get("decimal_comma") and len(d) == 300
+
+
+def test_decimal_comma_detection_second_review(tmp_path: Path) -> None:
+    """小数点カンマの判定の境界(Gemini のレビュー 2 回目、2026-12-13)。"""
+    csv_rows = "".join(f"{10 + i},{100 + i}\n" for i in range(60))
+    # 数字やハイフンで始まるヘッダ、行末のコメント、カンマのあとの空白の普通の CSV は読める
+    for head in ("2026-12-13 Cu Kalpha\n", "--- data ---\n"):
+        d = read_powder_data(_write(tmp_path, "a.csv", head + csv_rows))
+        assert len(d) == 60 and d.x[0] == 10.0 and d.y[0] == 100.0
+    d = read_powder_data(_write(tmp_path, "b.csv", "10,100 # start\n" + csv_rows[7:]))
+    assert d.x[0] == 10.0 and d.y[0] == 100.0
+    spaced = "".join(f"{10 + i},{100 + i}, {10 + i % 3}\n" for i in range(60))
+    d = read_powder_data(_write(tmp_path, "c.csv", spaced))
+    assert d.x[0] == 10.0 and d.y[0] == 100.0
+    # 欧州式の日付の行があっても、小数点カンマと判定する
+    rows = "".join(f"{10 + 0.02 * i:.2f}\t{100.5 + i:.1f}\n".replace(".", ",") for i in range(60))
+    d = read_powder_data(_write(tmp_path, "d.txt", "13.12.2026 14:30\n" + rows))
+    assert d.metadata.get("decimal_comma") and d.x[1] == pytest.approx(10.02)
+    # 採らなかったヘッダの「1,5406」を手がかりにしない(3 桁ばかりのデータは決めずに断る)
+    three = "".join(f"{10 + i},000\t{100 + i}\n" for i in range(60))
+    with pytest.raises(ValueError, match="小数点がカンマ"):
+        read_powder_data(_write(tmp_path, "e.txt", "1,5406 Angstrom\n" + three))
+    # 指数表記の小数点カンマは千の位になりえないので読む
+    expo = "".join(f"{1 + 0.002 * i:.3e}\t{1.234 + i:.3e}\n".replace(".", ",") for i in range(60))
+    d = read_powder_data(_write(tmp_path, "f.txt", expo))
+    assert d.x[0] == pytest.approx(1.0) and d.y[0] == pytest.approx(1.234)
+
+
+def test_decimal_comma_rows_are_not_fullprof(tmp_path: Path) -> None:
+    """1 行目が整数の 3 つでも、続く行が小数点カンマなら FullProf の自由形式とみなさない。"""
+    rows = "".join(f"{5 + 0.02 * i:.2f}\t{1.5 + i:.1f}\n".replace(".", ",") for i in range(60))
+    d = read_powder_data(_write(tmp_path, "g.txt", "5\t1\t10\n" + rows))
+    assert d.metadata.get("format") == "xy" and d.x[1] == pytest.approx(5.02)
+    rows2 = "".join(
+        f"{10 + 0.02 * i:.2f}\t{101.234 + i:.3f}\n".replace(".", ",") for i in range(60)
+    )
+    d = read_powder_data(_write(tmp_path, "h.txt", rows2.replace("\n", " # deg.\n", 1)))
+    assert d.metadata.get("format") == "xy" and d.x[1] == pytest.approx(10.02)
