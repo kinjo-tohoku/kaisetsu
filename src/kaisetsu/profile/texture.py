@@ -107,16 +107,26 @@ def symmetrized_basis(order: int, rotations: FloatArray, tol: float = 1e-6) -> F
         # f(Q ĥ) の展開: 列 j は Y_j(Q ĥ) の係数ベクトル
         proj += pinv @ real_spherical_harmonics(order, pts @ q.T)
     proj /= len(rotations)
-    # 直交表現の平均は直交射影 → 固有値 1 の固有ベクトルが不変基底
+    # 直交表現の平均は直交射影 P。不変部分空間の次元は固有値 1 の数
     proj = 0.5 * (proj + proj.T)
-    w, v = np.linalg.eigh(proj)
-    keep = w > 1.0 - 1e-3
-    u = v[:, keep]
-    # 符号を決めて再現性を保つ(最大成分を正に)
-    for j in range(u.shape[1]):
-        k = int(np.argmax(np.abs(u[:, j])))
-        if u[k, j] < 0:
-            u[:, j] *= -1.0
+    rank = int(np.count_nonzero(np.linalg.eigvalsh(proj) > 1.0 - 1e-3))
+    # 基底は P の列(Y_i の不変部分への射影)を添字の順に Gram-Schmidt で直交化して作る。固有ベクトル
+    # (eigh)をそのまま使うと、不変部分空間が 2 次元以上のとき基底がその中で任意に回り、BLAS の
+    # 実装・CPU や格子定数の僅かな違い(キャッシュのキー)で入れ替わった。係数 C の意味が変わり、
+    # 同じプロジェクトでも PC によって計算パターンが違った(レビュー 2026-12-12 PF-1)。P は一意なので
+    # この作り方なら基底も一意(符号も、Y_i の係数が正になる向きに決まる)
+    vecs: list[FloatArray] = []
+    for i in range(n):
+        if len(vecs) >= rank:
+            break
+        v = proj[:, i].copy()
+        for _ in range(2):  # 2 回直交化して丸め誤差を落とす
+            for b in vecs:
+                v -= (b @ v) * b
+        norm = float(np.linalg.norm(v))
+        if norm > 1e-6:
+            vecs.append(v / norm)
+    u = np.stack(vecs, axis=1) if vecs else np.zeros((n, 0))
     u[np.abs(u) < tol] = 0.0
     return np.asarray(u)
 
