@@ -91,7 +91,9 @@ def average_scattering(
     mean_f = np.zeros_like(q)
     mean_f2 = np.zeros_like(q)
     if radiation == "xray":
-        xt = XrayScatteringFactors()
+        # Waasmaier-Kirfel(s ≤ 6 Å⁻¹、Q ≤ 75 Å⁻¹ で有効)。IT1992 の係数は s ≤ 2(Q ≤ 25)までで、
+        # 放射光の Q = 35 では C の f が 2 倍ずれた(レビュー 2026-12-12 CR-9)
+        xt = XrayScatteringFactors("wk1995")
         s = q / (4.0 * math.pi)
         for el, n in composition.items():
             f = xt.f0(el, s)

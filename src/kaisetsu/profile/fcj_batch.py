@@ -32,8 +32,10 @@ IntArray = npt.NDArray[np.int64]
 _MAX_HALF = max(_NTERMS) // 2
 _NTERMS_ARR = np.array(_NTERMS, dtype=np.int64)
 
-#: 置換法のパネルあたり節点数の候補
-_SUBST_SIZES = (8, 12, 16, 24, 32, 48)
+#: 置換法のパネルあたり節点数の候補。n ≈ 8 + 4·S/Γ を S/Γ ≈ 30 まで追えるように 128 まで
+#: (以前は 48 で頭打ちになり、低角・鋭いピーク・大きい SH/L で S/Γ > 12 だと求積が足りな
+#: かった。レビュー 2026-12-12 PF-3)
+_SUBST_SIZES = (8, 12, 16, 24, 32, 48, 64, 96, 128)
 _SUBST_SIZES_ARR = np.array(_SUBST_SIZES, dtype=np.int64)
 
 METHOD_GSAS = 0
