@@ -21,6 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
+from kaisetsu.io.readers.xy import decode_text
 from kaisetsu.pattern.histogram import PowderData
 
 _NUM = re.compile(r"^[-+]?(\d+\.?\d*|\.\d+)([eEdD][-+]?\d+)?$")
@@ -105,6 +106,22 @@ def _looks_like_pairs(line: str) -> bool:
     return len(ns) == 1 and 1 <= next(iter(ns)) <= 99
 
 
+def _looks_like_columns(header: str, body: list[str]) -> bool:
+    """「開始角 刻み 終了角」に見えた行が、実は 2〜4 列(2θ, 強度[, σ])のデータの 1 行目か。
+
+    3 列の XYE は 1 行目が「5.00 0.1 20.0」(2θ, 強度, σ)だと見出しの形に合ってしまい、2 行目以降の
+    2θ・強度・σ を強度の羅列として読んで 1001 点が 76 点になっていた。続く行も同じ列数で、1 列目が
+    見出しの値から同じ刻みで増えていれば列のデータとみなす(レビュー 2026-12-12 C-16)。
+    """
+    head = _leading_numbers(header)
+    rows = [_leading_numbers(ln) for ln in body]
+    n = len(head)
+    if n not in (2, 3, 4) or len(rows) < 2 or any(len(r) != n for r in rows):
+        return False
+    d = np.diff([head[0]] + [r[0] for r in rows])
+    return bool(np.all(d > 0) and np.ptp(d) <= 0.05 * float(np.mean(d)) + 1e-9)
+
+
 def detect_fullprof(head: str) -> str | None:
     """先頭部分から形式を判定する: 'free'、'pairs'、'ill_d1a'、または None。"""
     lines = head.splitlines()
@@ -112,6 +129,8 @@ def detect_fullprof(head: str) -> str | None:
     if k is not None:
         body = [ln for ln in lines[k + 1 : k + 6] if ln.strip()]
         if not body or not all(_all_numeric_line(ln) for ln in body):
+            return None
+        if _looks_like_columns(lines[k], body):
             return None
         if _looks_like_pairs(body[0]):
             return "pairs"
@@ -171,7 +190,9 @@ def _collect_pairs(lines: list[str]) -> tuple[np.ndarray, np.ndarray]:
 def read_fullprof(path: str | Path) -> PowderData:
     """FullProf の自由形式 / 組形式 / 古い ILL D1A 形式を読む。"""
     p = Path(path)
-    text = p.read_text(encoding="utf-8", errors="replace")
+    # 判定(read_powder_data)と同じ復号にする。utf-8 で読み直すと BOM が残って 1 行目が数値に見えず、
+    # 2 行目を見出しと取り違えていた(レビュー 2026-12-12 IO-8 / C-16)。UTF-16 も読める
+    text = decode_text(p.read_bytes())
     lines = text.splitlines()
     kind = detect_fullprof(text[:6000])
     if kind is None:

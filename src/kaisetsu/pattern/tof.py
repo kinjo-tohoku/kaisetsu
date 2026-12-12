@@ -189,21 +189,21 @@ class TOFInstrument:
 
     # ------------------------------------------------------------------
     @classmethod
-    def from_instprm(cls, path: str | Path) -> TOFInstrument:
-        """GSAS-II の .instprm(``key:value`` 行)を読む。"""
+    def from_instprm(cls, path: str | Path, bank: int = 1) -> TOFInstrument:
+        """GSAS-II の .instprm(``key:value`` 行)を読む。複数バンクなら bank 番目。"""
+        from kaisetsu.pattern.instrument import read_instprm_lines
+
         p = Path(path)
-        vals: dict[str, str] = {}
-        for raw in p.read_text(encoding="utf-8", errors="replace").splitlines():
-            line = raw.strip()
-            if not line or line.startswith("#") or ":" not in line:
-                continue
-            key, val = line.split(":", 1)
-            vals[key.strip()] = val.strip()
+        vals = read_instprm_lines(p, bank)
         if "T" not in vals.get("Type", ""):
             raise ValueError(
                 f"{p.name}: TOF の装置パラメータではありません(Type {vals.get('Type')})"
             )
-        return cls.from_gsas2({k: _num(v) for k, v in vals.items() if _is_num(v)})
+        inst = cls.from_gsas2({k: _num(v) for k, v in vals.items() if _is_num(v)})
+        if inst.difc <= 0.0:
+            # difC が無い・0 だと d と TOF の換算ができず、計算パターンが全部 0 になる
+            raise ValueError(f"{p.name}: difC がありません(または 0 以下です)")
+        return inst
 
     @classmethod
     def from_zdiffractometer(cls, path: str | Path) -> TOFInstrument:
@@ -266,15 +266,18 @@ class TOFInstrument:
         return inst
 
     @classmethod
-    def from_instrument_file(cls, path: str | Path) -> TOFInstrument:
-        """GSAS-II の .instprm か Z-Rietveld の .zDiffractometer かを中身で判定して読む。"""
+    def from_instrument_file(cls, path: str | Path, bank: int = 1) -> TOFInstrument:
+        """GSAS-II の .instprm か Z-Rietveld の .zDiffractometer かを中身で判定して読む。
+
+        bank は .instprm が複数バンクのときに読むバンク(データのバンク番号)。
+        """
         from kaisetsu.io.readers.zrietveld import is_zdiffractometer
 
         p = Path(path)
         head = p.read_text(encoding="utf-8", errors="replace")[:4000]
         if is_zdiffractometer(head):
             return cls.from_zdiffractometer(p)
-        return cls.from_instprm(p)
+        return cls.from_instprm(p, bank)
 
     @classmethod
     def from_gsas2(cls, inst: Mapping[str, object]) -> TOFInstrument:
@@ -381,7 +384,10 @@ def calculate_pattern_tof(
     y_total = y_bkg.copy()
     y_phases: list[FloatArray] = []
     tables: list[PeakTable] = []
-    sin_theta = math.sin(math.radians(instrument.two_theta / 2.0))
+    # バンクの 2θ が負(-90 など、GSAS-II が受け付ける書き方)でも大きさを使う。負のまま sinθ を
+    # 取ると全部の強度が 0 になっていた(レビュー 2026-12-12 PF-4)
+    tth = abs(instrument.two_theta)
+    sin_theta = math.sin(math.radians(tth / 2.0))
     rad = instrument.radiation
     n_window = 0
     for ph in phases:
@@ -407,8 +413,8 @@ def calculate_pattern_tof(
         lam = 2.0 * d * sin_theta
         corr = lorentz * po
         if sample is not None and sample.mu_r > 0.0:
-            corr = corr * cylinder_absorption_array(sample.mu_r * lam, instrument.two_theta)
-        corr = corr * ph.extinction_factor(f2, lam, instrument.two_theta, False)
+            corr = corr * cylinder_absorption_array(sample.mu_r * lam, tth)
+        corr = corr * ph.extinction_factor(f2, lam, tth, False)
         inten = ph.scale / st.lattice.volume * refl.multiplicity * f2 * corr
         sig2 = instrument.sigma2_of(d)
         gam = instrument.gamma_of(d)

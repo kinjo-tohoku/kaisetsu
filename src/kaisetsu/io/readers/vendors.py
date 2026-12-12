@@ -62,9 +62,9 @@ def parse_ras_text(text: str, name: str = "") -> PowderData:
             key, _, val = line[1:].partition(" ")
             val = val.strip().strip('"')
             if key == "MEAS_COND_XG_WAVE_LENGTH_ALPHA1":
-                meta["wavelength"] = float(val)
+                _set_float(meta, "wavelength", val)
             elif key == "MEAS_COND_XG_WAVE_LENGTH_ALPHA2":
-                meta["wavelength2"] = float(val)
+                _set_float(meta, "wavelength2", val)
             elif key == "HW_XG_TARGET_NAME":
                 meta["target"] = val
             elif key == "MEAS_SCAN_AXIS_X":
@@ -72,7 +72,7 @@ def parse_ras_text(text: str, name: str = "") -> PowderData:
             elif key == "FILE_SAMPLE":
                 meta["sample"] = val
             elif key == "MEAS_SCAN_STEP":
-                meta["step"] = float(val)
+                _set_float(meta, "step", val)
             continue
         if in_data and _NUM_LINE.match(line):
             parts = line.replace(",", " ").split()
@@ -95,6 +95,15 @@ def parse_ras_text(text: str, name: str = "") -> PowderData:
     return _powder(x, y, name, meta)
 
 
+def _set_float(meta: dict[str, object], key: str, val: str) -> None:
+    """ヘッダの値が数なら meta に入れる。空("")や文字なら入れない(以前は float("") でファイル全体が
+    読めなかった。レビュー 2026-12-12 IO-10)。"""
+    try:
+        meta[key] = float(val)
+    except ValueError:
+        pass
+
+
 def read_ras(path: str | Path) -> PowderData:
     p = Path(path)
     text = p.read_bytes().decode("utf-8", errors="replace")
@@ -115,7 +124,8 @@ def read_rasx(path: str | Path) -> PowderData:
             raise ValueError(
                 f"{p.name}: Profile*.txt が見つかりません(.rasx ではないかもしれません)"
             )
-        text = zf.read(profiles[0]).decode("utf-8", errors="replace")
+        # BOM 付きだと最初の 1 点が落ちていた(レビュー 2026-12-12 IO-5)
+        text = zf.read(profiles[0]).decode("utf-8-sig", errors="replace")
         meta: dict[str, object] = {"format": "Rigaku RASX"}
         conds = [
             n

@@ -1018,6 +1018,7 @@ class MainWindow(QMainWindow):
             tdlg = TOFInstrumentDialog(guess, self, sample)
             if bank is not None:
                 tdlg.setWindowTitle(f"TOF 装置パラメータ(バンク {bank})")
+                tdlg.bank = bank
             if tdlg.exec() != TOFInstrumentDialog.DialogCode.Accepted:
                 return False
             instrument = tdlg.result_instrument()

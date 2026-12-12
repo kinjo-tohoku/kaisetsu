@@ -66,6 +66,9 @@ _ZR_FIELDS: tuple[tuple[str, str, int, float, float, str], ...] = (
 class TOFInstrumentDialog(QDialog):
     """TOF の装置パラメータを編集する。"""
 
+    #: データのバンク番号。複数バンクの .instprm を取り込むときはこのバンクを読む(PF-2)
+    bank: int = 1
+
     def __init__(
         self,
         inst: TOFInstrument | None,
@@ -158,7 +161,7 @@ class TOFInstrumentDialog(QDialog):
         if not path:
             return
         try:
-            inst = TOFInstrument.from_instrument_file(path)
+            inst = TOFInstrument.from_instrument_file(path, bank=self.bank)
         except Exception as exc:
             QMessageBox.critical(self, "読み込みエラー", str(exc))
             return
