@@ -1061,6 +1061,8 @@ class MainWindow(QMainWindow):
                 f"  注意: 数値でない値(NaN / inf)の点が {n_bad} 点ありました。"
                 "その点は重み 0 にして、フィットにも R 因子にも使いません"
             )
+        if data.metadata.get("decimal_comma"):
+            self.log("  小数点がカンマのファイルなので、カンマを小数点として読みました")
         self.mark_dirty()
         self._refresh_all()
         return True

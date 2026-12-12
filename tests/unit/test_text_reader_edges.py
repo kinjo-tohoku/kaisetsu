@@ -76,9 +76,22 @@ def test_utf16_text_is_read(tmp_path: Path) -> None:
     assert decode_text(p.read_bytes()).startswith("2theta")
 
 
-@pytest.mark.parametrize("sep", ["\t", ";"])
-def test_decimal_comma_is_reported(tmp_path: Path, sep: str) -> None:
-    text = "".join(f"{a:.3f}{sep}{b:.1f}\n".replace(".", ",") for a, b in zip(X, Y, strict=True))
+@pytest.mark.parametrize("sep", ["\t", ";", " "])
+def test_decimal_comma_with_other_separator_is_read(tmp_path: Path, sep: str) -> None:
+    """小数点がカンマでも、列がタブ・セミコロン・空白で区切られていれば読む(欧州設定の書き出し。
+    実データでの確認 2026-12-12)。ヘッダの「Step<TAB>0,05」なども読み飛ばす。"""
+    head = "ScanningMode\t2Theta/Theta\nDivSlit\t5,00mm\nDivH,L,Slit\t5,00mm\nStep\t0,05\n"
+    text = head + "".join(
+        f"{a:.3f}{sep}{b:.1f}\n".replace(".", ",") for a, b in zip(X, Y, strict=True)
+    )
+    d = read_powder_data(_write(tmp_path, "i.txt", text))
+    assert len(d) == len(X) and d.x[1] == pytest.approx(X[1]) and d.y[-1] == pytest.approx(Y[-1])
+    assert d.metadata.get("decimal_comma") is True
+
+
+def test_ambiguous_decimal_comma_is_reported(tmp_path: Path) -> None:
+    """カンマが小数点にも区切りにも使われている(10,250,1234,5)と決められないので断る。"""
+    text = "".join(f"{a:.3f},{b:.1f}\n".replace(".", ",") for a, b in zip(X, Y, strict=True))
     with pytest.raises(ValueError, match="小数点がカンマ"):
         read_powder_data(_write(tmp_path, "i.txt", text))
 
