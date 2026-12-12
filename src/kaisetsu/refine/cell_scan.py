@@ -123,22 +123,62 @@ def scan_step(project: Project, span: float = CELL_SCAN_SPAN) -> tuple[float, in
     return step, half
 
 
-def analytic_rwp(project: Project) -> float:
+@dataclass
+class _Frozen:
+    """走査中に動かない寄与(走査する相以外の Bragg 強度の和と背景、ヒストグラムごと)。"""
+
+    phase: str
+    rest: dict[int, np.ndarray]
+    background: dict[int, np.ndarray]
+
+
+def _freeze_others(project: Project, phase: str) -> _Frozen | None:
+    """phase 以外の相の寄与と背景を 1 回だけ計算しておく。
+
+    走査で動くのは 1 相の格子定数だけなのに、各点で全相のパターンを計算していた。天然の砂
+    (石英・長石 2 種・方解石・苦灰石・カオリナイトの 6 相、1.5 万点)では 1 点 0.8 秒、相ごとの
+    走査で全相を計算し直すので相の数の 2 乗で遅くなった(実データでの確認 2026-12-12)。
+    Pawley の相があるヒストグラムは各点で強度を解き直すので使わない(None)。
+    """
+    rest: dict[int, np.ndarray] = {}
+    background: dict[int, np.ndarray] = {}
+    for i, h in enumerate(project.histograms):
+        if any(project.phases[n].pawley for n in h.contributions):
+            return None
+        res = project.calculate(i)
+        y_bragg = np.asarray(res.y_bragg, dtype=np.float64)
+        names = list(h.contributions)
+        if phase in names:
+            y_bragg = y_bragg - np.asarray(res.y_phases[names.index(phase)], dtype=np.float64)
+        rest[i] = y_bragg
+        background[i] = np.asarray(res.y_background, dtype=np.float64)
+    return _Frozen(phase, rest, background)
+
+
+def analytic_rwp(project: Project, frozen: _Frozen | None = None) -> float:
     """各ヒストグラムのスケール因子だけを解析的に最適化した Rwp(全ヒストグラム合計)。
 
     背景と相の相対スケールは今の値のまま。Bragg 強度全体に掛ける 1 つの係数 s を
-    s = Σw(y_obs − bkg)·y_B / Σw·y_B² で決める(負なら 0)。
+    s = Σw(y_obs − bkg)·y_B / Σw·y_B² で決める(負なら 0)。frozen があれば、その相だけを
+    計算し直し、他の相と背景は frozen の値を使う(結果は全相を計算したときと同じ)。
     """
     num = 0.0
     den = 0.0
     for i, h in enumerate(project.histograms):
-        res = project.calculate(i)
         m = h.mask()
         assert h.data.weight is not None
         w = h.data.weight[m] * h.weight_factor
         yo = h.data.y[m]
-        bk = res.y_background[m]
-        yb = res.y_bragg[m]
+        if frozen is not None:
+            bk = frozen.background[i][m]
+            yb_full = frozen.rest[i]
+            if frozen.phase in h.contributions:
+                yb_full = yb_full + project.phase_pattern(i, frozen.phase)
+            yb = yb_full[m]
+        else:
+            res = project.calculate(i)
+            bk = res.y_background[m]
+            yb = res.y_bragg[m]
         s = float(np.sum(w * (yo - bk) * yb)) / max(float(np.sum(w * yb * yb)), 1e-300)
         s = max(s, 0.0)
         num += float(np.sum(w * (yo - bk - s * yb) ** 2))
@@ -173,6 +213,7 @@ def _scan_1d(
     step: float,
     half: int,
     progress: Callable[[int, int], None] | None = None,
+    frozen: _Frozen | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """params をまとめて倍率 1 ± k·step(k = −half…half)で振った Rwp の列。"""
     base = [p.value for p in params]
@@ -181,7 +222,7 @@ def _scan_1d(
     try:
         for k, f in enumerate(factors):
             _set_scaled(project, params, base, float(f))
-            rwp[k] = analytic_rwp(project)
+            rwp[k] = analytic_rwp(project, frozen)
             if progress is not None:
                 progress(k + 1, len(factors))
     finally:
@@ -209,7 +250,8 @@ def scan_cell(
         return CellScanResult(phase, [], float("nan"), float("nan"), 0.0, 0, message="対象なし")
     step, _ = scan_step(project, span)
     n_points = 0
-    rwp0 = analytic_rwp(project)
+    frozen = _freeze_others(project, phase)
+    rwp0 = analytic_rwp(project, frozen)
     rwp_now = rwp0
     factors_adopted: dict[str, float] = {}
     notes: list[str] = []
@@ -219,7 +261,7 @@ def scan_cell(
     spans = [span] if span >= CELL_SCAN_WIDE_SPAN else [span, CELL_SCAN_WIDE_SPAN]
     for sp in spans:
         step_sp, half_sp = scan_step(project, sp)
-        f_iso, rwp_iso = _scan_1d(project, params, step_sp, half_sp, progress)
+        f_iso, rwp_iso = _scan_1d(project, params, step_sp, half_sp, progress, frozen)
         n_points += len(f_iso)
         k = int(np.argmin(rwp_iso))
         if rwp_now - rwp_iso[k] >= min_gain and abs(f_iso[k] - 1.0) > 0.5 * step_sp:
@@ -243,7 +285,7 @@ def scan_cell(
         for _round in range(CELL_SCAN_AXIS_ROUNDS):
             improved = False
             for p in params:
-                f_ax, rwp_ax = _scan_1d(project, [p], step, half_ax, progress)
+                f_ax, rwp_ax = _scan_1d(project, [p], step, half_ax, progress, frozen)
                 n_points += len(f_ax)
                 k = int(np.argmin(rwp_ax))
                 if rwp_now - rwp_ax[k] >= min_gain and abs(f_ax[k] - 1.0) > 0.5 * step:

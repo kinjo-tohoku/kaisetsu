@@ -322,9 +322,13 @@ class Recipe:
         def is_free(name: str) -> bool:
             return name in project.params and project.params[name].is_free
 
+        # 下限(W の最小値、負だったローレンツ項の 0)はやり直しのたびに当て直す。以前はその回に
+        # 固定したものにしか当てず、次のやり直しで段階前の値に戻すと、先に 0 で固定した X が
+        # 負(下限の −1)に戻って違反が消えなかった(Raney Ni の実データ。実データでの確認
+        # 2026-12-12)
+        floors: dict[str, float] = {}
         for _attempt in range(3):
             fixed: list[str] = []
-            floors: dict[str, float] = {}
             for v in width_violations(project):
                 if v.kind == "gauss":
                     order = [f"h{v.hist}:inst:{k}" for k in ("u", "v", "w")]

@@ -175,7 +175,7 @@ def test_scan_1d_restores_cell_when_rwp_raises(monkeypatch: pytest.MonkeyPatch) 
     p = proj.params["Ni:cell:a"]
     calls = {"n": 0}
 
-    def boom(project: Project) -> float:
+    def boom(project: Project, frozen: object = None) -> float:
         calls["n"] += 1
         if calls["n"] == 5:
             raise PatternSizeError("too big")
