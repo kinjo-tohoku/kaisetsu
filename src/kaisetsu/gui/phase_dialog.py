@@ -119,8 +119,10 @@ class PhaseDialog(QDialog):
             row_sa.addWidget(sb)
         row_sa.addStretch(1)
         pf.addRow("サイズの軸 (hkl)", row_sa)
-        self.size_lf = _spin(pc.size_lorentz_fraction if pc else 1.0, 0.0, 1.0, 2, 0.1)
-        self.strain_lf = _spin(pc.strain_lorentz_fraction if pc else 1.0, 0.0, 1.0, 2, 0.1)
+        self.size_lf = _spin(pc.size_lorentz_fraction if pc else 1.0, 0.0, 1.0, 4, 0.1)
+        self.strain_lf = _spin(pc.strain_lorentz_fraction if pc else 1.0, 0.0, 1.0, 4, 0.1)
+        # 触っていない欄は精密化した値を丸めずに残す(以前は 2 桁に丸めていた。GD-小)
+        self._lf_shown = (self.size_lf.value(), self.strain_lf.value())
         pf.addRow("サイズ広がりのローレンツ成分の割合", self.size_lf)
         pf.addRow("歪み広がりのローレンツ成分の割合", self.strain_lf)
         po.setEnabled(pc is not None)
@@ -188,8 +190,10 @@ class PhaseDialog(QDialog):
             if axis != pc.march_dollase_axis:
                 pc.march_dollase_axis = axis
                 notes.append(f"{self.phase}: 選択配向の軸を {axis} にしました")
-            pc.size_lorentz_fraction = float(self.size_lf.value())
-            pc.strain_lorentz_fraction = float(self.strain_lf.value())
+            if self.size_lf.value() != self._lf_shown[0]:
+                pc.size_lorentz_fraction = float(self.size_lf.value())
+            if self.strain_lf.value() != self._lf_shown[1]:
+                pc.strain_lorentz_fraction = float(self.strain_lf.value())
             want = self.stephens.isChecked()
             if want != (pc.stephens is not None):
                 proj.enable_stephens(self.hist, self.phase, want)

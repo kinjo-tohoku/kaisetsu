@@ -123,7 +123,7 @@ class MainWindow(QMainWindow):
 
         # 新しい版の確認(ヘルプ → 更新を確認、起動時は 1 日 1 回)
         self.updater = UpdateChecker(
-            self, self.settings, log=self.log, confirm_quit=self._confirm_discard
+            self, self.settings, log=self.log, confirm_quit=self._confirm_quit_for_update
         )
         if self.updater.should_auto_check():
             QTimer.singleShot(1500, lambda: self.updater.check(manual=False))
@@ -1230,13 +1230,19 @@ class MainWindow(QMainWindow):
         estimate = bool(st["estimate"])
         self.project.reset_background(self.current_hist, n_terms, estimate, kind=kind)
         n_humps = int(st["n_humps"])
-        if n_humps != len(h.humps):
-            self.project.clear_humps(self.current_hist)
+        old = len(h.humps)
+        # 数を変えても、精密化済みのハンプは残す。減らすときは後ろから外し、増やすときは足す分
+        # だけ置く(以前は全部捨てて置き直した。レビュー 2026-12-12 GD-8)
+        if n_humps < old:
+            del h.humps[n_humps:]
+            self.project.build_parameters()
+        elif n_humps > old:
             center = float(st["hump_center"])
             fwhm = float(st["hump_fwhm"])
             span = float(h.data.x[-1] - h.data.x[0])
-            for k in range(n_humps):
-                c = center + (k - 0.5 * (n_humps - 1)) * min(fwhm, span / max(n_humps, 1))
+            add = n_humps - old
+            for k in range(add):
+                c = center + (k - 0.5 * (add - 1)) * min(fwhm, span / max(add, 1))
                 i = int(np.clip(np.searchsorted(h.data.x, c), 0, len(h.data.x) - 1))
                 height = max(float(h.data.y[i] - h.background(h.data.x[i])), 0.0) * 0.5
                 self.project.add_hump(self.current_hist, c, fwhm, height)
@@ -1300,6 +1306,8 @@ class MainWindow(QMainWindow):
         if dlg.exec() != RangeDialog.DialogCode.Accepted:
             return
         x_min, x_max, ranges = dlg.values()
+        if (x_min, x_max) == (h.x_min, h.x_max) and ranges == list(h.excluded):
+            return  # 何も変えずに OK(未保存の印も付けない。GM-8)
         if not self._range_keeps_points(h, x_min, x_max, ranges):
             return
         self.project.set_range(i, x_min, x_max)
@@ -1774,6 +1782,17 @@ class MainWindow(QMainWindow):
         self.log(f"プロジェクトを開きました: {source or project.name}")
         for line in project.log[-20:]:
             self.log("  " + line)
+        return True
+
+    def _confirm_quit_for_update(self) -> bool:
+        """更新のための終了の確認。決めたら、続く closeEvent で同じことを聞き直さない。
+
+        「保存しない」を選んでも未保存の印が残り、インストーラの起動前に 2 回聞いていた
+        (レビュー 2026-12-12 GD-10 / GM-7)。
+        """
+        if not self._confirm_discard():
+            return False
+        self._set_dirty(False)
         return True
 
     def _confirm_discard(self) -> bool:

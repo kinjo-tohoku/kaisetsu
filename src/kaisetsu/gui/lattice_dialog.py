@@ -127,6 +127,10 @@ class LatticeDialog(QDialog):
         self._thread: QThread | None = None
         self._worker: _LatticeWorker | None = None
         self._file_wavelength: float | None = None  # データのヘッダにあった波長 [Å]
+        #: ファイルの波長を「波長を変える」の欄に入れ済みか(入れたら、打ち直した値を上書きしない)
+        self._file_wavelength_used = False
+        #: 「波長を変える」を外す前に打ってあった値(付け直したら戻す)
+        self._typed_wavelength: float | None = None
         self.setWindowTitle(tr("Le Bail で自動解析"))
         self.resize(1000, 720)
         layout = QVBoxLayout(self)
@@ -282,11 +286,25 @@ class LatticeDialog(QDialog):
         if kind == "data":
             self.files = lst
             b_add.clicked.connect(self.add_files)
+            b_clear.clicked.connect(self.clear_files)
         else:
             self.cifs = lst
             b_add.clicked.connect(self.add_cifs)
-        b_clear.clicked.connect(lst.clear)
+            b_clear.clicked.connect(lst.clear)
         return box
+
+    def clear_files(self) -> None:
+        """データの一覧を空にし、控えていたヘッダの波長も忘れる(以前は残った。GD-小)。"""
+        self.files.clear()
+        self._file_wavelength = None
+        self._file_wavelength_used = False
+        self._typed_wavelength = None
+
+    def showEvent(self, event) -> None:  # type: ignore[no-untyped-def]
+        # 開き直したときにメインのヒストグラムの有無を見直す(あとからデータを読んでも
+        # 「メインウィンドウの装置と試料」が選べないままだった。GD-小)
+        self.rb_main.setEnabled(bool(self.project.histograms))
+        super().showEvent(event)
 
     def add_files(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
@@ -374,10 +392,16 @@ class LatticeDialog(QDialog):
     def _on_wavelength_toggled(self, checked: bool) -> None:
         self.wavelength.setEnabled(checked)
         if checked:
-            if self._file_wavelength is not None:
+            # 付け直したら外す前に打ってあった値に戻す。ファイルの波長は最初の 1 回だけ入れる
+            # (以前はチェックを付け直すたびに、打った値をファイルの値で上書きしていた。GD-小)
+            if self._typed_wavelength is not None:
+                self.wavelength.setValue(self._typed_wavelength)
+            elif self._file_wavelength is not None and not self._file_wavelength_used:
                 self.wavelength.setValue(self._file_wavelength)
+                self._file_wavelength_used = True
             self.wavelength_note.setText("(この波長を単一波長として使います)")
         else:
+            self._typed_wavelength = self.wavelength.value()
             self._sync_wavelength()
 
     def _note_file_wavelength(self, path: str) -> None:
@@ -398,6 +422,8 @@ class LatticeDialog(QDialog):
         if not isinstance(lam, int | float) or not lam > 0:
             return
         self._file_wavelength = float(lam)
+        self._file_wavelength_used = False
+        self._typed_wavelength = None
         msg = f"{name} のヘッダの波長: {lam:.6g} Å"
         rad = self._source_radiation()
         if self.use_wavelength.isChecked():

@@ -9,7 +9,7 @@ from typing import Any
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from kaisetsu.pattern.calculator import PatternResult, PeakTable
@@ -176,6 +176,9 @@ class _ExcludeRegion(pg.LinearRegionItem):
 class PatternPlot(QWidget):
     """観測/計算/差/ティックを描くウィジェット。除外領域とフィット範囲も帯で示す。"""
 
+    #: 前回表示したデータ(同じデータを描き直すときは拡大を保つ)
+    _last_data: PowderData | None = None
+
     #: Shift + ドラッグで新しい除外領域が指定された(開始, 終了)
     excludeRequested = Signal(float, float)
     #: 帯の移動・削除で除外領域の一覧が変わった(新しい一覧)
@@ -242,7 +245,11 @@ class PatternPlot(QWidget):
         self._y = data.y
         self._obs.setData(data.x, data.y)
         self.clear_calc()
-        self.plot.autoRange()
+        # 同じデータの描き直し(除外領域の追加・移動、F5 など)では拡大を保つ。以前は毎回全体表示に
+        # 戻った(レビュー 2026-12-12 GM-9)
+        if data is not self._last_data:
+            self.plot.autoRange()
+        self._last_data = data
 
     def clear_calc(self) -> None:
         self._ycalc = None
@@ -548,6 +555,10 @@ class PDFPlot(QWidget):
 
 class HistoryPlot(QWidget):
     """精密化の χ² の推移(反復ごと)。"""
+
+    def sizeHint(self) -> QSize:
+        # ドックとして出したときにパターンの図を押し潰さない大きさ(レビュー 2026-12-12 GM-5)
+        return QSize(320, 160)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)

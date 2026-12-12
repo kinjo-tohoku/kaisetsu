@@ -431,7 +431,10 @@ class UpdateChecker(QObject):
 
     def _done(self, info: object, error: str) -> None:
         self._busy = False
-        self.settings.setValue(SETTING_LAST_CHECK, _now().isoformat(timespec="seconds"))
+        if not error:
+            # 失敗した確認(オフラインなど)では最終確認日時を進めない。進めると次の確認まで
+            # 間が空き、そのあいだ更新に気付けない(レビュー 2026-12-12 GD-小)
+            self.settings.setValue(SETTING_LAST_CHECK, _now().isoformat(timespec="seconds"))
         self.last_error = error
         self.last_info = info if isinstance(info, ReleaseInfo) else None
         self.checked.emit(self.last_info, error)
