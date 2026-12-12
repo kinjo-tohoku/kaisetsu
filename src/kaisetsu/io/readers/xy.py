@@ -184,37 +184,77 @@ def _tokens(line: str, thousands: bool) -> list[str]:
 
 
 _SPLIT_FIELDS = re.compile(r"[\s;]+")
-_DIGITS_COMMAS = re.compile(r"^[-+]?[\d,]+$")
+#: 行頭の数(小数点はピリオドかカンマ 1 個、指数可)。そのあとは区切りか行末
+#: (「2026-12-13」「13.12.2026」は外す)
+_LEADING_NUM = re.compile(r"^[-+]?(\d+([.,]\d+)?|[.,]\d+)([eE][-+]?\d+)?(?=$|[\s;,])")
+#: 行末のコメント(空白のあとの # か !)
+_COMMENT_TAIL = re.compile(r"\s[#!].*$")
+#: カンマの後ろがちょうど 3 桁(千の位とも小数 3 桁とも読める)。指数付きは千の位に
+#: なりえないので含めない
+_COMMA3 = re.compile(r"^[-+]?\d{1,3},\d{3}$")
+
+
+def _strip_comment(line: str) -> str:
+    return _COMMENT_TAIL.sub("", line.strip()).strip()
+
+
+def _num(field: str) -> float | None:
+    """欄が数として読めれば値(小数点はピリオドかカンマのどちらか 1 個)。"""
+    if field.count(",") + field.count(".") > 1:
+        return None
+    try:
+        return float(field.replace(",", "."))
+    except ValueError:
+        return None
+
+
+def _data_lines(text: str) -> list[str]:
+    """データの行の候補(行末のコメントを外し、行頭が数で始まる行)。
+
+    ヘッダの「Wavelength 1.5406」、欧州式の日付「13.12.2026」、「2026-12-13」などは含めない
+    (Gemini のレビュー 2026-12-13)。
+    """
+    out = []
+    for raw in text.splitlines():
+        line = _strip_comment(raw)
+        if line and _LEADING_NUM.match(line):
+            out.append(line)
+    return out
+
+
+def _numeric_fields(line: str) -> list[str]:
+    """空白・タブ・セミコロンで区切った欄のうち、先頭から続く数の欄(3 つまで)。"""
+    out = []
+    for f in [f for f in _SPLIT_FIELDS.split(line) if f][:3]:
+        if _num(f) is None:
+            break
+        out.append(f)
+    return out
 
 
 def _parse_decimal_comma(text: str) -> tuple[list[float], list[float], list[float]] | None:
     """小数点がカンマで、列がタブ・セミコロン・空白で区切られたテキストを読む。
 
-    欧州などの地域設定の PC で装置のソフトが書き出すと「10,05<TAB>183,167」になる(実データの
-    確認 2026-12-12 で Zenodo 15730474 の書き出しが読めなかった)。1 つの数にカンマが 2 個以上
-    ある(千の位か区切りか決まらない)、列の区切りがカンマしか無い、のどちらかなら None を返す。
+    欧州などの地域設定の PC で装置のソフトが書き出すと「10,05(タブ)183,167」になる(実データの
+    確認 2026-12-12 で Zenodo 15730474 の書き出しが読めなかった)。次のときは None を返す:
+    列の区切りがカンマしか無い(普通の CSV)、採った行のカンマの後ろがどれもちょうど 3 桁(千の位の
+    「1,000」とも小数 3 桁とも読めて決められない)。
     """
     xs: list[float] = []
     ys: list[float] = []
     es: list[float] = []
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line[0] in "#!/;'":
-            continue
-        vals: list[float] = []
-        for t in [t for t in _SPLIT_FIELDS.split(line) if t][:3]:
-            if t.count(",") > 1 and _DIGITS_COMMAS.match(t):
-                return None  # 数のほうで曖昧(ヘッダの「DivH,L,Slit」などは文字なので読み飛ばす)
-            try:
-                vals.append(float(t.replace(",", ".")))
-            except ValueError:
-                break
-        if len(vals) < 2:
-            continue
+    decisive = False  # 採った行に、カンマの後ろが 3 桁でない数があった(小数点のカンマと決まる)
+    for line in _data_lines(text):
+        fields = _numeric_fields(line)
+        if len(fields) < 2:
+            continue  # ヘッダの「1,5406 Angstrom」などは採らない(手がかりにも数えない)
+        vals = [float(f.replace(",", ".")) for f in fields]
+        if any("," in f and not _COMMA3.match(f) for f in fields):
+            decisive = True
         xs.append(vals[0])
         ys.append(vals[1])
         es.append(vals[2] if len(vals) >= 3 else float("nan"))
-    if len(xs) < 2 or len(set(xs)) < 0.5 * len(xs):
+    if not decisive or len(xs) < 2 or len(set(xs)) < 0.2 * len(xs):
         return None
     return xs, ys, es
 
@@ -225,8 +265,27 @@ def parse_xy_text(text: str, name: str, path: str = "") -> PowderData:
     ys: list[float] = []
     es: list[float] = []
     meta: dict[str, object] = {"format": "xy", "path": path}
-    has_point = bool(_DECIMAL_POINT.search(text))
-    for raw in text.splitlines():
+    data = _data_lines(text)
+    data_text = "\n".join(data)
+    # 小数点の有無はデータの行だけで見る(ヘッダの「1.5406」で千の位のカンマと誤解しない。
+    # Gemini のレビュー 2026-12-13)
+    has_point = bool(_DECIMAL_POINT.search(data_text))
+    decimal_comma = not has_point and bool(_DECIMAL_COMMA.search(data_text))
+    lines_to_read: list[str] = text.splitlines()
+    if decimal_comma:
+        alt = _parse_decimal_comma(text)
+        if alt is not None:
+            xs, ys, es = alt
+            meta["decimal_comma"] = True
+            lines_to_read = []
+        elif any(len(fs) >= 2 and any("," in f for f in fs) for fs in map(_numeric_fields, data)):
+            # 列は空白・タブ・セミコロンで区切られているのに、カンマが千の位か小数点か決められない
+            # (「1000(タブ)183,167」を y = 183、σ = 167 と読んでいた)。区切りに使わず断る
+            raise ValueError(
+                f"{name}: 小数点がカンマ(10,250 のような書き方)になっているようです。"
+                "小数点をピリオド(10.250)にして保存し直してください"
+            )
+    for raw in lines_to_read:
         line = raw.strip()
         if not line or line[0] in "#!/;'":
             continue
@@ -254,20 +313,13 @@ def parse_xy_text(text: str, name: str, path: str = "") -> PowderData:
         es.append(vals[2] if len(vals) >= 3 else float("nan"))
     x = np.array(xs)
     n_unique = len(np.unique(x)) if x.size else 0
-    if _DECIMAL_COMMA.search(text) and not has_point:
-        # 「10,250 1234」や「10,250;1234,0」はカンマを区切りと解釈してしまい、x が整数だけ
+    if decimal_comma and "decimal_comma" not in meta and (len(xs) < 2 or n_unique < 0.5 * len(xs)):
+        # カンマだけで区切った「10,250,1234」はカンマを区切りと解釈してしまい、x が整数だけ
         # (同じ値が何十回も)になる。小数点がピリオドの普通のデータなら \d\.\d がある
-        if len(xs) < 2 or n_unique < 0.5 * len(xs):
-            alt = _parse_decimal_comma(text)
-            if alt is None:
-                raise ValueError(
-                    f"{name}: 小数点がカンマ(10,250 のような書き方)になっているようです。"
-                    "小数点をピリオド(10.250)にして保存し直してください"
-                )
-            xs, ys, es = alt
-            x = np.array(xs)
-            n_unique = len(np.unique(x))
-            meta["decimal_comma"] = True
+        raise ValueError(
+            f"{name}: 小数点がカンマ(10,250 のような書き方)になっているようです。"
+            "小数点をピリオド(10.250)にして保存し直してください"
+        )
     if len(xs) < 2:
         raise ValueError(f"{name}: 数値データが読めませんでした")
     if n_unique < 0.2 * len(xs):

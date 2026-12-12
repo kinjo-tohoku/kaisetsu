@@ -25,6 +25,7 @@ from kaisetsu.io.readers.xy import decode_text
 from kaisetsu.pattern.histogram import PowderData
 
 _NUM = re.compile(r"^[-+]?(\d+\.?\d*|\.\d+)([eEdD][-+]?\d+)?$")
+_DECIMAL_COMMA_ONLY = re.compile(r"\d,\d")
 
 
 def _is_num(tok: str) -> bool:
@@ -50,6 +51,12 @@ def _is_comment(line: str) -> bool:
     return not s or s[0] in "#!/;'*"
 
 
+def _is_decimal_comma_line(line: str) -> bool:
+    """小数点がカンマに見える数の行か(行末のコメントは除いて、ピリオドが無く「数,数」がある)。"""
+    body = re.split(r"[#!]", line, maxsplit=1)[0]
+    return bool(_DECIMAL_COMMA_ONLY.search(body)) and "." not in body
+
+
 def _find_header(lines: list[str]) -> int | None:
     """「開始角 刻み 終了角」で始まる行の添字(コメント・空行を除き先頭 6 行以内)。無ければ None。"""
     seen = 0
@@ -59,6 +66,11 @@ def _find_header(lines: list[str]) -> int | None:
         seen += 1
         if seen > 6:
             break
+        if _is_decimal_comma_line(line):
+            # 小数点がカンマの 2〜3 列のデータ(「10,02(タブ)101,234」)。カンマも区切りとして
+            # 読むと「開始角 10 刻み 2 終了角 101」に見えて自由形式と誤認していた(実データでの確認
+            # 2026-12-13)。FullProf の見出しは Fortran の自由形式なので小数点はピリオド
+            continue
         nums = _leading_numbers(line)
         if len(nums) >= 3 and nums[1] > 0 and nums[2] > nums[0]:
             n = (nums[2] - nums[0]) / nums[1]
@@ -129,6 +141,10 @@ def detect_fullprof(head: str) -> str | None:
     if k is not None:
         body = [ln for ln in lines[k + 1 : k + 6] if ln.strip()]
         if not body or not all(_all_numeric_line(ln) for ln in body):
+            return None
+        if any(_is_decimal_comma_line(ln) for ln in body):
+            # 1 行目が整数の 3 つ(「5 1 10」)で、続く行が小数点カンマの 2〜3 列のデータ
+            # (Gemini のレビュー 2026-12-13)
             return None
         if _looks_like_columns(lines[k], body):
             return None

@@ -35,12 +35,17 @@ def bank_count(path: str | Path) -> int:
     `read_powder_data(path, bank=k)` で k 番目のレンジを読む。
     """
     p = Path(path)
-    if not p.exists():
+    if not p.is_file():
         return 1
-    if is_gsas_file(p):
-        return max(gsas_bank_count(p), 1)
-    with p.open("rb") as f:
-        head = f.read(4000)
+    try:
+        if is_gsas_file(p):
+            return max(gsas_bank_count(p), 1)
+        with p.open("rb") as f:
+            head = f.read(4000)
+    except OSError:
+        # 読めないファイル(権限など)はここで止めず、読み込みの側でわかる言葉で断る
+        # (Gemini のレビュー 2026-12-13)
+        return 1
     if is_bruker_raw(head):
         try:
             n = read_bruker_raw(p).metadata.get("n_scans", 1)
