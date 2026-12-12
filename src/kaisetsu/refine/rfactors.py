@@ -38,11 +38,16 @@ class RFactors:
         return float(np.sqrt(self.chi2))
 
     def __str__(self) -> str:
-        return (
+        text = (
             f"Rp = {100 * self.rp:.3f}%  Rwp = {100 * self.rwp:.3f}%  "
-            f"Rexp = {100 * self.rexp:.3f}%  χ² = {self.chi2:.3f}  "
-            f"(背景差引: Rp' = {100 * self.rp_bkg:.3f}%  Rwp' = {100 * self.rwp_bkg:.3f}%)"
+            f"Rexp = {100 * self.rexp:.3f}%  χ² = {self.chi2:.3f}"
         )
+        if np.isfinite(self.rp_bkg) and np.isfinite(self.rwp_bkg):
+            # PDF の G(r) には背景が無いので出さない(以前は「Rp' = nan%」と出た)
+            text += (
+                f"  (背景差引: Rp' = {100 * self.rp_bkg:.3f}%  Rwp' = {100 * self.rwp_bkg:.3f}%)"
+            )
+        return text
 
 
 def powder_rfactors(
