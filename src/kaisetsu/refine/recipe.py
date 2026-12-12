@@ -190,6 +190,10 @@ class Recipe:
         for step in self.steps:
             if step_started is not None:
                 step_started(step)
+            if step.kind == "width_start":
+                # 格子定数の走査と Le Bail の抽出の前に、幅の桁をデータに合わせる
+                self._width_start(project, step)
+                continue
             if step.kind == "cell_scan":
                 # 格子定数が谷の外のまま Le Bail の強度を抽出すると意味の無い表になるので、
                 # 走査は抽出の初期化より前に走らせる
@@ -318,8 +322,9 @@ class Recipe:
                     if cands and cands[0].endswith(":w"):
                         # U, V を固定しても負ならガウス成分が要らないデータ。W は段階前の値
                         # (ガウスだけで幅を合わせた大きめの値)でなく、分解能より細い最小値にする
+                        floor = min(G2_REF, _gauss_floor(project, v.hist))
                         w0 = snapshot.get(cands[0], 0.0)
-                        floors[cands[0]] = w0 if 0.0 < w0 < G2_REF else G2_REF
+                        floors[cands[0]] = w0 if 0.0 < w0 < floor else floor
                 elif v.kind == "tof_sigma2":
                     cands = [f"h{v.hist}:inst:sig0", f"h{v.hist}:inst:sig2"]
                     if not any(is_free(n) for n in cands):
@@ -357,6 +362,53 @@ class Recipe:
                 le_bail_cycles=3 if _has_le_bail(project) else 0,
             )
         return res
+
+    def _width_start(self, project: Project, step: Step) -> None:
+        """ピーク幅の初期値の桁をデータに合わせる(定波長のヒストグラムだけ)。
+
+        いちばん高い山の見かけの半値全幅を、観測と今のモデルの計算でそれぞれ測り、比 r が 2 倍を
+        超えて違えば、ガウス幅のパラメータ(U, V, W)を r² 倍、ローレンツ幅(X, Y, Z)を r 倍する
+        (角度依存の形は保つ)。放射光のプリセット(FWHM 0.03° 程度を想定)で APS 11-BM の高分解能
+        データ(0.006°)を読むと、幅が 5〜10 倍太いまま始まり、格子定数も幅も合わずに止まった
+        (Rwp 75%。装置ファイル .prm を使えば 20%。レビュー 2026-12-12 RA-5)。比が 2 倍以内なら
+        何もしない。
+        """
+        prefix = f"レシピ '{self.name}' 段階 '{step.name}'"
+        for i, h in enumerate(project.histograms):
+            inst = h.instrument
+            if not isinstance(inst, CWInstrument):
+                continue
+            m = h.mask()
+            x = h.data.x[m]
+            if len(x) < 20:
+                continue
+            ratio = 1.0
+            for _round in range(2):  # 見かけの幅は Kα2 などで線形でないので 2 回まで
+                try:
+                    yc = project.calculate(i).y_calc[m]
+                except (PatternSizeError, ValueError):
+                    break
+                fo = _apparent_fwhm(x, _smooth3(h.data.y[m]))
+                fc = _apparent_fwhm(x, yc)
+                if fo is None or fc is None:
+                    break
+                r = fo / fc
+                if 0.5 <= r <= 2.0:
+                    break
+                for k, power in (("u", 2), ("v", 2), ("w", 2), ("x", 1), ("y", 1), ("z", 1)):
+                    name = f"h{i}:inst:{k}"
+                    if name in project.params and project.params[name].tie is None:
+                        q = project.params[name]
+                        q.value = min(max(q.value * r**power, q.min), q.max)
+                project.params.apply_all()
+                project.invalidate_results()
+                ratio *= r
+            if ratio != 1.0:
+                project.log.append(
+                    f"{prefix}: h{i} のピーク幅の初期値が観測と {ratio:.2g} 倍違うので、"
+                    f"幅のパラメータを縮尺しました(U, V, W は {ratio**2:.2g} 倍、"
+                    f"X, Y, Z は {ratio:.2g} 倍)"
+                )
 
     def _cell_scan(self, project: Project, step: Step) -> None:
         """格子定数の初期値を振って谷を見つける(`kaisetsu.refine.cell_scan`)。
@@ -801,6 +853,51 @@ class Recipe:
         return tried, last_exc
 
 
+def _gauss_floor(project: Project, hist: int) -> float:
+    """W を下限に固定するときの値の候補: データの刻みの 2 倍の FWHM の二乗。
+
+    固定の (0.01°)² は放射光の高分解能データ(FWHM 0.006°、刻み 0.001°)では分解能より太く、
+    ピークに幅を合わせられなかった(レビュー 2026-12-12 RA-5)。呼び出し側で (0.01°)² と
+    小さい方を取る。
+    """
+    x = project.histograms[hist].data.x
+    step = float(np.median(np.diff(x))) if len(x) > 1 else 0.01
+    return (2.0 * max(step, 1e-6)) ** 2
+
+
+def _smooth3(y: FloatArray) -> FloatArray:
+    """3 点の移動平均(雑音で半値の位置を早く見つけてしまわないように)。"""
+    if len(y) < 3:
+        return np.asarray(y, dtype=np.float64)
+    return np.asarray(np.convolve(np.pad(y, 1, mode="edge"), np.ones(3) / 3.0, mode="valid"))
+
+
+def _apparent_fwhm(x: FloatArray, y: FloatArray) -> float | None:
+    """いちばん高い山の見かけの半値全幅(背景は 10 パーセンタイルとして引く)。
+
+    測れなければ None。
+    """
+    base = float(np.percentile(y, 10))
+    net = np.asarray(y, dtype=np.float64) - base
+    k = int(np.argmax(net))
+    top = float(net[k])
+    if top <= 0.0:
+        return None
+    half = 0.5 * top
+    i = k
+    while i > 0 and net[i] > half:
+        i -= 1
+    j = k
+    while j < len(net) - 1 and net[j] > half:
+        j += 1
+    if i == 0 or j == len(net) - 1:
+        return None
+    xl = x[i] + (half - net[i]) * (x[i + 1] - x[i]) / max(net[i + 1] - net[i], 1e-300)
+    xr = x[j - 1] + (half - net[j - 1]) * (x[j] - x[j - 1]) / min(net[j] - net[j - 1], -1e-300)
+    w = float(xr - xl)
+    return w if w > 0 else None
+
+
 def _lorentz_culprits(
     project: Project, hist: int, at: float, is_free: Callable[[str], bool]
 ) -> list[str]:
@@ -1228,6 +1325,7 @@ def standard_recipe(
             f"position は auto / zero / displacement / both のどれかです: {position!r}"
         )
     r = Recipe("標準")
+    r.add("ピーク幅の初期値をデータに合わせる", [f"{hist}:inst:*"], 1, kind="width_start")
     if cell_scan:
         r.add("格子定数の初期値を振る", [f"{phase}:cell:*"], 1, kind="cell_scan")
     r.add("スケールと背景", [f"{hist}:bkg:*", f"{hist}:hump*:*", f"{hist}:{phase}:scale"], 10)

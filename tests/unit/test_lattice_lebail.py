@@ -142,7 +142,7 @@ def test_batch_to_csv(tmp_path: Path) -> None:
     lines = out.read_text(encoding="utf-8-sig").splitlines()
     assert lines[0].startswith("name,ok,Rwp%,chi2,n_points,CeO2:a,esd(CeO2:a),")
     assert "CeO2:V" in lines[0] and len(lines) == 4
-    assert "map_1" in lines[2] and "5.4113" in lines[2]
+    assert "map_1" in lines[2] and float(lines[2].split(",")[5]) == pytest.approx(5.4113, abs=1e-4)
     assert "Rwp" in batch.summary()
 
 
@@ -183,18 +183,25 @@ def test_recipe_position_and_width_choices() -> None:
                        geometry=GeometryKind.DEBYE_SCHERRER)  # fmt: skip
     names = [s.name for s in r.steps]
     assert names == [
+        "ピーク幅の初期値をデータに合わせる",  # レビュー 2026-12-12 RA-5
         "格子定数の初期値を振る",
         "背景",
         "格子定数とピーク位置",
         "ピーク幅 W",
         "ピーク幅 U, V, X, Y",
+        "非対称(放射光)",  # 放射光のヒストグラムだけ(filter)。RA-5
         "最終(全パラメータ)",
     ]
-    assert "h0:sample:disp_y" in r.steps[2].patterns
+
+    def step(rec: object, name: str):  # type: ignore[no-untyped-def]
+        return next(s for s in rec.steps if s.name == name)  # type: ignore[attr-defined]
+
+    assert "h0:sample:disp_y" in step(r, "格子定数とピーク位置").patterns
     r2 = le_bail_recipe("h0", position="distance", geometry=GeometryKind.BRAGG_BRENTANO)
-    assert "h0:sample:displacement" in r2.steps[2].patterns
+    assert "h0:sample:displacement" in step(r2, "格子定数とピーク位置").patterns
     r3 = le_bail_recipe("h0", position="distance", is_tof=True, widths="none")
-    assert "h0:inst:zero" in r3.steps[2].patterns and len(r3.steps) == 4
+    # TOF には幅の初期値合わせと非対称の段は無い
+    assert "h0:inst:zero" in step(r3, "格子定数とピーク位置").patterns and len(r3.steps) == 4
 
 
 @pytest.mark.slow

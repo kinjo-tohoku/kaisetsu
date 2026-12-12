@@ -149,3 +149,24 @@ def test_hump_trial_does_not_put_humps_on_bragg_peaks() -> None:
     standard_recipe(coordinates=False, adp=False, try_no_kalpha2=False).run(p)
     for g in p.histograms[0].humps:
         assert g.fwhm >= 1.0
+
+
+def test_width_start_rescales_widths_far_from_the_data() -> None:
+    """RA-5: 幅の初期値が観測の 2 倍以上違えば、幅のパラメータをまとめて縮尺してから始める。"""
+    from kaisetsu.refine.recipe import Recipe, _apparent_fwhm
+
+    p = _project(_kalpha1_only_ni(end=90.0))
+    inst = p.histograms[0].instrument
+    assert isinstance(inst, CWInstrument)
+    inst.radiation = Radiation.xray(1.5406)
+    for k in "uvw":
+        p.params[f"h0:inst:{k}"].value = 0.0
+    p.params["h0:inst:w"].value = 0.25  # FWHM 0.5°(データは約 0.08°)
+    p.params.apply_all()
+    Recipe("t", [Step("幅", ("h0:inst:*",), 1, kind="width_start")]).run(p, reset=False)
+    h = p.histograms[0]
+    m = h.mask()
+    fo = _apparent_fwhm(h.data.x[m], h.data.y[m])
+    fc = _apparent_fwhm(h.data.x[m], p.calculate(0).y_calc[m])
+    assert fo is not None and fc is not None and 0.5 <= fo / fc <= 2.0
+    assert any("縮尺しました" in line for line in p.log)

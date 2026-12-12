@@ -199,6 +199,7 @@ def test_recipe_skips_steps_without_target_parameters(data_dir: Path) -> None:
 def test_standard_recipe_step_names_and_options() -> None:
     names = [s.name for s in standard_recipe("*", "h0").steps]
     assert names == [
+        "ピーク幅の初期値をデータに合わせる",  # レビュー 2026-12-12 RA-5
         "格子定数の初期値を振る",
         "スケールと背景",
         "格子定数とピーク位置",
@@ -218,14 +219,21 @@ def test_standard_recipe_step_names_and_options() -> None:
     for position in ("zero", "displacement", "both"):
         r = standard_recipe("*", "h0", position=position)  # type: ignore[arg-type]
         assert "ピーク位置の補正を選ぶ" not in [s.name for s in r.steps]
-    assert standard_recipe("*", "h0", position="zero").steps[2].patterns == (
+
+    def step(rec: object, name: str):  # type: ignore[no-untyped-def]
+        return next(s for s in rec.steps if s.name == name)  # type: ignore[attr-defined]
+
+    assert step(standard_recipe("*", "h0", position="zero"), "格子定数とピーク位置").patterns == (
         "*:cell:*",
         "h0:inst:zero",
     )
-    assert standard_recipe("*", "h0", sample_displacement=True).steps[2].filter is not None
+    assert (
+        step(standard_recipe("*", "h0", sample_displacement=True), "格子定数とピーク位置").filter
+        is not None
+    )
     with pytest.raises(ValueError, match="position"):
         standard_recipe("*", "h0", position="distance")  # type: ignore[arg-type]
     names = [s.name for s in standard_recipe("*", "h0", humps=False).steps]
     assert "残差のこぶを背景に試す" not in names
     # 人が足したハンプは「スケールと背景」で動く
-    assert "h0:hump*:*" in standard_recipe("*", "h0").steps[1].patterns
+    assert "h0:hump*:*" in step(standard_recipe("*", "h0"), "スケールと背景").patterns
