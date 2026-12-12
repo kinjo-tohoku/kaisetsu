@@ -215,6 +215,9 @@ def le_bail_recipe(
     各段階で 3 回ずつ更新する。
     """
     r = Recipe("Le Bail 格子定数")
+    if not is_tof:
+        # 放射光のプリセットで高分解能データを読んだときなど、幅の桁が違うと合わない(RA-5)
+        r.add("ピーク幅の初期値をデータに合わせる", [f"{hist}:inst:*"], 1, kind="width_start")
     if cell_scan:
         # 初期値が谷の外だと最小二乗は格子定数を動かせない(kaisetsu.refine.cell_scan)
         r.add("格子定数の初期値を振る", [], 1, kind="cell_scan")
@@ -254,6 +257,12 @@ def le_bail_recipe(
             )
     if position == "auto" and distance != zero:
         r.add("ピーク位置の補正を選ぶ", ["*:cell:*", zero, distance], 10, kind="position_trial")
+    if not is_tof:
+        # 放射光(λ < 1.2 Å)の鋭いピークは軸発散の非対称が合わないと最強ピークの残差が Rwp を
+        # 決める(標準手順と同じ。プリセットで APS 11-BM を読んだ例で Rwp 44% → 下の値。RA-5)
+        from kaisetsu.refine.recipe import _is_synchrotron
+
+        r.add("非対称(放射光)", [f"{hist}:inst:sh_l"], 10, filter=_is_synchrotron)
     r.add("最終(全パラメータ)", [], 20)
     return r
 
