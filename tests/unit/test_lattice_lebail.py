@@ -189,6 +189,7 @@ def test_recipe_position_and_width_choices() -> None:
         "格子定数とピーク位置",
         "ピーク幅 W",
         "ピーク幅 U, V, X, Y",
+        "Kα2 なしを試す",  # 実データでの確認 2026-12-12(Kα1 だけの pdCIF)
         "非対称(放射光)",  # 放射光のヒストグラムだけ(filter)。RA-5
         "最終(全パラメータ)",
     ]

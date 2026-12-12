@@ -187,7 +187,9 @@ class Recipe:
         lb_cycles = 3 if _has_le_bail(project) else 0
         lb_initialized = False
         results: list[FitResult] = []
-        for step in self.steps:
+        refine_steps = [i for i, s in enumerate(self.steps) if s.kind == "refine"]
+        last_refine = refine_steps[-1] if refine_steps else -1
+        for index, step in enumerate(self.steps):
             if step_started is not None:
                 step_started(step)
             if step.kind == "width_start":
@@ -257,7 +259,9 @@ class Recipe:
                 project.log.append(msg)
                 raise PatternSizeError(msg) from exc
             if self.guard_widths:
-                res = self._guard_widths(project, step, snapshot, res, iteration_progress)
+                res = self._guard_widths(
+                    project, step, snapshot, res, iteration_progress, final=index == last_refine
+                )
             if step.after is not None:
                 lines, again = step.after(project, step)
                 for line in lines:
@@ -283,6 +287,8 @@ class Recipe:
         snapshot: dict[str, float],
         res: FitResult,
         iteration_progress: Callable[[int, float], None] | None,
+        *,
+        final: bool = True,
     ) -> FitResult:
         """ピーク幅(ガウス Γ_G²、ローレンツ Γ_L、TOF の σ²)が負になったら、段階の前の値に戻して
         固定しやり直す。
@@ -305,7 +311,11 @@ class Recipe:
         逆符号で打ち消し合う解(付属のガーネット、D1A 中性子: X = +0.16、Y = −0.11 で 24〜85° が
         負)は「高角だけローレンツ成分がある」という意味の無い形になり、標準手順の最後に注意が
         残っていた。いちばん負になっている角度で負の寄与が大きい項(低角なら Y、高角なら X)から
-        段階前の値に固定する。
+        段階前の値に固定する。ただしローレンツ幅は最後の精密化の段階(final)でだけ見る。途中の
+        段階の負は構造パラメータを動かすと自然に消えることがあり、そこで固定すると戻れない
+        (PbSO4 の D1A 中性子: 幅の段階の終わりに X > 0、Y < 0 で低角が負 → Y を 0 に固定して
+        最終 Rwp 3.88%。固定しなければ最後は X < 0、Y > 0 の負にならない形に落ち着き 3.47%。
+        実データでの確認 2026-12-12)。最後まで負が残るガーネットは最終段階で固定する。
         """
         from kaisetsu.refine.width_check import G2_REF, width_violations
 
@@ -330,6 +340,8 @@ class Recipe:
                     if not any(is_free(n) for n in cands):
                         cands = [f"h{v.hist}:inst:sig1"]
                 elif v.kind == "lorentz":
+                    if not final:
+                        continue  # 途中の段階の負は、後の段階で消えることがある
                     cands = _lorentz_culprits(project, v.hist, v.at, is_free)[:1]
                     for n in cands:
                         # 段階前の値が負なら 0 に(負のまま固定しても違反は消えない)
@@ -509,13 +521,17 @@ class Recipe:
                     elif stage == "all":
                         if not later:
                             continue
+                        if project.rfactors()["total"].rwp > KALPHA2_EARLY_STOP * rwp0:
+                            break  # W だけで大きく悪い = Kα2 のあるデータ。この先は戻らない
                         project.vary(*later)
                     snapshot = project.snapshot()
                     res = project.refine(
                         max_cycles=step.max_cycles, progress=iteration_progress, le_bail_cycles=lb
                     )
                     if self.guard_widths:
-                        res = self._guard_widths(project, step, snapshot, res, iteration_progress)
+                        res = self._guard_widths(
+                            project, step, snapshot, res, iteration_progress, final=False
+                        )
                 rwp1 = project.rfactors()["total"].rwp
             except (PatternSizeError, ValueError, np.linalg.LinAlgError) as exc:
                 res = None
@@ -1011,6 +1027,10 @@ POSITION_TRIAL_CONTINUE = 2
 LIGHT_ATOM_FRACTION = 0.3
 #: Kα2 なしを採用する Rwp の改善の下限(0.3 ポイント)
 KALPHA2_GAIN = 0.003
+#: Kα2 なしの試行を W だけ動かした時点で打ち切る、元の Rwp に対する比。Kα2 のあるデータで
+#: Kα2 を外すと二重線の肩が残り、残りの幅(U, V, X, Y)を動かしても戻らない(実データの FAP で
+#: W だけで 9.25% → 27%。最後まで回すと試行だけで 18 秒かかっていた)
+KALPHA2_EARLY_STOP = 1.5
 #: 残差のこぶを背景のハンプとして採用する Rwp の改善の下限(0.5 ポイント)
 HUMP_GAIN = 0.005
 #: ハンプの候補にする、こぶの高さの正味の最大強度に対する下限。背景の多項式がこぶを半分吸った残りは
