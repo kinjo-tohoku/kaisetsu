@@ -44,6 +44,18 @@ EN: dict[str, str] = {
     "すべて初期値に戻す(&I)": "Reset all to &initial values",
     "表示中の値を初期値に戻す": "Reset shown values to initial",
     "データ範囲と除外領域(&E)…": "Fit range and &excluded regions…",
+    "中性子の同位体…": "Neutron isotopes…",
+    "中性子の同位体": "Neutron isotopes",
+    "天然": "Natural",
+    "この相の元素には、表にある同位体がありません": "No isotopes in the table for these elements",
+    "同位体で作った試料(¹¹B の LaB6 標準、⁷Li の電池材料、⁶²Ni のゼロ散乱合金など)は、"
+    "その元素の散乱長を同位体の値にします。天然の B・Li・Cd・Gd は中性子をよく吸収するので、"
+    "中性子の試料はふつう同位体で作ります。値は Sears (1992) の表。": (
+        "For isotope-enriched samples (¹¹B LaB6 standards, ⁷Li battery materials, ⁶²Ni null-matrix "
+        "alloys, ...) the scattering length of that element is replaced by the isotope value. "
+        "Natural B, Li, Cd and Gd absorb neutrons strongly, so neutron samples are usually made "
+        "with isotopes. Values from Sears (1992)."
+    ),
     "ピーク幅が負にならないよう拘束する(罰則)": "Constrain peak widths to be non-negative (penalty)",
     "詳細も表示": "Show advanced",
     "試料": "Sample",

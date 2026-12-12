@@ -39,6 +39,7 @@ from kaisetsu.refine.rfactors import (
 )
 from kaisetsu.reflections.structure_factor import (
     powder_structure_factor_squared,
+    species_scattering_factors,
     structure_factors,
 )
 from kaisetsu.scattering import Radiation
@@ -67,9 +68,18 @@ def total_scattering_f000(project: Project, phase: str, hist: int) -> tuple[floa
     ph.sync()
     st = ph.structure
     ex = st.expand()
-    rad = project.histograms[hist].instrument.radiation
+    h = project.histograms[hist]
+    rad = h.instrument.radiation
     kind = "neutron" if rad.is_neutron else "xray"
-    b = scattering_lengths(ex.species, kind)[ex.species_index] * ex.occupancy
+    per_species = np.asarray(scattering_lengths(ex.species, kind), dtype=np.float64)
+    overrides = h.scattering_overrides()
+    if overrides and rad.is_neutron:
+        # 同位体の選択(¹¹B など)と散乱長の上書きを F(000) にも効かせる。F_obs・F_calc は上書きした
+        # 散乱長なのに F(000) だけ天然の値だと、強く拘束される F(000) と矛盾する(¹¹B の LaB6 で
+        # 17% 過小、⁶²Ni では符号まで逆。Gemini のレビュー 2026-12-13)
+        sf = species_scattering_factors(ex.species, np.zeros(1), rad, override=overrides)
+        per_species = sf[0].real.astype(np.float64)
+    b = per_species[ex.species_index] * ex.occupancy
     pos = float(np.sum(b[b > 0]))
     neg = float(-np.sum(b[b < 0]))
     return pos, neg
@@ -130,7 +140,7 @@ def observed_structure_factors(
     corr = np.ones(len(tbl.hkl))
     if rad.is_xray:
         fc0, corr = anomalous_correction(
-            ph.structure, tbl.hkl, rad, anomalous=h.anomalous, override=h.scattering_override
+            ph.structure, tbl.hkl, rad, anomalous=h.anomalous, override=h.scattering_overrides()
         )
     f2_obs = np.maximum(tbl.f2 * ratio * corr, 0.0)
     f_abs = np.sqrt(f2_obs)
@@ -148,7 +158,7 @@ def observed_structure_factors(
         fc0
         if fc0 is not None
         else structure_factors(
-            ph.structure, tbl.hkl, rad, anomalous=h.anomalous, override=h.scattering_override
+            ph.structure, tbl.hkl, rad, anomalous=h.anomalous, override=h.scattering_overrides()
         )
     )
     unit = np.where(np.abs(fc) > 0, fc / np.maximum(np.abs(fc), 1e-300), 1.0 + 0j)
@@ -343,13 +353,13 @@ def mem_input_from_pawley(
     rad = h.instrument.radiation
     if rad.is_xray:
         model, corr = anomalous_correction(
-            ph.structure, hkl, rad, anomalous=h.anomalous, override=h.scattering_override
+            ph.structure, hkl, rad, anomalous=h.anomalous, override=h.scattering_overrides()
         )
         f2 = f2 * corr
         sig2 = sig2 * corr
     else:
         model = structure_factors(
-            ph.structure, hkl, rad, anomalous=h.anomalous, override=h.scattering_override
+            ph.structure, hkl, rad, anomalous=h.anomalous, override=h.scattering_overrides()
         )
     f_abs = np.sqrt(np.maximum(f2, 0.0))
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -457,7 +467,7 @@ def run_mpf(
         table = {k: abs(v) ** 2 for k, v in f_mem.items()}
         if rad.is_xray:
             _fc0, corr = anomalous_correction(
-                ph.structure, mem.hkl, rad, anomalous=h.anomalous, override=h.scattering_override
+                ph.structure, mem.hkl, rad, anomalous=h.anomalous, override=h.scattering_overrides()
             )
             table = {k: f2 / c for (k, f2), c in zip(table.items(), corr, strict=True)}
         ph.le_bail = True

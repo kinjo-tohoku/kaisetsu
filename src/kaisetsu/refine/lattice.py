@@ -208,6 +208,7 @@ def le_bail_recipe(
     geometry: GeometryKind | None = None,
     is_tof: bool = False,
     cell_scan: bool = True,
+    try_no_kalpha2: bool = True,
 ) -> Recipe:
     """Le Bail で格子定数を出すための段階的レシピ。
 
@@ -255,7 +256,7 @@ def le_bail_recipe(
                 [f"{hist}:inst:u", f"{hist}:inst:v", f"{hist}:inst:x", f"{hist}:inst:y"],
                 10,
             )
-    if not is_tof:
+    if not is_tof and try_no_kalpha2:
         # Kα1 だけのデータ(Ge(111) の入射側モノクロメータ)を既定のプリセット(Kα1 + Kα2)で
         # 読むと合わない。標準手順と同じ試行で外す(pdCIF の Ba(ClO4)2: Rwp 29.7%、格子定数が
         # 約 250 ppm ずれていた。実データでの確認 2026-12-12)。Kα2 の無い装置では何もしない
@@ -422,6 +423,7 @@ def refine_lattice(
     position: PositionMode = "zero",
     widths: WidthMode = "sample",
     wavelength: float | None = None,
+    try_no_kalpha2: bool = True,
     progress: Callable[[str], None] | None = None,
     keep_project: bool = True,
 ) -> LatticeResult:
@@ -437,6 +439,8 @@ def refine_lattice(
         position, widths: モジュール docstring を参照
         wavelength: 指定すると装置の波長をこの値 [Å] に置き換える(`with_wavelength`。
             放射光でプリセットやテンプレートと波長が違うとき。単一波長になる)
+        try_no_kalpha2: 偽なら「Kα2 なしを試す」を入れない(校正済みの Kα1 + Kα2 のテンプレートで
+            多数のデータを処理するとき、ウィザードで Rietveld 側の試行を外したとき)
         progress: 段階ごとの 1 行を受け取る関数
         keep_project: 真なら結果に Project を残す(図を見る、続きを手で精密化するため)
     """
@@ -463,7 +467,12 @@ def refine_lattice(
                 p = proj.params[f"h0:inst:{nm}"]
                 p.limit(lower=max(p.value, 0.0))
         recipe = le_bail_recipe(
-            "h0", position=position, widths=widths, geometry=smp.kind, is_tof=h.is_tof
+            "h0",
+            position=position,
+            widths=widths,
+            geometry=smp.kind,
+            is_tof=h.is_tof,
+            try_no_kalpha2=try_no_kalpha2,
         )
 
         def _step_done(step: object, _fit: object) -> None:
