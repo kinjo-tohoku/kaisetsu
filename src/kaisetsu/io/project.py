@@ -56,6 +56,8 @@ SCHEMA_VERSION = 2
 #: 特殊位置の並進付き拘束(x, x+1/2, 0 など)の座標が、この版より前では評価のたびにずれていた
 #: (外部レビュー 2026-10-17 #1)。それより前に保存したプロジェクトは CIF から読み直してもらう
 COORDINATE_FIX_VERSION = "0.1.13"
+#: 球面調和関数の集合組織の基底の作り方を変えた版(これより前の係数は意味が違う。PF-1)
+TEXTURE_BASIS_FIX_VERSION = "0.1.18"
 
 log = logging.getLogger(__name__)
 
@@ -632,8 +634,27 @@ def compatibility_notes(d: dict[str, Any], proj: Project) -> list[str]:
     from kaisetsu.update import is_newer
 
     saved = str(d.get("version", "") or "")
+    notes: list[str] = []
+    if saved and is_newer(TEXTURE_BASIS_FIX_VERSION, saved):
+        textured = sorted(
+            {
+                f"{h.name}:{name}"
+                for h in proj.histograms
+                for name, pc in h.contributions.items()
+                if pc.sh_order > 0
+                and pc.sh_coefficients is not None
+                and np.any(np.asarray(pc.sh_coefficients) != 0.0)
+            }
+        )
+        if textured:
+            notes.append(
+                f"このプロジェクトは kaisetsu {saved} で保存されています。球面調和関数の集合組織"
+                f"({', '.join(textured)})は、v{TEXTURE_BASIS_FIX_VERSION} で基底の決め方を変えた"
+                "(以前は PC によって基底が入れ替わることがあった)ので、保存された係数は今の基底では"
+                "別の形を表します。係数を 0 に戻して精密化し直してください"
+            )
     if not saved or not is_newer(COORDINATE_FIX_VERSION, saved):
-        return []
+        return notes
     sites: list[str] = []
     for p in proj.params:
         if p.tie is None or abs(p.tie.offset) < 1e-9:
@@ -644,12 +665,13 @@ def compatibility_notes(d: dict[str, Any], proj: Project) -> list[str]:
             if site not in sites:
                 sites.append(site)
     if not sites:
-        return []
+        return notes
     return [
+        *notes,
         f"このプロジェクトは kaisetsu {saved} で保存されています。その版では、特殊位置の並進付き"
         f"拘束を持つサイト({', '.join(sites)})の座標が精密化のたびにずれていました"
         f"(v{COORDINATE_FIX_VERSION} で修正)。該当する相は CIF から読み直してください"
-        "(パラメータ表の座標が CIF と違っていれば壊れています)"
+        "(パラメータ表の座標が CIF と違っていれば壊れています)",
     ]
 
 
