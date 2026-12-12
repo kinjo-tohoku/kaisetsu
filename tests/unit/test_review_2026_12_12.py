@@ -161,17 +161,22 @@ def test_pawley_reflection_recovers_from_zero() -> None:
     p.start_pawley("Ni")
     f2_true = p.calculate().peaks[0].f2.copy()
     h.set_excluded([(20.0, 50.0)])
-    assert p.calculate().peaks[0].f2[0] == 0.0  # 111 は除外領域の中でデータが無い
+    # 除外領域の中の 111 はデータが無いので解かず、前の値のまま(範囲外の反射と同じ扱い。以前は
+    # 0 にして、除外を解いても戻らなかった)
+    assert p.calculate().peaks[0].f2[0] == pytest.approx(f2_true[0])
     h.set_excluded([])
-    # 除外を解いたら解き直せる(以前は表に 0 が残り、プロファイルが作られず 0 のまま)
     res = p.calculate()
     assert np.allclose(res.peaks[0].f2, f2_true, rtol=1e-8)
     assert p.rfactors()["total"].rwp < 1e-9
-    # 表の下限はパターンに影響しない大きさ
-    h.set_excluded([(20.0, 50.0)])
+    # データの中で強度 0 と解けた反射は表に下限を残し、データが戻れば解き直せる
+    y0 = h.data.y.copy()
+    near = np.abs(h.data.x - res.peaks[0].two_theta[0]) < 1.0
+    h.data.y[near] = 10.0  # 111 のピークを消す
     p.calculate()
     floor = p.phases["Ni"].f2_tables[0][(1, 1, 1)]
     assert 0.0 < floor < 1e-6 * f2_true.max()
+    h.data.y[:] = y0
+    assert np.allclose(p.calculate().peaks[0].f2, f2_true, rtol=1e-6)
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -502,3 +507,26 @@ def test_undo_state_restores_kalpha2_ratio_and_humps() -> None:
     after.restore(p)
     assert h.instrument.radiation.ratio2 == 0.0 and len(h.humps) == 2
     assert p.params["h0:hump0:height"].value == 80.0 and p.params["Ni:cell:a"].value == 3.53
+
+
+# ----------------------------------------------------------------------
+# GD(未解決だった件): Pawley で中心が範囲外の反射を解かない
+# ----------------------------------------------------------------------
+def test_pawley_leaves_reflections_outside_the_range_alone() -> None:
+    """裾だけ見える反射(Ni 220 は 76.37°、データは 76.2° まで)の強度は決まらないので解かない。
+
+    以前は範囲の端の余分な強度をその反射が吸い、|F|² が暴走した(後で Le Bail に切り替えると
+    Rwp が 4 万 %)。
+    """
+    p, h = _nickel(end=76.2)
+    h.data.y[-15:] += 50.0  # 端に余分な強度
+    p.start_pawley("Ni")
+    res = p.calculate(0)
+    tbl = res.peaks[0]
+    k = int(np.argmax(tbl.two_theta))
+    assert tbl.two_theta[k] > 76.2
+    table = p.phases["Ni"].f2_tables[0]
+    key = tuple(int(v) for v in tbl.hkl[k])
+    first = (1, 1, 1) if (1, 1, 1) in table else next(iter(table))
+    assert table[key] < 10 * table[first]
+    assert not np.isfinite(p.pawley_report(0, "Ni").sigma[k])
