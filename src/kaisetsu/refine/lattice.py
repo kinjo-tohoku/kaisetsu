@@ -255,6 +255,11 @@ def le_bail_recipe(
                 [f"{hist}:inst:u", f"{hist}:inst:v", f"{hist}:inst:x", f"{hist}:inst:y"],
                 10,
             )
+    if not is_tof:
+        # Kα1 だけのデータ(Ge(111) の入射側モノクロメータ)を既定のプリセット(Kα1 + Kα2)で
+        # 読むと合わない。標準手順と同じ試行で外す(pdCIF の Ba(ClO4)2: Rwp 29.7%、格子定数が
+        # 約 250 ppm ずれていた。実データでの確認 2026-12-12)。Kα2 の無い装置では何もしない
+        r.add("Kα2 なしを試す", [], 10, kind="kalpha2_trial")
     if position == "auto" and distance != zero:
         r.add("ピーク位置の補正を選ぶ", ["*:cell:*", zero, distance], 10, kind="position_trial")
     if not is_tof:
