@@ -969,7 +969,7 @@ class MainWindow(QMainWindow):
                     item, ok = QInputDialog.getItem(
                         self,
                         "バンクの選択",
-                        f"このファイルには {n_banks} 個の BANK があります:",
+                        f"このファイルには {n_banks} 個の BANK(Bruker ではレンジ)があります:",
                         items,
                         0,
                         False,
@@ -1010,6 +1010,12 @@ class MainWindow(QMainWindow):
             # 形式を読み違えて 2〜10 点のゴミになっているのを、そのまま精密化させない
             QMessageBox.critical(self, "読み込みエラー", few)
             return False
+        n_scans = data.metadata.get("n_scans", 1)
+        if bank is None and isinstance(n_scans, int) and n_scans > 1:
+            self.log(
+                f"{Path(path).name} には {n_scans} 個のスキャンがあります。1 つ目を読みました"
+                "(XRDML の 2 つ目以降は、装置のソフトで別のファイルに書き出してください)"
+            )
         self._remember_dir(path)
         if instrument is None and data.metadata.get("xunit") == "tof_us":
             from kaisetsu.gui.tof_dialog import TOFInstrumentDialog

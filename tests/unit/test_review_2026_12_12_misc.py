@@ -45,3 +45,31 @@ def test_average_scattering_uses_high_q_table() -> None:
     mean_f_sq, _mean_f2 = average_scattering(q, {"C": 1.0}, "xray")
     wk = XrayScatteringFactors("wk1995").f0("C", q / (4 * math.pi))
     assert np.allclose(np.sqrt(mean_f_sq), wk)
+
+
+def test_bruker_ranges_xrdml_scans_and_brml(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """IO-13: Bruker の複数レンジを BANK と同じく選べる。XRDML のスキャン数。.brml の説明。"""
+    import zipfile
+
+    import pytest
+
+    from kaisetsu.io.readers import bank_count, read_powder_data
+    from tests.unit.test_bruker_reader import build_raw101
+    from tests.unit.test_vendor_readers import XRDML
+
+    raw = tmp_path / "two.raw"
+    raw.write_bytes(
+        build_raw101([(10.0, 0.02, [100.0, 120.0, 90.0], 40), (50.0, 0.05, [5.0, 6.0, 7.0], 40)])
+    )
+    assert bank_count(raw) == 2
+    second = read_powder_data(raw, bank=2)
+    assert second.x[0] == pytest.approx(50.0) and second.y.tolist() == [5.0, 6.0, 7.0]
+    two_scans = XRDML.replace("</scan>", '</scan>\n    <scan appendNumber="1"></scan>', 1)
+    x = tmp_path / "a.xrdml"
+    x.write_text(two_scans, encoding="utf-8")
+    assert read_powder_data(x).metadata["n_scans"] == 2
+    brml = tmp_path / "a.brml"
+    with zipfile.ZipFile(brml, "w") as zf:
+        zf.writestr("Experiment0/RawData0.xml", "<x/>")
+    with pytest.raises(ValueError, match="brml"):
+        read_powder_data(brml)

@@ -206,6 +206,8 @@ def _xrdml_from_root(root: ElementTree.Element, name: str) -> PowderData:
     if not scans:
         raise ValueError(f"{name}: <scan> が見つかりません")
     scan = scans[0]
+    # 複数のスキャンがあるファイルは 1 つ目だけ読む。黙って読まずに数を残して知らせる(IO-13)
+    meta["n_scans"] = len(scans)
     start = end = None
     for pos in scan.iter():
         if _local(pos.tag) == "positions" and pos.attrib.get("axis", "").lower() in (
