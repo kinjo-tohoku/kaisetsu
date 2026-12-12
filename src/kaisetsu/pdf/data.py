@@ -106,12 +106,36 @@ def _parse_header(lines: list[str]) -> dict[str, object]:
     return meta
 
 
+def _join_blocks(blocks: list[list[list[float]]]) -> list[list[float]]:
+    """空行などで分かれた数値ブロックのうち、r が同じ刻みで続いているもの(データの途中の空行)は
+    つなぎ、いちばん長いものを返す。以前は切れ目で分けて長い方だけを黙って使い、G(r) の一部が
+    消えることがあった(レビュー 2026-12-12 IO-9)。"""
+    if not blocks:
+        return []
+    merged: list[list[list[float]]] = [list(blocks[0])]
+    for b in blocks[1:]:
+        prev = merged[-1]
+        if (
+            len(prev) >= 2
+            and len(b[0]) == len(prev[-1])
+            and b[0][0] > prev[-1][0]
+            and b[0][0] - prev[-1][0] <= 1.5 * (prev[-1][0] - prev[-2][0]) + 1e-12
+        ):
+            prev.extend(b)
+        else:
+            merged.append(list(b))
+    return max(merged, key=len)
+
+
 def read_pdf_data(path: str | Path) -> PDFData:
     """G(r) ファイルを読む。"""
     p = Path(path)
     if not p.exists():
         raise FileNotFoundError(f"PDF データファイルが見つかりません: {p}")
-    text = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    from kaisetsu.io.readers.xy import decode_text
+
+    # BOM 付き・UTF-16 も読む(以前は BOM で 1 点目が落ちた。レビュー 2026-12-12 IO-9)
+    text = decode_text(p.read_bytes()).splitlines()
     header: list[str] = []
     columns: list[str] = []
     blocks: list[list[list[float]]] = [[]]
@@ -146,8 +170,8 @@ def read_pdf_data(path: str | Path) -> PDFData:
             after_marker.append(vals)
         else:
             blocks[-1].append(vals)
-    # ``#### start data`` があればその後だけ、無ければいちばん長い連続した数値ブロックを使う
-    rows = after_marker if after_marker else max(blocks, key=len)
+    # ``#### start data`` があればその後だけ。無ければ r が続くブロックをつないだ最長のもの
+    rows = after_marker if after_marker else _join_blocks([b for b in blocks if b])
     if len(rows) < 4:
         raise ValueError(f"{p.name}: PDF の数値データが読めませんでした")
     ncol = min(len(r) for r in rows)

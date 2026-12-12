@@ -105,8 +105,9 @@ def _extinction_for(
     """反射ごとの Sabine 消衰補正(CW は λ1 の位置、TOF はバンク 2θ と λ = 2 d sinθ)。"""
     inst = hist.instrument
     if isinstance(inst, TOFInstrument):
-        lam = 2.0 * tbl.d * math.sin(math.radians(inst.two_theta / 2.0))
-        return pc.extinction_factor(f2, lam, inst.two_theta, False)
+        tth = abs(inst.two_theta)  # 負のバンク角(レビュー 2026-12-12 PF-4)
+        lam = 2.0 * tbl.d * math.sin(math.radians(tth / 2.0))
+        return pc.extinction_factor(f2, lam, tth, False)
     pos = np.where(np.isfinite(tbl.two_theta), tbl.two_theta, 90.0)
     return pc.extinction_factor(f2, inst.radiation.wavelength, pos, inst.radiation.is_xray)
 

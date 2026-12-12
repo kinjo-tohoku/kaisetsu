@@ -154,10 +154,10 @@ class CWInstrument:
         )
 
     @classmethod
-    def from_instprm(cls, path: str | Path) -> CWInstrument:
-        """GSAS-II の .instprm(``key:value`` 行、CW 用)を読む。"""
+    def from_instprm(cls, path: str | Path, bank: int = 1) -> CWInstrument:
+        """GSAS-II の .instprm(``key:value`` 行、CW 用)を読む。複数バンクなら bank 番目。"""
         p = Path(path)
-        vals = read_instprm_lines(p)
+        vals = read_instprm_lines(p, bank)
         if "C" not in vals.get("Type", ""):
             raise ValueError(
                 f"{p.name}: 定波長(CW)の装置パラメータではありません(Type {vals.get('Type')})"
@@ -272,7 +272,7 @@ class CWInstrument:
             return cls.from_zdiffractometer(p)
         if "INS   HTYPE" in head or head.lstrip().startswith("INS"):
             return cls.from_gsas_prm(p, bank)
-        return cls.from_instprm(p)
+        return cls.from_instprm(p, bank)
 
     def to_gsas2_widths(self) -> dict[str, float]:
         """GSAS-II の U, V, W, X, Y, Z, SH/L に換算する(確認用)。"""
@@ -287,16 +287,43 @@ class CWInstrument:
         }
 
 
-def read_instprm_lines(path: str | Path) -> dict[str, str]:
-    """GSAS-II の .instprm(``key:value`` 行)を辞書にする(値は文字列のまま)。"""
-    vals: dict[str, str] = {}
-    for raw in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+def read_instprm_banks(path: str | Path) -> list[dict[str, str]]:
+    """GSAS-II の .instprm を、バンクごとの辞書(値は文字列のまま)の並びにする。
+
+    1 行に ``key:value`` が 1 つか、``;`` で区切って複数(GSAS-II の ReadInstprm と同じ)。
+    複数バンクのファイルは ``#Bank n:`` で始まるコメント行で区切られる。以前は全部を 1 つの辞書に
+    入れて最後のバンクの値で上書きし、``;`` 区切りは読めずに TOF の difC が 0 になっていた
+    (レビュー 2026-12-12 PF-2)。
+    """
+    banks: list[dict[str, str]] = [{}]
+    text = Path(path).read_text(encoding="utf-8-sig", errors="replace")
+    for raw in text.splitlines():
         line = raw.strip()
-        if not line or line.startswith("#") or ":" not in line:
+        if not line:
             continue
-        key, val = line.split(":", 1)
-        vals[key.strip()] = val.strip()
-    return vals
+        if line.startswith("#"):
+            if line[1:].lstrip().lower().startswith("bank") and banks[-1]:
+                banks.append({})
+            continue
+        for item in line.split(";"):
+            if ":" not in item:
+                continue
+            key, val = item.split(":", 1)
+            banks[-1][key.strip()] = val.strip()
+    return [b for b in banks if b]
+
+
+def read_instprm_lines(path: str | Path, bank: int = 1) -> dict[str, str]:
+    """GSAS-II の .instprm のバンク bank(1 始まり)の ``key:value`` を辞書にする(値は文字列)。"""
+    banks = read_instprm_banks(path)
+    if not banks:
+        return {}
+    if not 1 <= bank <= len(banks):
+        raise ValueError(
+            f"{Path(path).name}: バンク {bank} の装置パラメータがありません"
+            f"(このファイルは {len(banks)} バンク分)"
+        )
+    return banks[bank - 1]
 
 
 def _is_number(s: str) -> bool:
