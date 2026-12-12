@@ -29,10 +29,24 @@ _AMBIGUOUS_FORMATS = ("xy", "rietan", "fullprof")
 
 
 def bank_count(path: str | Path) -> int:
-    """複数バンク(GSAS 形式)なら BANK の数、それ以外は 1。"""
+    """複数バンク(GSAS 形式)なら BANK の数、複数レンジの Bruker .raw ならレンジの数、それ以外は 1。
+
+    Bruker の複数レンジは、以前は GUI から 1 つ目しか読めなかった(レビュー 2026-12-12 IO-13)。
+    `read_powder_data(path, bank=k)` で k 番目のレンジを読む。
+    """
     p = Path(path)
-    if p.exists() and is_gsas_file(p):
+    if not p.exists():
+        return 1
+    if is_gsas_file(p):
         return max(gsas_bank_count(p), 1)
+    with p.open("rb") as f:
+        head = f.read(4000)
+    if is_bruker_raw(head):
+        try:
+            n = read_bruker_raw(p).metadata.get("n_scans", 1)
+        except (OSError, ValueError):
+            return 1
+        return max(int(n) if isinstance(n, int) else 1, 1)
     return 1
 
 
@@ -83,7 +97,15 @@ def read_powder_data(path: str | Path, **kwargs: object) -> PowderData:
     raw = p.read_bytes()
     raw_head = raw[:4000]
     if is_bruker_raw(raw_head):
-        return read_bruker_raw(p, **kwargs)  # type: ignore[arg-type]
+        kw = dict(kwargs)
+        if "bank" in kw:
+            kw["scan"] = kw.pop("bank")  # Bruker のレンジは GSAS の BANK と同じ選び方(IO-13)
+        return read_bruker_raw(p, **kw)  # type: ignore[arg-type]
+    if zipfile.is_zipfile(p) and suffix == ".brml":
+        raise ValueError(
+            f"{p.name}: Bruker DIFFRAC の .brml にはまだ対応していません。DIFFRAC.EVA などで"
+            " .raw か、2θ と強度のテキスト(.xy)に書き出してください"
+        )
     if zipfile.is_zipfile(p):
         raise ValueError(
             f"{p.name}: zip 形式のファイルです(Excel の .xlsx をそのまま選んでいませんか?)。"
