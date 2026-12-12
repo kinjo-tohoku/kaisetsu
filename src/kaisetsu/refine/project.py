@@ -1561,31 +1561,50 @@ class Project:
         if not idx:
             return
         assert h.data.weight is not None
+        mask = h.mask()
         y_fixed = res.y_calc.copy()
         for k in idx:
             y_fixed = y_fixed - res.y_phases[k]
         windows: list[tuple[int, int]] = []
         profiles: list[FloatArray] = []
+        shapes: list[FloatArray] = []
         split: list[float] = []
+        # 中心がフィット範囲の外の反射は解かず、今の強度のまま裾だけ固定して含める。裾しか見えない
+        # 反射の強度は決まらず、範囲の端のすぐ外で |F|² が中央値の 10⁶ 倍まで暴走して、後で
+        # Le Bail に切り替えると Rwp が 4 万 % になった(Le Bail の更新と同じ扱い。
+        # レビュー 2026-12-12 GD)
+        outside_tails = np.zeros(len(res.x))
+        insides: list[npt.NDArray[np.bool_]] = []
         for k in idx:
             tbl = res.peaks[k]
+            inside = reflections_inside(h.data.x, tbl.two_theta, mask)
+            insides.append(inside)
             windows.extend(tbl.windows())
-            for c, it in zip(tbl.contributions, tbl.intensity_total, strict=True):
-                profiles.append(c / it if it > 0 and len(c) else np.zeros(0))
+            for (i0, i1), c, it, ok in zip(
+                tbl.windows(), tbl.contributions, tbl.intensity_total, inside, strict=True
+            ):
+                shape = c / it if it > 0 and len(c) else np.zeros(0)
+                shapes.append(shape)
+                profiles.append(shape if ok else np.zeros(0))
+                if not ok and len(c):
+                    outside_tails[i0:i1] += c
             split.extend(float(v) for v in tbl.intensity_total)
         sol = solve_pawley(
-            h.data.y, h.data.weight, y_fixed, windows, profiles, mask=h.mask(),
+            h.data.y, h.data.weight, y_fixed + outside_tails, windows, profiles, mask=mask,
             compute_sigma=False, split_weights=np.asarray(split, dtype=np.float64),
         )  # fmt: skip
         y_calc = y_fixed
         pos = 0
-        for k in idx:
+        for k, inside in zip(idx, insides, strict=True):
             ph = self.phases[names[k]]
             tbl = res.peaks[k]
             n = len(tbl.hkl)
-            a = np.asarray(sol.intensity[pos : pos + n], dtype=np.float64)
-            profs = profiles[pos : pos + n]
-            sig = np.asarray(sol.sigma[pos : pos + n], dtype=np.float64)
+            a = np.where(
+                inside, np.asarray(sol.intensity[pos : pos + n], dtype=np.float64),
+                tbl.intensity_total,
+            )  # fmt: skip
+            profs = shapes[pos : pos + n]
+            sig = np.where(inside, np.asarray(sol.sigma[pos : pos + n], dtype=np.float64), np.inf)
             pos += n
             y_phase = np.zeros(len(res.x))
             for (i0, i1), p, ak in zip(tbl.windows(), profs, a, strict=True):
@@ -1620,14 +1639,23 @@ class Project:
         k = names.index(phase)
         tbl = res.peaks[k]
         assert h.data.weight is not None
+        mask = h.mask()
+        inside = reflections_inside(h.data.x, tbl.two_theta, mask)
         profiles = [
-            c / it if it > 0 and len(c) else np.zeros(0)
-            for c, it in zip(tbl.contributions, tbl.intensity_total, strict=True)
+            c / it if ok and it > 0 and len(c) else np.zeros(0)
+            for c, it, ok in zip(tbl.contributions, tbl.intensity_total, inside, strict=True)
         ]
+        # 中心が範囲外の反射は解かない(`_pawley_solve` と同じ)。裾は今の強度で固定に含める
+        tails = np.zeros(len(res.x))
+        for (i0, i1), c, ok in zip(tbl.windows(), tbl.contributions, inside, strict=True):
+            if not ok and len(c):
+                tails[i0:i1] += c
         sol = solve_pawley(
-            h.data.y, h.data.weight, res.y_calc - res.y_phases[k], tbl.windows(), profiles,
-            mask=h.mask(), compute_sigma=True, split_weights=tbl.intensity_total,
+            h.data.y, h.data.weight, res.y_calc - res.y_phases[k] + tails, tbl.windows(), profiles,
+            mask=mask, compute_sigma=True, split_weights=tbl.intensity_total,
         )  # fmt: skip
+        sol.intensity = np.where(inside, sol.intensity, tbl.intensity_total)
+        sol.sigma = np.where(inside, sol.sigma, np.inf)
         return tbl, sol
 
     def pawley_report(self, hist: int, phase: str) -> PawleySolution:
