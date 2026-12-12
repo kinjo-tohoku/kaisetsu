@@ -162,3 +162,19 @@ def test_low_qmax_pdf_gets_a_note() -> None:
     assert any("Q_max が 7.9" in n for n in p.diagnostics())
     p.pdf_datasets[0].qmax = 20.0
     assert not any("Q_max" in n for n in p.diagnostics())
+
+
+def test_narrow_bounds_from_old_files_survive_rebuild(tmp_path: Path) -> None:
+    """RA-7: limit を保存しない古いファイルの「既定より狭い上下限」は、作り直しても残す。"""
+    p = _powder()
+    p.params["h0:inst:x"].min = 0.015
+    path = tmp_path / "old.kaisetsu.json"
+    save_project(p, path)
+    d = json.loads(path.read_text(encoding="utf-8"))
+    for pd in d["params"].values():  # 古い版の形にする
+        pd.pop("min_limit", None)
+        pd.pop("max_limit", None)
+    path.write_text(json.dumps(d), encoding="utf-8")
+    q = load_project(path)
+    q.build_parameters()
+    assert q.params["h0:inst:x"].min == 0.015

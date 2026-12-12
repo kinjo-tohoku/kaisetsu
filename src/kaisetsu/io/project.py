@@ -451,16 +451,23 @@ def project_from_dict(d: dict[str, Any]) -> Project:
         if name not in proj.params:
             continue
         p = proj.params[name]
+        default_min, default_max = p.min, p.max
         if pd.get("value") is not None:
             p.value = float(pd["value"])
         if "min" in pd:
             p.min = -math.inf if pd["min"] is None else float(pd["min"])
         if "max" in pd:
             p.max = math.inf if pd["max"] is None else float(pd["max"])
+        # limit を保存しない古い版のファイルでは、既定より狭い上下限を limit とみなす(そうしないと
+        # 範囲の変更や背景の設定でモデルを作り直したときに既定へ戻った。レビュー 2026-12-12 RA-7)
         if pd.get("min_limit") is not None:
             p.min_limit = float(pd["min_limit"])
+        elif "min_limit" not in pd and p.min > default_min + 1e-12:
+            p.min_limit = p.min
         if pd.get("max_limit") is not None:
             p.max_limit = float(pd["max_limit"])
+        elif "max_limit" not in pd and p.max < default_max - 1e-12:
+            p.max_limit = p.max
         p.step = float(pd.get("step", p.step))
         p.esd = pd.get("esd")
         init = pd.get("initial")
