@@ -43,8 +43,12 @@ class RangeDialog(QDialog):
             s.setRange(self._x0, self._x1)
             s.setDecimals(decimals)
             s.setSingleStep(1.0 if hist.is_tof else 0.1)
-        self.x_min.setValue(max(self._x0, float(hist.x_min)))
-        self.x_max.setValue(min(self._x1, float(hist.x_max)))
+        self._orig = (max(self._x0, float(hist.x_min)), min(self._x1, float(hist.x_max)))
+        self.x_min.setValue(self._orig[0])
+        self.x_max.setValue(self._orig[1])
+        # 表示は桁を丸めるので、触っていない欄は元の値を返す(丸めた値で範囲を作り直すと端の
+        # 1 点が落ちた。レビュー 2026-12-12 GD-7 / GM-8)
+        self._shown = (self.x_min.value(), self.x_max.value())
         row = QHBoxLayout()
         row.addWidget(self.x_min)
         row.addWidget(QLabel("〜"))
@@ -133,6 +137,10 @@ class RangeDialog(QDialog):
     def values(self) -> tuple[float, float, list[tuple[float, float]]]:
         """(x_min, x_max, 除外領域)。x_min > x_max なら入れ替える。"""
         a, b = self.x_min.value(), self.x_max.value()
+        if a == self._shown[0]:
+            a = self._orig[0]
+        if b == self._shown[1]:
+            b = self._orig[1]
         if a > b:
             a, b = b, a
         return a, b, self.excluded()

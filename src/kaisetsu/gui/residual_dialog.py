@@ -135,6 +135,11 @@ class ResidualDialog(QDialog):
                 self.status.setText(f"h{i}: 調べられませんでした({exc})")
         self._fill()
 
+    def _features_of(self, hist: int) -> ResidualFeatures:
+        """ヒストグラム番号の点検結果。調べられなかったヒストグラムがあると、リストの添字と
+        番号がずれていた(レビュー 2026-12-12 GD-12)。"""
+        return next(f for f in self.features if f.hist == hist)
+
     def _fill(self) -> None:
         self.table.setRowCount(0)
         self._rows = []
@@ -250,7 +255,7 @@ class ResidualDialog(QDialog):
             return 0
         by_hist: dict[int, list[tuple[float, float]]] = {}
         for hist, idx in chosen:
-            p = self.features[hist].peaks[idx]
+            p = self._features_of(hist).peaks[idx]
             by_hist.setdefault(hist, []).append((p.lo, p.hi))
         for hist, ranges in by_hist.items():
             h = self.project.histograms[hist]
@@ -272,7 +277,7 @@ class ResidualDialog(QDialog):
             )
             return 0
         for hist, idx in chosen:
-            hm = self.features[hist].humps[idx]
+            hm = self._features_of(hist).humps[idx]
             self.project.add_hump(hist, hm.center, hm.fwhm, hm.height)
             self.project.log.append(
                 f"h{hist}: 残差の点検から背景にハンプを追加: 中心 {hm.center:.2f}、幅 {hm.fwhm:.2f}、"

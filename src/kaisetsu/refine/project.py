@@ -462,6 +462,8 @@ class Project:
         self.pdf_datasets: list[PDFEntry] = []
         self.params = ParameterSet()
         self.last_fit: FitResult | None = None
+        #: Le Bail / Pawley でスケールを固定する前の vary(構造に戻したときに戻す)
+        self._scale_vary_before: dict[str, bool] = {}
         self.log: list[str] = []
 
     # ------------------------------------------------------------------
@@ -1918,9 +1920,15 @@ class Project:
                 and parts[0][:1] == "h"
                 and parts[0][1:].isdigit()
             ):
-                p.locked = extracted
                 if extracted:
+                    if not p.locked:
+                        # 構造に戻したときに元の vary に戻す(以前は Le Bail / Pawley を通ると
+                        # スケールの精密化のチェックが消えた。レビュー 2026-12-12 GD-小)
+                        self._scale_vary_before[p.name] = p.vary
                     p.vary = False
+                elif p.locked:
+                    p.vary = self._scale_vary_before.pop(p.name, p.vary)
+                p.locked = extracted
                 base = f"{phase} のスケール因子"
                 p.description = base + (
                     "(Le Bail / Pawley では抽出強度に含まれるので固定)" if extracted else ""
