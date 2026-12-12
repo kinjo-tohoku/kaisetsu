@@ -1,6 +1,7 @@
 """密度格子の書き出し(VESTA で読める形式)と断面の取り出し。
 
-- CCP4/MRC (.ccp4): gemmi で書く。VESTA、Coot、ChimeraX が読む
+- CCP4/MRC (.ccp4): gemmi で書く。Coot、ChimeraX、PyMOL が読む(VESTA は読めない。レビュー
+  2026-12-12 PM-7)
 - XPLOR/CNS (.xplor): テキスト。VESTA が読む
 - VESTA .grd: テキスト(タイトル、格子定数、格子点数、値)。最も単純
 """

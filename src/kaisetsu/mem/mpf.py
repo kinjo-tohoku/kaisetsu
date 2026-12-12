@@ -144,18 +144,24 @@ def observed_structure_factors(
     # 値は計算値のまま残すので位相と振幅の参考にはなる)
     sig_f = np.where(inside, sig_f, np.inf)
 
-    if phases is None:
-        fc = (
-            fc0
-            if fc0 is not None
-            else structure_factors(
-                ph.structure, tbl.hkl, rad, anomalous=h.anomalous, override=h.scattering_override
-            )
+    fc = (
+        fc0
+        if fc0 is not None
+        else structure_factors(
+            ph.structure, tbl.hkl, rad, anomalous=h.anomalous, override=h.scattering_override
         )
-        unit = np.where(np.abs(fc) > 0, fc / np.maximum(np.abs(fc), 1e-300), 1.0 + 0j)
-    else:
+    )
+    unit = np.where(np.abs(fc) > 0, fc / np.maximum(np.abs(fc), 1e-300), 1.0 + 0j)
+    if phases is not None:
+        # MPF の 2 周目以降: F_MEM の表に無い反射(格子が動いて範囲の端から入った)はモデルの位相に。
+        # 以前は 0° にして「位相が対称性と矛盾」で止まることがあった(レビュー 2026-12-12 PM-6)
         unit = np.array(
-            [_unit(phases.get((int(a), int(b), int(c)), 1.0 + 0j)) for a, b, c in tbl.hkl],
+            [
+                _unit(phases[(int(a), int(b), int(c))])
+                if (int(a), int(b), int(c)) in phases
+                else unit[i]
+                for i, (a, b, c) in enumerate(tbl.hkl)
+            ],
             dtype=np.complex128,
         )
     f_obs = f_abs * unit
@@ -220,18 +226,32 @@ def overlap_groups_from_project(
     res = project.calculate(hist)
     k = list(h.contributions).index(phase)
     tbl = res.peaks[k]
-    pos = tbl.two_theta
-    order = np.argsort(pos)
     obs = observed_structure_factors(project, hist, phase)
+    return _overlap_groups(
+        tbl.two_theta, tbl.fwhm, tbl.multiplicity, np.abs(obs.f_obs), obs.sigma, overlap_fwhm
+    )
+
+
+def _overlap_groups(
+    pos: FloatArray,
+    fwhm: FloatArray,
+    multiplicity: npt.ArrayLike,
+    f_abs: FloatArray,
+    sigma: FloatArray,
+    overlap_fwhm: float,
+) -> list[tuple[IntArray, float, float, IntArray]]:
+    """位置の差が FWHM × overlap_fwhm 以内で連なる反射の群(G_obs、σ_G、多重度)。"""
+    mult_all = np.asarray(multiplicity)
+    order = np.argsort(pos)
     groups: list[list[int]] = []
     current: list[int] = []
     for j in order:
         # 位置が無い反射と測定範囲外(σ = inf)の反射は群に入れない
-        if not np.isfinite(pos[j]) or not np.isfinite(obs.sigma[j]):
+        if not np.isfinite(pos[j]) or not np.isfinite(sigma[j]):
             continue
         if current:
             prev = current[-1]
-            if abs(pos[j] - pos[prev]) <= overlap_fwhm * 0.5 * (tbl.fwhm[j] + tbl.fwhm[prev]):
+            if abs(pos[j] - pos[prev]) <= overlap_fwhm * 0.5 * (fwhm[j] + fwhm[prev]):
                 current.append(int(j))
                 continue
             if len(current) > 1:
@@ -241,12 +261,11 @@ def overlap_groups_from_project(
         groups.append(current)
     if not groups:
         return []
-    f_abs = np.abs(obs.f_obs)
-    sig_f2 = 2.0 * f_abs * obs.sigma
+    sig_f2 = 2.0 * f_abs * sigma
     out: list[tuple[IntArray, float, float, IntArray]] = []
     for g in groups:
         idx = np.asarray(g, dtype=np.int64)
-        mult = tbl.multiplicity[idx].astype(np.int64)
+        mult = mult_all[idx].astype(np.int64)
         g_obs = float(np.sum(mult * f_abs[idx] ** 2))
         sig_g = float(np.sqrt(np.sum((mult * sig_f2[idx]) ** 2)))
         out.append((idx, g_obs, max(sig_g, 1e-3 * max(g_obs, 1.0)), mult))
@@ -292,6 +311,75 @@ def mem_from_project(
         overlap_groups=groups,
     )
     return run_mem(inp, **mem_kwargs)
+
+
+def mem_input_from_pawley(
+    project: Project,
+    hist: int,
+    phase: str,
+    grid: tuple[int, int, int] = (64, 64, 64),
+    *,
+    two_channel: bool | None = None,
+    group_overlaps: bool = False,
+    overlap_fwhm: float = 0.5,
+    min_rel_sigma: float = 0.01,
+) -> MEMInput:
+    """Pawley 法の結果(|F|² と σ)から MEM の入力を作る。
+
+    Rietveld の経路(`observed_structure_factors`)と同じ扱いにそろえる(レビュー 2026-12-12):
+
+    - X 線では異常分散の比 |F(f0)|² / ⟨|F(f0 + f′ + if″)|²⟩ を |F|² と σ(|F|²) に掛ける(C-10。
+      以前は Pawley の経路だけ補正が無く、Cu Kα の Pb で電子数が 73.6(正しくは 76.4)になった)
+    - 強度 0 と解けた反射も σ_F = sqrt(σ(|F|²)) で拘束に入れる(PM-5。以前は σ = inf で落ちた)
+    - 重なった反射(位置の差が FWHM × overlap_fwhm 以内)は G 拘束にできる(C-11。以前は
+      「強度の和だけを拘束する」を選んでも Pawley の経路では無視された)
+    位相は f0 だけのモデルの構造因子(X 線)か、モデルの構造因子(中性子)から取る。
+    """
+    tbl, _sol = project._pawley_raw(hist, phase)
+    hkl, f2, sig2 = project.pawley_structure_factors(hist, phase)
+    h = project.histograms[hist]
+    ph = project.phases[phase]
+    ph.sync()
+    rad = h.instrument.radiation
+    if rad.is_xray:
+        model, corr = anomalous_correction(
+            ph.structure, hkl, rad, anomalous=h.anomalous, override=h.scattering_override
+        )
+        f2 = f2 * corr
+        sig2 = sig2 * corr
+    else:
+        model = structure_factors(
+            ph.structure, hkl, rad, anomalous=h.anomalous, override=h.scattering_override
+        )
+    f_abs = np.sqrt(np.maximum(f2, 0.0))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        sig_f = np.where(f_abs > 0, sig2 / (2.0 * f_abs), np.sqrt(np.maximum(sig2, 0.0)))
+    fmax = float(f_abs.max()) if len(f_abs) else 1.0
+    sig_f = np.where(
+        np.isfinite(sig_f),
+        np.maximum(np.maximum(sig_f, min_rel_sigma * f_abs), 1e-3 * max(fmax, 1e-12)),
+        np.inf,
+    )
+    unit = np.where(np.abs(model) > 0, model / np.maximum(np.abs(model), 1e-300), 1.0 + 0j)
+    pos, neg = total_scattering_f000(project, phase, hist)
+    two = two_channel if two_channel is not None else neg > 0
+    groups = (
+        _overlap_groups(tbl.two_theta, tbl.fwhm, tbl.multiplicity, f_abs, sig_f, overlap_fwhm)
+        if group_overlaps
+        else []
+    )
+    return MEMInput(
+        lattice=ph.structure.lattice,
+        spacegroup=ph.structure.spacegroup,
+        hkl=hkl,
+        f_obs=f_abs * unit,
+        sigma=sig_f,
+        f000=pos - neg,
+        grid=grid,
+        two_channel=two,
+        f000_negative=neg if two else 0.0,
+        overlap_groups=groups,
+    )
 
 
 @dataclass
@@ -374,6 +462,9 @@ def run_mpf(
             table = {k: f2 / c for (k, f2), c in zip(table.items(), corr, strict=True)}
         ph.le_bail = True
         ph.f2_update = False
+        # Pawley 相のままだと次の計算で Pawley が解き直して固定した表を上書きする(レビュー
+        # 2026-12-12 C-13)
+        ph.pawley = False
         ph.f2_tables[hist] = table
         # 表に無い反射(格子が動いて新しく現れた)には既定の 1.0 ではなく表の平均を使う
         # (レビュー 2026-10-18 その他)
