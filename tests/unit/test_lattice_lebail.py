@@ -139,7 +139,7 @@ def test_batch_to_csv(tmp_path: Path) -> None:
     assert np.allclose(got, a_values, atol=1e-4)
     assert all(r.project is None for r in batch.results)
     out = batch.to_csv(tmp_path / "lattice.csv")
-    lines = out.read_text(encoding="utf-8").splitlines()
+    lines = out.read_text(encoding="utf-8-sig").splitlines()
     assert lines[0].startswith("name,ok,Rwp%,chi2,n_points,CeO2:a,esd(CeO2:a),")
     assert "CeO2:V" in lines[0] and len(lines) == 4
     assert "map_1" in lines[2] and "5.4113" in lines[2]

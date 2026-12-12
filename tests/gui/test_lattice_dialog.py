@@ -88,7 +88,7 @@ def test_lattice_dialog_runs_batch(qtbot, tmp_path: Path) -> None:
     assert dlg.save_btn.isEnabled() and dlg.open_btn.isEnabled()
     assert dlg.last_project() is not None
     out = dlg.batch.to_csv(tmp_path / "out.csv")
-    assert "CeO2:a" in out.read_text(encoding="utf-8").splitlines()[0]
+    assert "CeO2:a" in out.read_text(encoding="utf-8-sig").splitlines()[0]
     # 空のメインウィンドウなら確認なしで結果を開ける
     win.adopt_project(dlg.last_project(), source="テスト")
     assert win.project.phases["CeO2"].le_bail and win.param_model.rowCount() > 0

@@ -72,12 +72,18 @@ def write_grd(
 ) -> Path:
     """VESTA の .grd 形式。1 行目タイトル、2 行目格子定数、3 行目格子点数、以降は値。
 
-    値は x が最も速く変わる順。
+    値は z が最も速く変わる順(x ごとに y、y ごとに z。Fortran の
+    ``(((rho(i,j,k), k=1,NZ), j=1,NY), i=1,NX)``)。XPLOR(x が最速)とは逆。以前は x 最速で
+    書いていて、VESTA で開くと a 軸と c 軸が入れ替わった別の地図になっていた(立方晶で
+    格子点数が 3 軸とも同じなら転置に見えるだけだが、それ以外では原子の位置に山が来ない。
+    VESTA 3.5 で付属の PbSO4 の .grd と .xplor を読み比べて相関 0.0008。レビュー 2026-12-12 PM-1)。
+
+    出典: K. Momma & F. Izumi, VESTA manual, "General volumetric data (*.grd)" の節
     """
     n1, n2, n3 = density.shape
     p = Path(path)
     d = np.asarray(density, dtype=np.float64)
-    vals = d.transpose(2, 1, 0).ravel()  # z, y, x の順(x が最も速い)
+    vals = d.ravel()  # C の順 = 最後の添字(z)が最も速い
     with p.open("w", encoding="ascii") as f:
         f.write(title[:70] + "\n")
         f.write(

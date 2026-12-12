@@ -101,9 +101,53 @@ LE_BAIL_AUTO_TOL = 1e-4
 SIZE_START_UM = 1.0
 #: 結晶子サイズがこれ未満 [μm] まで小さくなったら診断で知らせる(2 nm。幅のモデルが疑わしい)
 SIZE_COLLAPSE_UM = 2e-3
+#: Pawley で強度 0 と解けた反射を表に残すときの下限(|F|² の最大値に対する比)。0 のままだと
+#: 次の計算でプロファイルが作られず、二度と強度をもらえない。パターンへの寄与は無視できる大きさ
+PAWLEY_F2_FLOOR = 1e-10
+#: PDF の粒子直径 g{i}:相:spdiameter を 0(= バルク)から動かすときの初期値(フィット範囲の
+#: 上限 r_max の何倍か)。0 のすぐ隣(1e-10 Å など)では全範囲で形状関数が 0 になり、微分も 0 で
+#: Rw = 100% のまま「成功」する(レビュー 2026-12-12 C-05)
+SPDIAMETER_START_FACTOR = 2.0
 _XYZ = ("x", "y", "z")
 #: 相の名前に使えない予約語(ヒストグラム側のパラメータ名の接頭辞・R 因子の辞書のキーと重なる)
 _RESERVED_PHASE_NAME = re.compile(r"^(bkg|inst|sample|total|hump\d*|h\d+|g\d+)$")
+
+
+def safe_phase_name(name: str) -> str:
+    """相の名前に使える形に直す(CIF の名前やファイル名から既定の名前を作るとき用)。
+
+    パラメータ名の区切りとパターン文字(: * ? [ ])は _ に置き換え、空なら "phase"、予約語
+    (bkg、inst、sample、total、hump0…、h0…、g0…)と重なれば前に "phase_" を付ける。
+    `Project.add_phase` が受け付ける名前になる。
+    """
+    out = "".join("_" if ch in ":*?[]" else ch for ch in name).strip()
+    if not out:
+        return "phase"
+    if _RESERVED_PHASE_NAME.match(out):
+        return f"phase_{out}"
+    return out
+
+
+def check_data_matches_instrument(
+    data: PowderData, instrument: CWInstrument | TOFInstrument
+) -> None:
+    """データの横軸の単位(metadata["xunit"])と装置の種類が合わなければ ValueError。
+
+    単位が記録されていないデータ(xy など)は確かめない。
+    """
+    xunit = data.metadata.get("xunit")
+    tof_inst = isinstance(instrument, TOFInstrument)
+    if xunit == "tof_us" and not tof_inst:
+        raise ValueError(
+            "このデータは TOF(飛行時間、μs)です。定波長(2θ)の装置では扱えません。"
+            "TOF の装置パラメータ(GSAS-II の .instprm や Z-Rietveld の .zDiffractometer)を"
+            "指定してください"
+        )
+    if xunit == "two_theta_deg" and tof_inst:
+        raise ValueError(
+            "このデータは 2θ(定波長)です。TOF の装置パラメータでは扱えません。"
+            "定波長の装置(波長、ピーク幅)を指定してください"
+        )
 
 
 def _attr_setter(obj: object, attr: str) -> Callable[[float], None]:
@@ -298,14 +342,24 @@ class HistogramEntry:
             return self.d_min
         if isinstance(self.instrument, TOFInstrument):
             return float(self.instrument.d_from_tof(np.array([self.x_min]))[0]) * 0.98
-        lam = self.instrument.radiation.wavelength
+        # いちばん短い波長で決める。Kβ(λ3 < λ1)を入れているとき λ1 で切ると、Kα1 の位置は
+        # 範囲外でも Kβ のピークが範囲内に来る反射が落ちる(Ni 220: Kα1 76.4°、Kβ 67.9°、
+        # 範囲 20〜70°。レビュー 2026-12-12 C-06)
+        lam = min(wl for wl, _ratio in self.instrument.radiation.wavelengths)
         tt = min(self.x_max + self.d_min_margin_deg, 179.0)
         return lam / (2.0 * math.sin(math.radians(tt / 2.0)))
 
     def effective_d_max(self) -> float | None:
         if isinstance(self.instrument, TOFInstrument):
             return float(self.instrument.d_from_tof(np.array([self.x_max]))[0]) * 1.02
-        return None
+        # 低角側も高角側と同じ余白を取り、いちばん長い波長で決める。データの始まりのすぐ外に
+        # 中心がある反射の裾と、その Kα2(λ2 > λ1 なので高角側 = データの中に来る)を計算に入れる
+        lam = max(wl for wl, _ratio in self.instrument.radiation.wavelengths)
+        x0 = float(self.data.x[0]) if len(self.data.x) else self.x_min
+        tt = x0 - self.d_min_margin_deg
+        if tt <= 0.01:
+            return None
+        return lam / (2.0 * math.sin(math.radians(tt / 2.0)))
 
 
 def _structure_key(st: Structure) -> bytes:
@@ -359,8 +413,12 @@ class PDFEntry:
         return (r >= self.r_min) & (r <= self.r_max) & (r > 0.0) & (self.data.weight > 0.0)
 
     def pairs_for(self, name: str, structure: Structure, r_max: float) -> PairList:
-        """構造が変わっていなければ前回の原子対リストを使い回す。"""
-        key = _structure_key(structure)
+        """構造と放射線が変わっていなければ前回の原子対リストを使い回す。
+
+        対の重み b_i b_j / ⟨b⟩² は放射線(X 線 / 中性子)で変わるので、キーに含める(含めないと
+        radiation を変えても前の重みのまま計算していた。レビュー 2026-12-12 C-23)。
+        """
+        key = self.radiation.encode("utf-8") + b"\0" + _structure_key(structure)
         hit = self._pair_cache.get(name)
         if hit is not None and hit[0] == key and hit[1] >= r_max:
             return hit[2]
@@ -371,7 +429,12 @@ class PDFEntry:
 
 @dataclass
 class ReflectionReport:
-    """反射ごとの計算・観測量。"""
+    """反射ごとの計算・観測量。
+
+    `observed` が偽の反射は観測できていない(中心がフィット範囲の外か除外領域の中にある、
+    または計算の窓にデータが 1 点も掛からない)。その行の i_obs / f2_obs は計算値のままか 0 で
+    意味を持たないので、R_Bragg と R_F は `observed` が真の反射だけで集計する。
+    """
 
     hkl: npt.NDArray[np.int64]
     d: FloatArray
@@ -384,6 +447,7 @@ class ReflectionReport:
     fwhm: FloatArray
     r_bragg: float
     r_f: float
+    observed: BoolArray = field(default_factory=lambda: np.zeros(0, dtype=bool))
 
 
 class Project:
@@ -446,6 +510,7 @@ class Project:
         excluded: Sequence[tuple[float, float]] = (),
         kalpha2_mode: str = "exact",
         weight_factor: float = 1.0,
+        check_units: bool = True,
     ) -> HistogramEntry:
         """ヒストグラムを追加する。
 
@@ -453,7 +518,14 @@ class Project:
         (n_background 項)を初期値にする。名前は name、無ければデータの名前(ファイル名の stem)。
         既にある名前や予約名("total"、PDF の "g0" など)と重なれば `unique_histogram_name` で
         一意にする(R 因子の辞書 `rfactors()` が名前をキーにするため。レビュー 2026-10-17 #6)。
+
+        リーダーが横軸の単位を記録しているデータ(metadata["xunit"])は、装置の種類と合うか
+        確かめる。TOF(飛行時間 μs)のデータに定波長の装置を付けると、μs を度として計算して
+        意味の無いパターンになり、ピーク幅によっては計算が終わらない(レビュー 2026-12-12 GD-9)。
+        check_units=False で確かめない(保存済みのプロジェクトを開くとき用)。
         """
+        if check_units:
+            check_data_matches_instrument(data, instrument)
         lo = float(data.x[0]) if x_min is None else float(x_min)
         hi = float(data.x[-1]) if x_max is None else float(x_max)
         if background is None:
@@ -599,6 +671,9 @@ class Project:
         h = self.histograms[hist]
         current = getattr(h.background, "kind", "chebyshev")
         kind = kind or current
+        # 今の背景の項が全部「精密化する」なら、増やした項も同じ扱いにする(名前が新しい項は
+        # フラグを引き継げず、黙って固定のまま残っていた。レビュー 2026-12-12 RC-7)
+        old_flags = [p.vary for p in self.params.select(f"h{hist}:bkg:*")]
         n = max(
             n_terms if n_terms is not None else h.background.order, 1 if kind == "chebyshev" else 2
         )
@@ -618,6 +693,8 @@ class Project:
             coeffs[: min(n, len(old))] = old[: min(n, len(old))]
             h.background = ChebyshevBackground(coeffs, h.background.x_min, h.background.x_max)
         self.build_parameters()
+        if old_flags and all(old_flags):
+            self.params.vary(f"h{hist}:bkg:*")
 
     def set_range(self, hist: int, x_min: float, x_max: float) -> None:
         """フィット範囲を変える。Chebyshev 背景は同じ曲線のまま新しい範囲を定義域に書き直す。
@@ -721,6 +798,8 @@ class Project:
         既存の vary フラグと拘束は名前が同じなら引き継ぐ。初期値(`Parameter.initial`)も、
         値がパラメータ系の外で変わっていなければ引き継ぐ。値が変わっていれば(装置ダイアログ、
         背景の推定し直し、範囲の変更など)設定し直したとみなして、今の値を初期値にする。
+        上下限は作り直すたびに既定から決め直すが、`Parameter.limit` で狭めたもの(標準手順が
+        共通化した軽原子 U の「0 以上」など)は引き継ぐ。
         """
         old = self.params
         ps = ParameterSet()
@@ -739,18 +818,30 @@ class Project:
                     ps.tie(p.name, op.tie.masters, op.tie.coeffs, op.tie.offset)
                 if op.initial is not None and p.value == op.value:
                     p.initial = op.initial
+                if op.min_limit is not None or op.max_limit is not None:
+                    lo, hi = p.min, p.max
+                    p.limit(lower=op.min_limit, upper=op.max_limit)
+                    if p.min > p.max:
+                        # 既定の範囲が変わって両立しなくなった(混合サイトの占有率の和など)。
+                        # 古い指定は捨てて既定に戻す
+                        p.min, p.max, p.min_limit, p.max_limit = lo, hi, None, None
             if p.initial is None:
                 p.initial = p.value
         self.params = ps
-        self._invalidate_results()
+        self.invalidate_results()
+        # 直近の精密化の記録(収束の注意、相関、感度の無い変数)は作り直す前のパラメータ集合の
+        # ものなので捨てる。残すと、モデルを変えた後も `diagnostics()` が前の精密化の注意を
+        # 出し続けた(レビュー 2026-12-12 RC-7)
+        self.last_fit = None
         return ps
 
-    def _invalidate_results(self) -> None:
+    def invalidate_results(self) -> None:
         """直近の計算パターン(`HistogramEntry.result` / `PDFEntry.result`)を捨てる。
 
         `rfactors()` は result があればそれを使うので、モデルを変えた(パラメータの作り直し、
         値の復元)後に、表示していないヒストグラムの Rwp・χ² が古いまま返っていた
-        (レビュー 2026-10-18 M4)。
+        (レビュー 2026-10-18 M4)。パラメータの値を直接書き換えたとき(GUI の表の編集、
+        スクリプトでの `p.value = …; p.apply()`)も、これを呼べば次の `rfactors()` が計算し直す。
         """
         for h in self.histograms:
             h.result = None
@@ -1303,19 +1394,36 @@ class Project:
 
         0 は「無限大」の意味で、そこから前進差分を取ると 1 歩目が 1 nm の結晶子になり、
         0.0001 μm に潰れたまま success=True で終わる(レビュー 2026-10-17 #5)。GUI の表で
-        チェックを入れた場合も拾えるように `refine` の最初でも呼ぶ。直した名前を返す
+        チェックを入れた場合も拾えるように `refine` の最初でも呼ぶ。直した名前を返す。
+
+        PDF の粒子直径 g{i}:相:spdiameter も同じ(0 = バルク。0 の隣は「直径 0 の粒子」で全範囲の
+        G(r) が 0 になる)。フィット範囲の上限 r_max の SPDIAMETER_START_FACTOR 倍から始める
         """
         out: list[str] = []
         for p in self._named(names):
             if not p.is_free or p.value > 0.0:
                 continue
             parts = p.name.split(":")
-            if len(parts) == 3 and parts[2] == "size" and parts[1] in self.phases:
+            if len(parts) != 3 or parts[1] not in self.phases:
+                continue
+            if parts[2] == "size":
                 p.value = SIZE_START_UM
                 p.apply()
                 out.append(p.name)
                 self.log.append(
                     f"{p.name} は 0(広がりなし)から動かせないので {SIZE_START_UM:g} μm から始めます"
+                )
+            elif parts[2] == "spdiameter" and parts[0][:1] == "g" and parts[0][1:].isdigit():
+                i = int(parts[0][1:])
+                if i >= len(self.pdf_datasets):
+                    continue
+                start = SPDIAMETER_START_FACTOR * float(self.pdf_datasets[i].r_max)
+                p.value = min(max(start, p.min), p.max)
+                p.apply()
+                out.append(p.name)
+                self.log.append(
+                    f"{p.name} は 0(バルク)から動かせないので {p.value:g} Å"
+                    f"(フィット範囲の上限の {SPDIAMETER_START_FACTOR:g} 倍)から始めます"
                 )
         return out
 
@@ -1351,8 +1459,14 @@ class Project:
                 p.esd = None
                 names.append(p.name)
         self.params.evaluate_ties()
+        # 戻した量に従属する量(立方晶の b, c、特殊位置の y = x など)の esd も消す。値は主に
+        # 追従して変わるのに、前の精密化の esd だけ残っていた(レビュー 2026-12-12 C-26)
+        restored = set(names)
+        for p in self.params:
+            if p.tie is not None and restored.intersection(p.tie.masters):
+                p.esd = None
         self.params.apply_all()
-        self._invalidate_results()
+        self.invalidate_results()
         if names:
             self.last_fit = None
         return names
@@ -1369,7 +1483,15 @@ class Project:
         coeffs: float | Iterable[float] = 1.0,
         offset: float = 0.0,
     ) -> None:
+        """name を主パラメータに線形拘束する(従属側の値は主から決まる値になる)。
+
+        決まった値はすぐモデルに書き込み、直近の計算パターンは捨てる(以前は表の値だけが変わり、
+        モデルは次に何かが `apply_all` するまで古い値のままで、Rwp も古かった。レビュー
+        2026-12-12 RC-6)。
+        """
         self.params.tie(name, masters, coeffs, offset)
+        self.params[name].apply()
+        self.invalidate_results()
 
     # ------------------------------------------------------------------
     # 計算
@@ -1419,6 +1541,7 @@ class Project:
             h.sample,
             h.background_total,
             d_min=h.effective_d_min(),
+            d_max=h.effective_d_max(),
             kalpha2_mode=h.kalpha2_mode,
             fcj_method=h.fcj_method,
             anomalous=h.anomalous,
@@ -1426,41 +1549,71 @@ class Project:
         )
 
     def _pawley_solve(self, i: int, h: HistogramEntry, res: PatternResult) -> None:
-        """Pawley 相の反射強度を解き、f2_tables と計算パターンを更新する。"""
+        """Pawley 相の反射強度を解き、f2_tables と計算パターンを更新する。
+
+        Pawley 相が複数あれば、全相の反射を 1 つの線形最小二乗で同時に解く。相ごとに他の相を
+        固定して順に解くと、位置の近いピークを先の相が取り切ってしまい、相の順序で解が変わる
+        (Ni と格子定数が 0.1% 違う相を合成した例で 1 回目の Rwp が 7% と 14%。レビュー
+        2026-12-12 C-09)。1 相だけなら従来と同じ解。
+        """
         names = list(h.contributions)
+        idx = [k for k, n in enumerate(names) if self.phases[n].pawley]
+        if not idx:
+            return
         assert h.data.weight is not None
-        mask = h.mask()
-        for k, pname in enumerate(names):
-            ph = self.phases[pname]
-            if not ph.pawley:
-                continue
+        y_fixed = res.y_calc.copy()
+        for k in idx:
+            y_fixed = y_fixed - res.y_phases[k]
+        windows: list[tuple[int, int]] = []
+        profiles: list[FloatArray] = []
+        split: list[float] = []
+        for k in idx:
             tbl = res.peaks[k]
-            y_fixed = res.y_calc - res.y_phases[k]
-            profiles: list[FloatArray] = []
+            windows.extend(tbl.windows())
             for c, it in zip(tbl.contributions, tbl.intensity_total, strict=True):
                 profiles.append(c / it if it > 0 and len(c) else np.zeros(0))
-            sol = solve_pawley(
-                h.data.y, h.data.weight, y_fixed, tbl.windows(), profiles, mask=mask,
-                compute_sigma=False, split_weights=tbl.intensity_total,
-            )  # fmt: skip
+            split.extend(float(v) for v in tbl.intensity_total)
+        sol = solve_pawley(
+            h.data.y, h.data.weight, y_fixed, windows, profiles, mask=h.mask(),
+            compute_sigma=False, split_weights=np.asarray(split, dtype=np.float64),
+        )  # fmt: skip
+        y_calc = y_fixed
+        pos = 0
+        for k in idx:
+            ph = self.phases[names[k]]
+            tbl = res.peaks[k]
+            n = len(tbl.hkl)
+            a = np.asarray(sol.intensity[pos : pos + n], dtype=np.float64)
+            profs = profiles[pos : pos + n]
+            sig = np.asarray(sol.sigma[pos : pos + n], dtype=np.float64)
+            pos += n
+            y_phase = np.zeros(len(res.x))
+            for (i0, i1), p, ak in zip(tbl.windows(), profs, a, strict=True):
+                if len(p):
+                    y_phase[i0:i1] += ak * p
             table = ph.f2_tables.setdefault(i, {})
             with np.errstate(divide="ignore", invalid="ignore"):
-                ratio = np.where(tbl.intensity_total > 0, sol.intensity / tbl.intensity_total, 1.0)
+                ratio = np.where(tbl.intensity_total > 0, a / tbl.intensity_total, 1.0)
             new_f2 = tbl.f2 * ratio
+            # 0 と解けた反射を表に 0 のまま残すと、次の計算で強度 0 → 窓もプロファイルも作られず、
+            # 線形最小二乗の列が無くなって二度と強度をもらえない(除外領域を解いた後や、格子定数が
+            # ずれていた段階で 0 になった反射。レビュー 2026-12-12 C-08)。パターンに影響しない
+            # 下限を置いて列を残す(Le Bail の更新の下限と同じ考え方)
+            top = max(float(new_f2.max()) if n else 0.0, float(tbl.f2.max()) if n else 0.0)
+            floor = PAWLEY_F2_FLOOR * top
             for hk, f2 in zip(tbl.hkl, new_f2, strict=True):
-                table[(int(hk[0]), int(hk[1]), int(hk[2]))] = max(float(f2), 0.0)
+                table[(int(hk[0]), int(hk[1]), int(hk[2]))] = max(float(f2), floor)
             # 計算パターンを解いた強度で置き換える(表はこの比で更新済み)
-            res.y_calc = y_fixed + sol.y_bragg
-            res.y_phases[k] = sol.y_bragg
-            tbl.intensity_total = sol.intensity
+            res.y_phases[k] = y_phase
+            y_calc = y_calc + y_phase
+            tbl.intensity_total = a
             tbl.f2 = new_f2
-            tbl.contributions = [
-                p * a if len(p) else p for p, a in zip(profiles, sol.intensity, strict=True)
-            ]
-            ph.pawley_solutions[i] = sol
+            tbl.contributions = [p * ak if len(p) else p for p, ak in zip(profs, a, strict=True)]
+            ph.pawley_solutions[i] = PawleySolution(a, sig, y_phase, sol.chi2, [])
+        res.y_calc = y_calc
 
-    def pawley_report(self, hist: int, phase: str) -> PawleySolution:
-        """Pawley 法で解いた強度と σ(相関込み)。f2_tables を |F|² の単位に直す前の積分強度。"""
+    def _pawley_raw(self, hist: int, phase: str) -> tuple[Any, PawleySolution]:
+        """解く前の表で計算した反射の表と、その相だけを解いた解(σ と相関込み)。"""
         h = self.histograms[hist]
         res = self._calculate_raw(hist, h)
         names = list(h.contributions)
@@ -1471,23 +1624,31 @@ class Project:
             c / it if it > 0 and len(c) else np.zeros(0)
             for c, it in zip(tbl.contributions, tbl.intensity_total, strict=True)
         ]
-        return solve_pawley(
+        sol = solve_pawley(
             h.data.y, h.data.weight, res.y_calc - res.y_phases[k], tbl.windows(), profiles,
             mask=h.mask(), compute_sigma=True, split_weights=tbl.intensity_total,
         )  # fmt: skip
+        return tbl, sol
+
+    def pawley_report(self, hist: int, phase: str) -> PawleySolution:
+        """Pawley 法で解いた強度と σ(相関込み)。f2_tables を |F|² の単位に直す前の積分強度。
+
+        他の相(Pawley 相も含む)は今の強度のまま固定して、この相だけを解く。
+        """
+        return self._pawley_raw(hist, phase)[1]
 
     def pawley_structure_factors(
         self, hist: int, phase: str
     ) -> tuple[npt.NDArray[np.int64], FloatArray, FloatArray]:
-        """Pawley 法の結果を (hkl, |F|², σ(|F|²)) で返す(MEM の入力用)。"""
-        sol = self.pawley_report(hist, phase)
-        h = self.histograms[hist]
-        res = h.result if h.result is not None else self.calculate(hist)
-        k = list(h.contributions).index(phase)
-        tbl = res.peaks[k]
+        """Pawley 法の結果を (hkl, |F|², σ(|F|²)) で返す(MEM の入力用)。
+
+        |F|² への換算(|F|² / 積分強度)は解く前の表から取る。解いた後の表では強度 0 と解けた
+        反射の比が 0/0 になり、「弱い」という観測(|F|² = 0 ± σ)を MEM に渡せなかった。
+        """
+        tbl, sol = self._pawley_raw(hist, phase)
         with np.errstate(divide="ignore", invalid="ignore"):
             scale = np.where(tbl.intensity_total > 0, tbl.f2 / tbl.intensity_total, 0.0)
-            sig = np.where(np.isfinite(sol.sigma), sol.sigma * scale, np.inf)
+            sig = np.where(np.isfinite(sol.sigma) & (scale > 0), sol.sigma * scale, np.inf)
         return tbl.hkl.copy(), sol.intensity * scale, sig
 
     def calculate_all(self) -> list[PatternResult]:
@@ -1680,6 +1841,9 @@ class Project:
         ph.le_bail = False
         self._init_f2_table(phase, hist, from_structure)
         self._lock_extracted_scale(phase)
+        # 強度の出どころを変えたので、直近の計算パターンは使えない(rfactors() が古い Rwp を
+        # 返していた。build_parameters / restore と同じ扱い。レビュー 2026-12-12 RC-6)
+        self.invalidate_results()
 
     def start_le_bail(
         self,
@@ -1699,6 +1863,7 @@ class Project:
         ph.pawley = False
         self._init_f2_table(phase, hist, from_structure)
         self._lock_extracted_scale(phase)
+        self.invalidate_results()
         if update and self.histograms:
             self.le_bail_update(max_iter=LE_BAIL_UPDATE_MAX, weighted=False)
 
@@ -1709,6 +1874,7 @@ class Project:
         ph.pawley = False
         ph.f2_update = True
         self._lock_extracted_scale(phase)
+        self.invalidate_results()
 
     def _lock_extracted_scale(self, phase: str) -> None:
         """相のスケール因子を、Le Bail / Pawley なら固定、そうでなければ解除する。"""
@@ -1716,7 +1882,16 @@ class Project:
         extracted = ph.le_bail or ph.pawley
         for p in self.params:
             parts = p.name.split(":")
-            if len(parts) == 3 and parts[1] == phase and parts[2] == "scale":
+            # 粉末ヒストグラムのスケール h{i}:相:scale だけ。PDF の g{i}:相:scale は抽出強度と
+            # 無関係なので固定しない(以前は名前の後ろだけで判定して PDF 側も固定していた。
+            # 作り直すと外れるので状態も食い違った。レビュー 2026-12-12 C-24)
+            if (
+                len(parts) == 3
+                and parts[1] == phase
+                and parts[2] == "scale"
+                and parts[0][:1] == "h"
+                and parts[0][1:].isdigit()
+            ):
                 p.locked = extracted
                 if extracted:
                     p.vary = False
@@ -1848,6 +2023,9 @@ class Project:
             n_done += 1
             if weight <= 0 or change <= tol * weight:
                 break
+        # 最後の更新は表を書き換えた後に計算し直していないので、残っている計算パターンは 1 つ前の
+        # 強度のもの。捨てておけば次の rfactors() / 図が今の表で計算し直す(レビュー 2026-12-12 RC-6)
+        self.invalidate_results()
         return n_done
 
     # ------------------------------------------------------------------
@@ -1906,6 +2084,7 @@ class Project:
         k = names.index(pname)
         tbl = res.peaks[k]
         mask = h.mask()
+        inside = reflections_inside(h.data.x, tbl.two_theta, mask)
         i_obs = partition_intensities(
             h.data.y,
             res.y_calc,
@@ -1914,10 +2093,15 @@ class Project:
             tbl.contributions,
             tbl.intensity_total,
             mask=mask,
-            inside=reflections_inside(h.data.x, tbl.two_theta, mask),
+            inside=inside,
         )
         with np.errstate(divide="ignore", invalid="ignore"):
             f2_obs = np.where(tbl.intensity_total > 0, tbl.f2 * i_obs / tbl.intensity_total, 0.0)
+        # R 因子は観測できた反射だけで集計する。反射は x_max + 余白(d_min_margin_deg)まで作るので、
+        # 窓がデータに届かない反射は I_calc = 0・F²_obs = 0 のまま |F_calc| だけが R_F の分子に入り
+        # (Ni、Cu Kα1、20〜75° の完全に合ったデータで R_F = 36%)、中心が範囲外・除外領域の反射は
+        # I_obs = I_calc として分母だけを増やして R_Bragg を薄めていた(レビュー 2026-12-12 C-01)
+        observed = np.asarray(inside & (tbl.intensity_total > 0), dtype=bool)
         return ReflectionReport(
             hkl=tbl.hkl,
             d=tbl.d,
@@ -1928,8 +2112,9 @@ class Project:
             i_calc=tbl.intensity_total,
             i_obs=i_obs,
             fwhm=tbl.fwhm,
-            r_bragg=bragg_rfactor(i_obs, tbl.intensity_total),
-            r_f=structure_rfactor(f2_obs, tbl.f2),
+            r_bragg=bragg_rfactor(i_obs[observed], tbl.intensity_total[observed]),
+            r_f=structure_rfactor(f2_obs[observed], tbl.f2[observed]),
+            observed=observed,
         )
 
     def canonical(self, phase: str, hkl: npt.ArrayLike) -> npt.NDArray[np.int64]:
@@ -1970,7 +2155,9 @@ class Project:
         adp_tags = ("uiso", "u11", "u22", "u33")
         for p in ps:
             tail = p.name.rsplit(":", 1)[-1]
-            if tail in adp_tags and p.value < -1e-6:
+            # 表示の桁(小数 4 桁)で 0 に見える負(−0.00003 など)は知らせない。「−0.0000 Å² が負です」
+            # と出て、付属のガーネット(中性子)の Al / Fe 混合サイトで初心者を惑わせていた
+            if tail in adp_tags and p.value < -5e-5:
                 notes.append(
                     f"{p.name} が負({p.value:.4f} Å²)です。平板試料(Bragg-Brentano)なら"
                     "表面粗さ(sample:rough_a)を、キャピラリなら吸収 μR を動かして"
@@ -2131,6 +2318,13 @@ class Project:
         return out
 
     def summary(self) -> str:
+        """結果の要約(相、ヒストグラムごとの R 因子と R_Bragg / R_F、重量分率、パラメータ)。
+
+        必ず今のモデルで計算し直した値を出す(前の計算パターンが残っていると、値を書き換えた
+        直後は R 因子だけ古く、R_Bragg は新しい、という食い違った要約になった。レビュー
+        2026-12-12 GM-6)。
+        """
+        self.invalidate_results()
         lines = [f"プロジェクト {self.name or '(無名)'}"]
         for ph in self.phases.values():
             lines.append(f"相 {ph.name}: {ph.structure.spacegroup.symbol}, {ph.structure.lattice}")

@@ -89,12 +89,20 @@ def _pairs_in_line(line: str) -> list[tuple[int, int]] | None:
 
 
 def _looks_like_pairs(line: str) -> bool:
-    """ "n I n I …" の組か(固定桁で読めて、n が全部同じ小さな非負整数)。"""
-    pairs = _pairs_in_line(line)
+    """ "n I n I …" の組か(固定桁で読めて、n が全部同じ 1〜99 の整数)。
+
+    n の欄(各 8 桁の先頭 2 桁)が空白なら組ではない。自由形式の強度を 8 桁幅の整数(10I8)で
+    書いたファイルは、2 桁 + 6 桁に切ると n = 空白(0)、I = 強度になって組に見え、強度も重みも
+    全部 0 で読み込まれていた(FullProf の例題 pbsox.dat、ceo2.dat。レビュー 2026-12-12 IO-1)。
+    """
+    s = line.rstrip("\r\n")
+    pairs = _pairs_in_line(s)
     if not pairs or len(pairs) < 2:
         return False
+    if any(not s[i : i + 2].strip() for i in range(0, 8 * len(pairs), 8)):
+        return False
     ns = {n for n, _ in pairs}
-    return len(ns) == 1 and 0 <= next(iter(ns)) <= 99
+    return len(ns) == 1 and 1 <= next(iter(ns)) <= 99
 
 
 def detect_fullprof(head: str) -> str | None:

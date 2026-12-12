@@ -29,8 +29,15 @@ from kaisetsu.pattern.histogram import PowderData
 
 
 def is_bruker_raw(head: bytes) -> bool:
-    """先頭バイト列が Bruker .raw のマジックで始まるか。"""
-    return head.startswith((b"RAW1.01", b"RAW4.00")) or head[:4] in (b"RAW2", b"RAW ")
+    """先頭バイト列が Bruker .raw のマジックで始まるか。
+
+    古い版のマジック("RAW2"、"RAW ")は 4 文字しか無いので、バイナリ(NUL を含む)であることも
+    確かめる。"RAW data ..." で始まるテキストを Bruker のバイナリと見て「データ部がファイルの
+    大きさと合いません」と出していた(レビュー 2026-12-12 IO-13)。
+    """
+    if head.startswith((b"RAW1.01", b"RAW4.00")):
+        return True
+    return head[:4] in (b"RAW2", b"RAW ") and b"\x00" in head
 
 
 @dataclass

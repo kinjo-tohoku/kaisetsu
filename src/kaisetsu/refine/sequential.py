@@ -29,9 +29,12 @@ from pathlib import Path
 import numpy as np
 
 from kaisetsu.io.readers import read_powder_data
+from kaisetsu.io.readers.bruker import is_bruker_raw
+from kaisetsu.io.readers.gsas import is_gsas_file
+from kaisetsu.pattern.histogram import PowderData
 from kaisetsu.refine.cell_scan import CellScanResult, scan_all_cells
 from kaisetsu.refine.lsq import FitResult, convergence_note
-from kaisetsu.refine.project import Project
+from kaisetsu.refine.project import Project, check_data_matches_instrument
 from kaisetsu.refine.recipe import Recipe
 
 
@@ -59,7 +62,8 @@ class SequenceResult:
     def to_csv(self, path: str | Path) -> Path:
         """表を CSV に書く。最後の列 note は備考(未収束、振り直し、失敗の理由)。"""
         p = Path(path)
-        with p.open("w", newline="", encoding="utf-8") as f:
+        # BOM 付き(Excel の日本語版で文字化けしない。レビュー 2026-12-12 RA-9)
+        with p.open("w", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f)
             header = ["name", "ok", "Rwp", "chi2"]
             for n in self.param_names:
@@ -90,6 +94,29 @@ class SequenceResult:
         return "\n".join(lines)
 
 
+def read_like(path: Path, reference: dict[str, object]) -> PowderData:
+    """最初のデータ(そのメタデータ reference)と同じ BANK・同じ走査を path から読む。
+
+    複数 BANK の GSAS ファイルで BANK 2 を選んで精密化したプロジェクトの逐次精密化が、後の
+    ファイルを既定の BANK 1 で読み、装置パラメータは BANK 2 のまま合わせていた(レビュー
+    2026-12-12 C-03)。Bruker の複数レンジ(scan)も同じ。指定の BANK が無いファイルは
+    リーダーがエラーにする(黙って別の BANK を読まない)。
+    """
+    bank = reference.get("bank")
+    if isinstance(bank, int) and not isinstance(bank, bool) and is_gsas_file(path):
+        return read_powder_data(path, bank=bank)
+    scan = reference.get("scan")
+    if isinstance(scan, int) and not isinstance(scan, bool):
+        try:
+            with path.open("rb") as f:
+                head = f.read(64)
+        except OSError:
+            head = b""
+        if is_bruker_raw(head):
+            return read_powder_data(path, scan=scan)
+    return read_powder_data(path)
+
+
 def refine_sequence(
     project: Project,
     paths: Iterable[str | Path],
@@ -117,6 +144,9 @@ def refine_sequence(
     h = project.histograms[hist]
     vary_names = project.params.free_names()
     prev_rwp: float | None = None
+    reference = dict(h.data.metadata)  # 最初のデータの BANK・走査(後のファイルも同じものを読む)
+    #: 大きく悪化したデータの後で、次のデータを読む前に戻す値(None なら戻さない)
+    pending_restore: dict[str, float] | None = None
     # フィット範囲は最初の設定を保ち、データが届かない分だけ狭める(前のデータで狭めた範囲を
     # 次のデータに引きずらない。GLM レビュー 2026-10-17 #7)
     x_min0, x_max0 = h.x_min, h.x_max
@@ -139,7 +169,11 @@ def refine_sequence(
         p = Path(path)
         t0 = time.perf_counter()
         try:
-            data = read_powder_data(p)
+            if pending_restore is not None:
+                project.restore(pending_restore)
+                pending_restore = None
+            data = read_like(p, reference)
+            check_data_matches_instrument(data, h.instrument)
             h.data = data
             h.x_min = max(x_min0, float(data.x[0]))
             h.x_max = min(x_max0, float(data.x[-1]))
@@ -221,8 +255,11 @@ def refine_sequence(
                 message="; ".join(notes),
             )
             if still_bad:
-                # 悪い値(相転移で合わないモデルなど)を引きずらないよう、前のデータの値に戻す
-                project.restore(start)
+                # 悪い値(相転移で合わないモデルなど)を次のデータの初期値にしない。ただしここでは
+                # 戻さず、次のデータを読む前に戻す。ここで戻すと、これが最後のデータだったときに
+                # 表の値(精密化した値)と「結果をメインに反映」で渡すプロジェクト(戻した値)が
+                # 食い違った(レビュー 2026-12-12 C-22)
+                pending_restore = start
             else:
                 prev_rwp = rf.rwp
         except Exception as exc:

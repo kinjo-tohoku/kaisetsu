@@ -246,7 +246,10 @@ class SequenceDialog(QDialog):
             return
         # apply が False を返したら反映していない(メインの未保存の確認でキャンセル、実行中)。
         # 以前は見ずに「反映しました」と書いていた(レビュー 2026-10-18 M8)
-        if self.apply(self.project) is False:
+        # 複製を渡す。self.project をそのまま渡すと、反映のあとはこのダイアログの作業用コピーが
+        # メインのプロジェクトそのものになり、2 回目の実行がメインを直接書き換えていた
+        # (レビュー 2026-12-12 GD-5)
+        if self.apply(clone_project(self.project)) is False:
             self.log.appendPlainText(
                 "メインウィンドウには反映しませんでした(未保存の確認でやめたか、精密化の実行中)"
             )

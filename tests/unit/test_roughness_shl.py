@@ -44,11 +44,17 @@ def test_sample_geometry_default_is_off_and_legacy_zero_maps_to_one() -> None:
     assert (kept.roughness_a, kept.roughness_b) == (0.3, 2.0)
 
 
-def test_sh_l_property_splits_equally() -> None:
+def test_sh_l_property_keeps_the_split_ratio() -> None:
+    # 和だけを動かし、S/L : H/L の比は保つ(以前は常に等分していたので、S/L ≠ H/L の装置は
+    # パラメータを書き戻すだけでピーク形が変わった。レビュー 2026-12-12 C-19)
     inst = CWInstrument(Radiation.xray(1.5406), s_l=0.03, h_l=0.01)
     assert inst.sh_l == pytest.approx(0.04)
     inst.sh_l = 0.05
-    assert inst.s_l == pytest.approx(0.025) and inst.h_l == pytest.approx(0.025)
+    assert inst.s_l == pytest.approx(0.0375) and inst.h_l == pytest.approx(0.0125)
+    # 等しい装置(プリセット、GSAS-II の SH/L)は等分のまま
+    even = CWInstrument(Radiation.xray(1.5406), s_l=0.02, h_l=0.02)
+    even.sh_l = 0.05
+    assert even.s_l == pytest.approx(0.025) and even.h_l == pytest.approx(0.025)
 
 
 def _project(data_dir: Path) -> Project:

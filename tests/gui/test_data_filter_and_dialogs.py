@@ -54,10 +54,12 @@ def test_instrument_dialog_keeps_unchanged_values(qtbot) -> None:
     assert out2.u == pytest.approx(0.002) and out2.v == inst.v and out2.zero == inst.zero
     assert out2.radiation == inst.radiation
     assert smp2.displacement_mm == pytest.approx(0.05) and smp2.roughness_a == smp.roughness_a
-    # SH/L を変えると S/L = H/L に分ける(これまでどおり)
+    # SH/L を変えると、S/L : H/L の比を保って配る(以前は等分していたので、別々の値を取り込んだ
+    # 装置のピーク形が変わった。レビュー 2026-12-12 C-19)
     dlg.sh_l.setValue(0.05)
     out3, _ = dlg.result_instrument()
-    assert out3.s_l == pytest.approx(0.025) and out3.h_l == pytest.approx(0.025)
+    assert out3.s_l + out3.h_l == pytest.approx(0.05)
+    assert out3.s_l / out3.h_l == pytest.approx(inst.s_l / inst.h_l)
 
 
 def test_edit_instrument_without_change_keeps_esd(

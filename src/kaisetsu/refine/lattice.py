@@ -161,7 +161,8 @@ class LatticeBatch:
         for n in pos:
             header += [n, f"esd({n})"]
         header += ["warnings"]
-        with p.open("w", newline="", encoding="utf-8") as f:
+        # BOM 付き(Excel の日本語版で文字化けしない。レビュー 2026-12-12 RA-9)
+        with p.open("w", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f)
             w.writerow(header)
             for r in self.results:
@@ -443,9 +444,10 @@ def refine_lattice(
         proj.build_parameters()
         if widths == "sample" and not h.is_tof:
             # 試料の広がりは装置の幅に足す一方なので、テンプレートの X, Y を下限にする
+            # (limit で指定するので、途中でモデルを作り直しても下限は残る)
             for nm in ("x", "y"):
                 p = proj.params[f"h0:inst:{nm}"]
-                p.min = max(p.value, 0.0)
+                p.limit(lower=max(p.value, 0.0))
         recipe = le_bail_recipe(
             "h0", position=position, widths=widths, geometry=smp.kind, is_tof=h.is_tof
         )

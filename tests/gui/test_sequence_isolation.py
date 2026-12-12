@@ -64,7 +64,9 @@ def test_sequence_leaves_main_project_untouched(
     # 「結果をメインに反映」は明示的に押したときだけ
     assert dlg.apply_btn.isEnabled() and not dlg.apply_btn.isHidden()
     dlg.apply_to_main()
-    assert applied == [dlg.project]
+    # 渡すのは作業用コピーの複製(そのまま渡すと 2 回目の実行がメインを書き換える。レビュー 2026-12-12 GD-5)
+    assert len(applied) == 1 and applied[0] is not dlg.project
+    assert applied[0].snapshot() == dlg.project.snapshot()
 
 
 def test_apply_to_main_replaces_project_as_unsaved(

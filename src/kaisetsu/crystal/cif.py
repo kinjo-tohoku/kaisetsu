@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import codecs
 import logging
 import math
 import re
@@ -80,12 +81,23 @@ def read_structure(
     if not path.exists():
         raise FileNotFoundError(f"CIF ファイルが見つかりません: {path}")
     doc = _read_document(path)
-    cif_block = doc[0] if block is None else doc.find_block(block)
+    cif_block = _structure_block(doc) if block is None else doc.find_block(block)
     if cif_block is None:
         raise ValueError(f"CIF にブロック {block!r} がありません")
     st = gemmi.make_small_structure_from_block(cif_block)
     notes = _Notes(path.name, warnings)
 
+    # 格子定数のタグが欠けていると gemmi は 1 Å・90° のまま返す(黙って別の格子になる)。
+    # 長さは必須、角度は欠けていれば 90° とみなして知らせる(レビュー 2026-12-12 CR-3)
+    missing = [t for t in _CELL_LENGTH_TAGS if not _has_number(cif_block, t)]
+    if missing:
+        raise ValueError(
+            f"CIF {path.name}: 格子定数 {', '.join(missing)} がありません"
+            f"(ブロック {cif_block.name})"
+        )
+    no_angle = [t for t in _CELL_ANGLE_TAGS if not _has_number(cif_block, t)]
+    if no_angle:
+        notes.warn(f"{', '.join(no_angle)} が無いので 90° とみなしました")
     cell = st.cell
     if cell.a <= 0 or cell.b <= 0 or cell.c <= 0:
         raise ValueError(f"CIF {path.name}: 格子定数が読めません")
@@ -270,12 +282,59 @@ def _rename_duplicate_labels(sites: list[AtomSite], notes: _Notes) -> None:
         notes.warn(f"ラベル {label!r} が {n} 回あるので {', '.join(renamed)} に付け直しました")
 
 
+_CELL_LENGTH_TAGS = ("_cell_length_a", "_cell_length_b", "_cell_length_c")
+_CELL_ANGLE_TAGS = ("_cell_angle_alpha", "_cell_angle_beta", "_cell_angle_gamma")
+
+
+def _has_number(block: gemmi.cif.Block, tag: str) -> bool:
+    v = block.find_value(tag)
+    if v is None or v in ("?", "."):
+        return False
+    try:
+        float(v.split("(")[0])
+    except ValueError:
+        return False
+    return True
+
+
+def _structure_block(doc: gemmi.cif.Document) -> gemmi.cif.Block:
+    """ブロック名の指定が無いときに読むブロック: 原子サイト(_atom_site_fract_x)を持つ最初のもの。
+
+    GSAS2CIF・GSAS-II が書く CIF は先頭が data_global(論文の情報だけ)で、構造は 2 つ目以降の
+    ブロックにある。先頭のブロックを決め打ちすると「原子サイトがありません」で読めなかった
+    (COD や Acta Cryst. E の付録に多い。レビュー 2026-12-12 CR-2)。
+    """
+    for b in doc:
+        if len(b.find_values("_atom_site_fract_x")) > 0:
+            return b
+    return doc[0]
+
+
+def _decode_cif(raw: bytes) -> str:
+    """CIF のバイト列を文字列にする: UTF-8(BOM 付き可)、UTF-16(BOM)、cp932、Latin-1 の順。
+
+    gemmi はバイト列を UTF-8 として扱うので、BOM 付きや UTF-16 は解釈エラー、名前のタグに
+    cp932 や Latin-1 の文字があると値を取り出すときに UnicodeDecodeError になった
+    (Windows のメモ帳や古いソフトで保存した CIF。レビュー 2026-12-12 CR-4)。
+    """
+    if raw.startswith(codecs.BOM_UTF8):
+        return raw[len(codecs.BOM_UTF8) :].decode("utf-8", errors="replace")
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return raw.decode("utf-16", errors="replace")
+    for enc in ("utf-8", "cp932"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("latin-1")
+
+
 def _read_document(path: Path) -> gemmi.cif.Document:
     """CIF を gemmi で読む。`data_` 見出しの無いファイル(一部のソフトが書き出す)は見出しを補う。"""
+    text = _decode_cif(path.read_bytes())
     try:
-        return gemmi.cif.read(str(path))
+        return gemmi.cif.read_string(text)
     except (ValueError, RuntimeError) as exc:
-        text = path.read_text(encoding="utf-8", errors="replace")
         if re.search(r"^\s*data_", text, flags=re.MULTILINE):
             raise ValueError(f"CIF {path.name} を解釈できません: {exc}") from exc
         try:

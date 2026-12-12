@@ -34,8 +34,12 @@ def test_fap_standard_recipe_keeps_gauss_width_positive() -> None:
     xs = np.linspace(float(h.data.x[0]), float(h.data.x[-1]), 500)
     assert inst.gauss_fwhm2(xs).min() > -1e-6
     assert [v for v in width_violations(project) if v.kind == "gauss"] == []
-    # 自動対処が働いたなら U は固定されてログに残る
-    guarded = any("を固定してやり直します" in line for line in project.log)
+    # 自動対処が U に働いたなら U は固定されてログに残る。却下された「Kα2 なしを試す」の中の固定は
+    # 試行の前の状態に戻るので数えない(レビュー 2026-12-12 RA-2 / MINE-2 でログの文言を共通にした)
+    guarded = any(
+        "h0:inst:u" in line and "を固定してやり直します" in line and "Kα2 なしを試す" not in line
+        for line in project.log
+    )
     if guarded:
         assert not project.params["h0:inst:u"].vary
     rf = project.rfactors()["total"]

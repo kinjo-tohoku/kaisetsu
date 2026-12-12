@@ -13,6 +13,8 @@ from PySide6.QtGui import QAction, QCloseEvent, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractButton,
     QCheckBox,
+    QDialog,
+    QDialogButtonBox,
     QDockWidget,
     QFileDialog,
     QHBoxLayout,
@@ -65,8 +67,9 @@ from kaisetsu.io.readers import read_powder_data, too_few_points_message
 from kaisetsu.pattern.instrument import CWInstrument, SampleGeometry
 from kaisetsu.pattern.tof import TOFInstrument
 from kaisetsu.pdf.data import PDFData, read_pdf_data
-from kaisetsu.refine.project import HistogramEntry, Project
+from kaisetsu.refine.project import HistogramEntry, Project, safe_phase_name
 from kaisetsu.refine.recipe import Recipe
+from kaisetsu.refine.undo import UndoState
 from kaisetsu.userdocs import GUIDE_URL, user_guide_dir
 
 log = logging.getLogger(__name__)
@@ -100,7 +103,7 @@ class MainWindow(QMainWindow):
         self._thread: RefineThread | None = None
         self._worker: RefineWorker | None = None
         # 直前の精密化(または初期値に戻す操作)の前の値。Ctrl+Z で戻す
-        self._undo_values: dict[str, float] | None = None
+        self._undo_values: UndoState | None = None
         #: 保存していない変更があるか(閉じるとき・別のプロジェクトを開くときに確認する)
         self._dirty = False
         #: 精密化の実行中(モデルを変える操作は全部止める)
@@ -389,7 +392,7 @@ class MainWindow(QMainWindow):
             "データ・CIF を読み込んだとき(装置や背景を設定し直したときはその値)に全パラメータを"
             "戻します。精密化の結果は失われますが、Ctrl+Z で戻す前の値に戻せます"
         )
-        self._add_action(m_ref, tr("結果の要約を表示(&U)"), self.show_summary)
+        self.act_summary = self._add_action(m_ref, tr("結果の要約を表示(&U)"), self.show_summary)
         self.act_residual = self._add_action(
             m_ref, tr("残差の点検(未同定ピーク・こぶ)…"), self.open_residual_dialog
         )
@@ -512,7 +515,14 @@ class MainWindow(QMainWindow):
             else:
                 rad = h.instrument.radiation
                 kind = "中性子" if rad.is_neutron else "X 線"
-                label = f"h{i}: {h.name}  ({kind} λ={rad.wavelength:.4f} Å, {len(h.data)} 点)"
+                extra = ""
+                if rad.wavelength2 is not None and rad.ratio2 > 0:
+                    extra += " + Kα2"
+                if rad.wavelength3 is not None and rad.ratio3 > 0:
+                    extra += " + Kβ"
+                label = (
+                    f"h{i}: {h.name}  ({kind} λ={rad.wavelength:.4f} Å{extra}, {len(h.data)} 点)"
+                )
             item = QTreeWidgetItem([label])
             item.setData(0, Qt.ItemDataRole.UserRole, ("hist", i))
             hists.addChild(item)
@@ -664,7 +674,14 @@ class MainWindow(QMainWindow):
         self.setWindowModified(self._dirty)
 
     def _on_param_edited(self, *_args: object) -> None:
-        """表で値か「精密化」のチェックが変えられた。"""
+        """表で値か「精密化」のチェックが変えられた。
+
+        値を変えたら直近の計算パターンは使えないので捨てる。残すと、表示していないヒストグラムの
+        Rwp と全体の Rwp が F5 の後も編集前のままだった(F5 は表示中のヒストグラムしか計算し直さ
+        ない。レビュー 2026-12-12 C-21 / GM-6)。
+        """
+        if not self._running:
+            self.project.invalidate_results()
         self.mark_dirty()
 
     def is_running(self) -> bool:
@@ -687,7 +704,7 @@ class MainWindow(QMainWindow):
             self.act_transform, self.act_wizard, self.act_sequence,
             self.act_calc, self.act_refine, self.act_recipe, self.act_pdf_recipe,
             self.act_fix_all, self.act_undo, self.act_reset, self.act_residual,
-            self.act_width_penalty, self.act_mem,
+            self.act_summary, self.act_width_penalty, self.act_mem,
             self.btn_vary_shown, self.btn_fix_shown, self.btn_reset_shown,
         )  # fmt: skip
         for a in blocked:
@@ -763,6 +780,13 @@ class MainWindow(QMainWindow):
         if clear_log:
             self.log_view.clear()
         self.history_plot.clear()
+        # 前のプロジェクトの R 因子・「完了」の表示と絞り込みを残さない。絞り込みが "Ni:*" のまま
+        # 別の相のプロジェクトを開くと、表が空に見えた(レビュー 2026-12-12 GM-10)
+        self.status_label.setText(tr("データと相を読み込んでください"))
+        self.progress_label.setText("")
+        self.progress_label.setToolTip("")
+        self.filter_edit.setText("")
+        self.param_filter.set_scope("all")
         self._set_dirty(dirty)
         self._refresh_all()
 
@@ -1022,6 +1046,12 @@ class MainWindow(QMainWindow):
             f"データを読み込みました: {path}{where} "
             f"({len(data)} 点, {data.x[0]:.3f}–{data.x[-1]:.3f}{unit})"
         )
+        n_bad = data.metadata.get("n_nonfinite")
+        if isinstance(n_bad, int) and n_bad > 0:
+            self.log(
+                f"  注意: 数値でない値(NaN / inf)の点が {n_bad} 点ありました。"
+                "その点は重み 0 にして、フィットにも R 因子にも使いません"
+            )
         self.mark_dirty()
         self._refresh_all()
         return True
@@ -1043,18 +1073,19 @@ class MainWindow(QMainWindow):
             )
             return
         self._remember_dir(path)
-        self.add_pdf_dataset(data, options)
-        self.log(
-            f"PDF データを読み込みました: {path} ({len(data)} 点, r = {data.r[0]:.2f}〜{data.r[-1]:.2f} Å)"
-        )
+        if self.add_pdf_dataset(data, options):
+            self.log(
+                f"PDF データを読み込みました: {path} ({len(data)} 点, r = {data.r[0]:.2f}〜{data.r[-1]:.2f} Å)"
+            )
 
-    def add_pdf_dataset(self, data: PDFData, options: dict[str, object] | None = None) -> None:
+    def add_pdf_dataset(self, data: PDFData, options: dict[str, object] | None = None) -> bool:
+        """PDF データセットを追加する。条件のダイアログをキャンセルしたら False。"""
         if options is None:
             from kaisetsu.gui.pdf_dialogs import PDFDataDialog
 
             dlg = PDFDataDialog(data, self)
             if dlg.exec() != PDFDataDialog.DialogCode.Accepted:
-                return
+                return False
             options = dlg.values()
         qmin_opt = options.get("qmin")
         lorch_opt = options.get("lorch")
@@ -1073,6 +1104,7 @@ class MainWindow(QMainWindow):
         self.current_view = "pdf"
         self.mark_dirty()
         self._refresh_all()
+        return True
 
     def transform_iq(self) -> None:
         from kaisetsu.gui.pdf_dialogs import TransformDialog
@@ -1126,7 +1158,7 @@ class MainWindow(QMainWindow):
             return False
         self._remember_dir(path)
         if name is None:
-            default = (st.name or Path(path).stem).replace(":", "_")
+            default = safe_phase_name(st.name or Path(path).stem)
             dlg = PhaseNameDialog(default, self)
             if dlg.exec() != PhaseNameDialog.DialogCode.Accepted:
                 return False
@@ -1134,7 +1166,13 @@ class MainWindow(QMainWindow):
         if name in self.project.phases:
             QMessageBox.warning(self, "重複", f"相 {name!r} はすでにあります")
             return False
-        self.project.add_phase(st, name=name)
+        try:
+            self.project.add_phase(st, name=name)
+        except ValueError as exc:
+            # 相の名前に使えない文字(: * ? [ ])や予約語(bkg、h0 など)。以前は例外が漏れて
+            # 「kaisetsu のエラー」になった(レビュー 2026-12-12 GM-14)
+            QMessageBox.critical(self, "相の追加", f"相を追加できませんでした:\n{exc}")
+            return False
         for h in self.project.histograms:
             h.contributions[name].scale = self._initial_scale(h)
         self.project.build_parameters()
@@ -1365,7 +1403,10 @@ class MainWindow(QMainWindow):
     # 精密化
     # ------------------------------------------------------------------
     def recalculate(self) -> None:
+        if self._running:
+            return
         self._refresh_plot()
+        self._refresh_structure()  # 表で直した座標を 3D 表示にも反映する
         if self.project.phases and (self.project.histograms or self.project.pdf_datasets):
             rf = self.project.rfactors()["total"]
             self.log(f"計算: {rf}")
@@ -1384,8 +1425,9 @@ class MainWindow(QMainWindow):
         if self._running:
             QMessageBox.information(self, "戻す", "精密化の実行中は戻せません(Esc で中止)")
             return
-        current = self.project.snapshot()
-        names = self.project.restore(self._undo_values)
+        current = UndoState.capture(self.project)
+        # 値だけでなく Kα2 の比とハンプも戻す(標準手順が変える。レビュー 2026-12-12 GM-3)
+        names = self._undo_values.restore(self.project)
         self._undo_values = current
         self.log(
             f"直前の精密化の前の値に戻しました({len(names)} 個)。"
@@ -1410,7 +1452,7 @@ class MainWindow(QMainWindow):
             )
             if ans != QMessageBox.StandardButton.Yes:
                 return
-        self._undo_values = self.project.snapshot()
+        self._undo_values = UndoState.capture(self.project)
         self.act_undo.setEnabled(True)
         names = self.project.reset_to_initial()
         self.log(
@@ -1429,7 +1471,7 @@ class MainWindow(QMainWindow):
             names.append(self.param_model.parameter(src.row()).name)
         if not names:
             return
-        self._undo_values = self.project.snapshot()
+        self._undo_values = UndoState.capture(self.project)
         self.act_undo.setEnabled(True)
         done = self.project.reset_to_initial(names)
         self.log(
@@ -1485,7 +1527,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "精密化", "すでに精密化が実行中です")
             return
         self._worker = worker
-        self._undo_values = self.project.snapshot()
+        self._undo_values = UndoState.capture(self.project)
         self._thread = RefineThread(worker, self)
         worker.progress.connect(self.log)
         worker.iteration.connect(self._on_iteration)
@@ -1579,15 +1621,33 @@ class MainWindow(QMainWindow):
     def show_summary(self) -> None:
         if not (self.project.phases and (self.project.histograms or self.project.pdf_datasets)):
             return
+        if self._running:
+            # 要約はパターンを計算し直す。実行中はワーカーと同じ Project を触らない(このアクションだけ
+            # 実行中のガードから漏れていて、numba の構成によってはプロセスが終了した。
+            # レビュー 2026-12-12 GM-4)
+            self._inform("結果の要約", "精密化の実行中は表示できません(終わってから開いてください)")
+            return
         text = self.project.summary()
         notes = self.project.diagnostics()
         if notes:
             text += "\n\n注意:\n" + "\n".join(f"- {n}" for n in notes)
         self.log(text)
-        box = QMessageBox(self)
-        box.setWindowTitle("結果の要約")
-        box.setText(text[:4000])
-        box.exec()
+        # QMessageBox は中身に合わせて伸びるだけでスクロールしない。パラメータが 60 個あると
+        # 高さ 1000 px を超え、ノート PC では OK ボタンが画面の外に出た。スクロールする窓にする
+        dlg = QDialog(self)
+        dlg.setWindowTitle("結果の要約")
+        lay = QVBoxLayout(dlg)
+        view = QPlainTextEdit()
+        view.setReadOnly(True)
+        view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        view.setPlainText(text)
+        lay.addWidget(view, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
+        buttons.accepted.connect(dlg.accept)
+        lay.addWidget(buttons)
+        avail = self.screen().availableGeometry()
+        dlg.resize(min(900, avail.width() - 80), min(640, avail.height() - 120))
+        dlg.exec()
 
     def run_mem(self) -> None:
         if not (self.project.phases and self.project.histograms):

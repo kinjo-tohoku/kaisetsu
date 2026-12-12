@@ -124,7 +124,9 @@ def build_raw1(start: float, step: float, ys: list[float]) -> bytes:
 def test_is_bruker_raw() -> None:
     assert is_bruker_raw(b"RAW1.01\0\0")
     assert is_bruker_raw(b"RAW4.00\0")
-    assert is_bruker_raw(b"RAW2xxxx")
+    assert is_bruker_raw(b"RAW2xx\0\0")
+    # 古い版の 4 文字のマジックはバイナリ(NUL を含む)のときだけ(レビュー 2026-12-12 IO-13)
+    assert not is_bruker_raw(b"RAW data, 2theta intensity\n10.0 100\n")
     assert is_bruker_raw(b"RAW \0\0\0\0")
     assert not is_bruker_raw(b"BANK 1 ...")
     assert not is_bruker_raw(b"RAW5.00")

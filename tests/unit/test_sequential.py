@@ -58,7 +58,7 @@ def test_refine_sequence_tracks_lattice(tmp_path: Path) -> None:
     assert np.allclose(a_fit, a_values, atol=5e-4)
     assert len(msgs) == 4 and "Rwp" in msgs[0]
     out = res.to_csv(tmp_path / "seq.csv")
-    text = out.read_text(encoding="utf-8").splitlines()
+    text = out.read_text(encoding="utf-8-sig").splitlines()
     assert text[0].startswith("name,ok,Rwp,chi2,Ni:cell:a")
     assert len(text) == 5
     assert "T0" in res.summary()

@@ -68,10 +68,15 @@ def write_pdf_csv(project: Project, dataset: int, path: str | Path) -> Path:
 
 
 def write_reflections_csv(project: Project, hist: int, path: str | Path) -> Path:
-    """反射リスト(相、hkl、多重度、d、2θ、F²、強度、FWHM)を CSV に書く。"""
+    """反射リスト(相、hkl、多重度、d、2θ、F²、強度、FWHM、観測できたか)を CSV に書く。
+
+    反射はフィット範囲の少し外(裾が範囲に掛かる分)まで計算に入れているので、一覧にも出る。
+    最後の列 observed が 0 の行は観測できていない反射(中心が範囲の外か除外領域の中)で、
+    F2_obs と I_obs は空欄にする(計算値を「観測」として書かない。R_Bragg / R_F にも入らない)。
+    """
     header = [
         "phase", "h", "k", "l", "mult", "d", "two_theta", "F2_calc", "F2_obs", "I_calc", "I_obs",
-        "fwhm",
+        "fwhm", "observed",
     ]  # fmt: skip
 
     def rows() -> Iterable[list[object]]:
@@ -79,11 +84,12 @@ def write_reflections_csv(project: Project, hist: int, path: str | Path) -> Path
             rep = project.reflection_report(hist, name)
             for k in range(len(rep.hkl)):
                 hh, kk, ll = rep.hkl[k]
+                seen = bool(rep.observed[k])
                 yield [
                     name, int(hh), int(kk), int(ll), int(rep.multiplicity[k]),
                     f"{rep.d[k]:.5f}", f"{rep.two_theta[k]:.4f}", f"{rep.f2_calc[k]:.4f}",
-                    f"{rep.f2_obs[k]:.4f}", f"{rep.i_calc[k]:.5g}", f"{rep.i_obs[k]:.5g}",
-                    f"{rep.fwhm[k]:.4f}",
+                    f"{rep.f2_obs[k]:.4f}" if seen else "", f"{rep.i_calc[k]:.5g}",
+                    f"{rep.i_obs[k]:.5g}" if seen else "", f"{rep.fwhm[k]:.4f}", int(seen),
                 ]  # fmt: skip
 
     return _write_rows(Path(path), header, rows())

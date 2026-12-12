@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import math
+import unicodedata
 from collections.abc import Iterable
 from typing import Any
 
@@ -35,6 +36,25 @@ _GROUP_LABELS = {
     "sample": "試料",
     "bkg": "背景",
 }
+
+
+def parse_number(value: Any) -> float | None:
+    """表に打ち込まれた値を数にする(数として読めなければ None)。
+
+    日本語入力のままの全角数字(5.398)と、小数点のカンマ(6,96)も受け付ける。カンマが
+    1 つだけでピリオドが無ければ小数点とみなす(以前の編集欄は 6,96 を 696 と読み、上限に丸めていた)。
+    """
+    if isinstance(value, str):
+        text = unicodedata.normalize("NFKC", value).strip().replace(" ", "")
+        text = text.replace("−", "-")  # − (U+2212)
+        if text.count(",") == 1 and "." not in text:
+            text = text.replace(",", ".")
+        value = text
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
 
 
 def _format_value(p: Parameter) -> str:
@@ -116,7 +136,12 @@ class ParameterModel(QAbstractTableModel):
             if col == COL_NAME:
                 return p.name
             if col == COL_VALUE:
-                return _format_value(p) if role == Qt.ItemDataRole.DisplayRole else p.value
+                if role == Qt.ItemDataRole.DisplayRole:
+                    return _format_value(p)
+                # 編集欄には文字列(最短の往復表現)を渡す。float を返すと Qt の既定の編集欄が
+                # QDoubleSpinBox(小数 2 桁)になり、セルを開いて Enter を押すだけで値が 2 桁に
+                # 丸まった(U = 0.002 → 0、b に 5.3984 と打っても 5.39。レビュー 2026-12-12 GM-1)
+                return repr(float(p.value))
             if col == COL_ESD:
                 return "" if p.esd is None else f"{p.esd:.3g}"
             if col == COL_UNIT:
@@ -172,19 +197,25 @@ class ParameterModel(QAbstractTableModel):
             self.dataChanged.emit(index, index, [role])
             return True
         if col == COL_VALUE and role == Qt.ItemDataRole.EditRole:
-            try:
-                v = float(value)
-            except (TypeError, ValueError):
+            v = parse_number(value)
+            if v is None:
                 return False
-            if not math.isfinite(v):
-                return False
-            p.value = min(max(v, p.min), p.max)
+            new = min(max(v, p.min), p.max)
+            if new == p.value:
+                # セルを開いて閉じただけ。初期値も未保存の印も触らない
+                return True
+            p.value = new
             p.initial = p.value  # 手で入れた値は「設定した初期値」として扱う
+            p.esd = None  # 手で直した値に、前の精密化の esd は当てはまらない
             p.apply()
             self._params.evaluate_ties()
+            for q in self._rows:
+                if q.tie is not None and p.name in q.tie.masters:
+                    q.esd = None
             self._params.apply_all()
+            # 拘束で連動する行(立方晶の b, c、特殊位置の y = x など)も描き直す
             self.dataChanged.emit(
-                self.index(index.row(), 0), self.index(index.row(), len(COLUMNS) - 1)
+                self.index(0, 0), self.index(len(self._rows) - 1, len(COLUMNS) - 1)
             )
             return True
         return False

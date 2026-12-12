@@ -56,6 +56,9 @@ class Parameter:
             None なら値によらず隠す
         initial: 初期値(データ・CIF を読み込んだとき、または設定し直したときの値)。
             「初期値に戻す」で使う。None なら未設定
+        min_limit, max_limit: レシピや利用者が `limit` で後から狭めた上下限(None なら無し)。
+            既定の上下限(min, max)は `Project.build_parameters` で作り直すたびに決め直すが、
+            こちらは作り直しても引き継ぐ
     """
 
     name: str
@@ -73,11 +76,27 @@ class Parameter:
     advanced: bool = False
     neutral_value: float | None = None
     initial: float | None = None
+    min_limit: float | None = None
+    max_limit: float | None = None
 
     @property
     def is_free(self) -> bool:
         """精密化変数として扱われるか。"""
         return self.vary and self.tie is None and not self.locked
+
+    def limit(self, *, lower: float | None = None, upper: float | None = None) -> None:
+        """上下限を狭める(広げはしない)。モデルを作り直しても引き継がれる。
+
+        `p.min = ...` と直接書いた値は、範囲の変更や背景の設定で `build_parameters` が走ると
+        既定に戻る(標準手順が共通化した軽原子 U の「0 以上」が −0.05 に戻っていた。レビュー
+        2026-12-12 C-25)。レシピや利用者が意図して狭める上下限はこちらで指定する。
+        """
+        if lower is not None:
+            self.min_limit = lower if self.min_limit is None else max(self.min_limit, lower)
+            self.min = max(self.min, self.min_limit)
+        if upper is not None:
+            self.max_limit = upper if self.max_limit is None else min(self.max_limit, upper)
+            self.max = min(self.max, self.max_limit)
 
     def apply(self) -> None:
         if self.setter is not None:
