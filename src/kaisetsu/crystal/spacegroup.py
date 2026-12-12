@@ -208,6 +208,28 @@ class SpaceGroup:
             return CrystalSystem.MONOCLINIC
         return CrystalSystem.TRICLINIC
 
+    def monoclinic_unique_axis(self) -> str:
+        """単斜晶の unique 軸('a'、'b'、'c')。
+
+        gemmi で群が特定できればそれ、できなければ 2 回軸(固有回転でトレース −1)の向きから
+        決める。以前は群が特定できないと b と決め打ちし、c unique の設定で γ の代わりに β を
+        動かしていた(レビュー 2026-12-12 CR-12)。
+        """
+        gsg = self._gemmi_sg
+        if gsg is not None:
+            try:
+                ax = str(gsg.monoclinic_unique_axis())
+            except Exception:
+                ax = ""
+            if ax in ("a", "b", "c"):
+                return ax
+        for r in self.laue_rotations:
+            if round(float(np.linalg.det(r))) > 0 and round(float(np.trace(r))) == -1:
+                d = np.round(np.diag(r)).astype(np.int64)
+                if int(np.count_nonzero(d == 1)) == 1:
+                    return "abc"[int(np.argmax(d))]
+        return "b"
+
     @property
     def laue_class(self) -> str:
         if self._gemmi_sg is None:

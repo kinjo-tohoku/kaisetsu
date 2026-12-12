@@ -860,12 +860,8 @@ class Project:
         # 格子
         system = st.spacegroup.crystal_system
         unique = "b"
-        gsg = st.spacegroup.gemmi_spacegroup
-        if system is CrystalSystem.MONOCLINIC and gsg is not None:
-            try:
-                unique = str(gsg.monoclinic_unique_axis()) or "b"
-            except Exception:
-                unique = "b"
+        if system is CrystalSystem.MONOCLINIC:
+            unique = st.spacegroup.monoclinic_unique_axis()
         rhombo = system is CrystalSystem.TRIGONAL and abs(st.lattice.gamma - 120.0) > 1e-3
         lc = lattice_constraint(system, unique, rhombo)
         ph._cell = st.lattice.parameters.copy()
