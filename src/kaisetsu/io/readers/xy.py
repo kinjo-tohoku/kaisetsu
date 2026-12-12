@@ -183,6 +183,42 @@ def _tokens(line: str, thousands: bool) -> list[str]:
     return out
 
 
+_SPLIT_FIELDS = re.compile(r"[\s;]+")
+_DIGITS_COMMAS = re.compile(r"^[-+]?[\d,]+$")
+
+
+def _parse_decimal_comma(text: str) -> tuple[list[float], list[float], list[float]] | None:
+    """小数点がカンマで、列がタブ・セミコロン・空白で区切られたテキストを読む。
+
+    欧州などの地域設定の PC で装置のソフトが書き出すと「10,05<TAB>183,167」になる(実データの
+    確認 2026-12-12 で Zenodo 15730474 の書き出しが読めなかった)。1 つの数にカンマが 2 個以上
+    ある(千の位か区切りか決まらない)、列の区切りがカンマしか無い、のどちらかなら None を返す。
+    """
+    xs: list[float] = []
+    ys: list[float] = []
+    es: list[float] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line[0] in "#!/;'":
+            continue
+        vals: list[float] = []
+        for t in [t for t in _SPLIT_FIELDS.split(line) if t][:3]:
+            if t.count(",") > 1 and _DIGITS_COMMAS.match(t):
+                return None  # 数のほうで曖昧(ヘッダの「DivH,L,Slit」などは文字なので読み飛ばす)
+            try:
+                vals.append(float(t.replace(",", ".")))
+            except ValueError:
+                break
+        if len(vals) < 2:
+            continue
+        xs.append(vals[0])
+        ys.append(vals[1])
+        es.append(vals[2] if len(vals) >= 3 else float("nan"))
+    if len(xs) < 2 or len(set(xs)) < 0.5 * len(xs):
+        return None
+    return xs, ys, es
+
+
 def parse_xy_text(text: str, name: str, path: str = "") -> PowderData:
     """文字列から 2〜3 列(2θ, 強度[, σ])を読む。"""
     xs: list[float] = []
@@ -222,10 +258,16 @@ def parse_xy_text(text: str, name: str, path: str = "") -> PowderData:
         # 「10,250 1234」や「10,250;1234,0」はカンマを区切りと解釈してしまい、x が整数だけ
         # (同じ値が何十回も)になる。小数点がピリオドの普通のデータなら \d\.\d がある
         if len(xs) < 2 or n_unique < 0.5 * len(xs):
-            raise ValueError(
-                f"{name}: 小数点がカンマ(10,250 のような書き方)になっているようです。"
-                "小数点をピリオド(10.250)にして保存し直してください"
-            )
+            alt = _parse_decimal_comma(text)
+            if alt is None:
+                raise ValueError(
+                    f"{name}: 小数点がカンマ(10,250 のような書き方)になっているようです。"
+                    "小数点をピリオド(10.250)にして保存し直してください"
+                )
+            xs, ys, es = alt
+            x = np.array(xs)
+            n_unique = len(np.unique(x))
+            meta["decimal_comma"] = True
     if len(xs) < 2:
         raise ValueError(f"{name}: 数値データが読めませんでした")
     if n_unique < 0.2 * len(xs):
