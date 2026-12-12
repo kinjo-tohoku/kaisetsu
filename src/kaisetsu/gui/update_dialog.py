@@ -332,12 +332,21 @@ class UpdateDialog(QDialog):
         if isinstance(app, QApplication):
             app.closeAllWindows()
 
-    def closeEvent(self, event: QCloseEvent) -> None:
+    def _stop_download(self) -> None:
         self._closed = True
         if self._thread is not None and self._thread.isRunning():
             if self._worker is not None:
                 self._worker.cancel()
             self._thread.wait(5000)
+
+    def reject(self) -> None:
+        # Esc で閉じたときもダウンロードを中止する。以前は Esc ではダイアログが隠れるだけで、
+        # ダウンロードが終わるとインストーラが起動してアプリが終了した(レビュー 2026-12-12 GD-3)
+        self._stop_download()
+        super().reject()
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self._stop_download()
         event.accept()
 
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QSignalBlocker, QThread, Signal
+from PySide6.QtCore import QObject, QSignalBlocker, Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -460,7 +460,9 @@ class LatticeDialog(QDialog):
         self._thread.started.connect(self._worker.run)
         self._worker.progress.connect(self.log.appendPlainText)
         self._worker.finished.connect(self._done)
-        self._worker.finished.connect(self._thread.quit)
+        # quit はワーカーのスレッドから直接呼ぶ。キュー経由だと、閉じるときの wait() がメインの
+        # イベントループを止めているあいだ quit が届かず、× で 60 秒固まった(レビュー 2026-12-12 GD-2)
+        self._worker.finished.connect(self._thread.quit, Qt.ConnectionType.DirectConnection)
         self.run_btn.setEnabled(False)
         self.log.appendPlainText(f"{len(paths)} 件 × {len(cifs)} 相を Le Bail で精密化します…")
         self._thread.start()
@@ -530,13 +532,21 @@ class LatticeDialog(QDialog):
             return
         adopt(proj, source=f"Le Bail 格子定数: {proj.name}")
 
-    def closeEvent(self, event) -> None:  # type: ignore[no-untyped-def]
+    def _stop(self) -> None:
         if self._thread is not None and self._thread.isRunning():
             # 解析中に閉じたら中止を頼んで待つ(以前は頼まずに 10 秒待って閉じていたので、
             # 多数のデータを処理中だとスレッドが走ったまま破棄された。レビュー 2026-10-18 その他)
             if self._worker is not None:
                 self._worker.cancel()
             self._thread.wait(60000)
+
+    def reject(self) -> None:
+        # 「閉じる」・Esc でも中止する(以前はダイアログが隠れるだけで裏で走り続けた。GD-2)
+        self._stop()
+        super().reject()
+
+    def closeEvent(self, event) -> None:  # type: ignore[no-untyped-def]
+        self._stop()
         event.accept()
 
 

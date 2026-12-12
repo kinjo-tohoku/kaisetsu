@@ -28,6 +28,8 @@ AppPublisherURL={#AppURL}
 AppSupportURL={#AppURL}/issues
 AppUpdatesURL={#AppURL}/releases
 AppCopyright=Copyright (c) 2026 {#AppPublisher}
+; PATH への追加をサインアウトせずに新しいコマンドプロンプトへ反映する(レビュー 2026-12-12 IO-11)
+ChangesEnvironment=yes
 ; インストーラ exe のバージョン情報(未署名でバージョン情報も無い exe はウイルス対策ソフトに疑われやすい)
 VersionInfoVersion={#AppVersion}
 VersionInfoCompany={#AppPublisher}

@@ -88,12 +88,26 @@ def _padded(nums: tuple[int, ...], n: int) -> tuple[int, ...]:
     return nums + (0,) * (n - len(nums))
 
 
+def _suffix_key(suffix: str) -> tuple[str, int, str]:
+    """接尾辞を比べられる形に: "rc10" → ("rc", 10, "")。文字列のまま比べると "rc10" < "rc9" になる
+    (レビュー 2026-12-12 IO-12)。"""
+    letters = suffix.rstrip("0123456789")
+    digits = suffix[len(letters) :]
+    if digits:
+        return (letters.lower(), int(digits), "")
+    return (suffix.lower(), 0, suffix)
+
+
 def is_newer(candidate: str, current: str) -> bool:
     """candidate が current より新しい版か("0.1.10" > "0.1.9"、"0.2.0rc1" < "0.2.0")。"""
     a_nums, a_final, a_suffix = parse_version(candidate)
     b_nums, b_final, b_suffix = parse_version(current)
     n = max(len(a_nums), len(b_nums))
-    return (_padded(a_nums, n), a_final, a_suffix) > (_padded(b_nums, n), b_final, b_suffix)
+    return (_padded(a_nums, n), a_final, _suffix_key(a_suffix)) > (
+        _padded(b_nums, n),
+        b_final,
+        _suffix_key(b_suffix),
+    )
 
 
 def parse_digest(value: object) -> str:
@@ -263,6 +277,7 @@ def download_file(
     part = dest.with_name(dest.name + ".part")
     dest.parent.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256()
+    head = b""
     try:
         with _open(url, timeout) as r, part.open("wb") as f:
             total = int(r.headers.get("Content-Length") or 0)
@@ -273,6 +288,8 @@ def download_file(
                 buf = r.read(chunk)
                 if not buf:
                     break
+                if len(head) < 2:
+                    head = (head + buf)[:2]
                 f.write(buf)
                 digest.update(buf)
                 done += len(buf)
@@ -280,15 +297,26 @@ def download_file(
                     progress(done, total)
         if total and done != total:
             raise OSError(f"ダウンロードが途中で切れました({done} / {total} バイト)")
+        # digest も大きさも分からないとき、0 バイトや HTML のエラーページまで受け付けていた
+        # (レビュー 2026-12-12 IO-12)。そのときは空でないことと、実行ファイルなら先頭が "MZ" を見る
+        unverifiable = not sha256 and not expected_size
+        if unverifiable and done == 0:
+            raise DownloadIntegrityError(f"ダウンロードした {dest.name} が空です")
+        if unverifiable and dest.suffix.lower() == ".exe" and head != b"MZ":
+            raise DownloadIntegrityError(
+                f"ダウンロードした {dest.name} が実行ファイルではありません"
+                "(サーバーのエラーページなど)。ファイルは削除しました"
+            )
         verify_download(
             done, digest.hexdigest(), expected_size=expected_size, sha256=sha256, name=dest.name
         )
+        if dest.exists():
+            dest.unlink()
+        part.rename(dest)
     except BaseException:
+        # 最後の置き換え(前のファイルが使用中など)に失敗しても .part を残さない
         part.unlink(missing_ok=True)
         raise
-    if dest.exists():
-        dest.unlink()
-    part.rename(dest)
     return dest
 
 
