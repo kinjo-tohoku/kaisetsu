@@ -31,9 +31,10 @@ from PySide6.QtWidgets import (
 
 from kaisetsu.gui.dialog_utils import fit_dialog_to_screen
 from kaisetsu.gui.paths import last_dir, remember_dir
-from kaisetsu.mem.core import MEMInput, MEMResult, run_mem
+from kaisetsu.io.project import clone_project
+from kaisetsu.mem.core import MEMResult, run_mem
 from kaisetsu.mem.io import density_slice, write_ccp4, write_grd, write_xplor
-from kaisetsu.mem.mpf import observed_structure_factors, run_mpf
+from kaisetsu.mem.mpf import mem_input_from_pawley, run_mpf
 from kaisetsu.refine.project import Project
 
 
@@ -85,27 +86,11 @@ class _MEMWorker(QObject):
                 self.finished.emit(True, f"MPF 完了: Rwp {100 * res.rwp_history[-1]:.3f}%", mem)
                 return
             if self.source == "pawley":
-                hkl, f2, sig = proj.pawley_structure_factors(self.hist, self.phase)
-                obs = observed_structure_factors(proj, self.hist, self.phase)
-                f_abs = np.sqrt(np.maximum(f2, 0.0))
-                unit = np.where(
-                    np.abs(obs.f_obs) > 0, obs.f_obs / np.maximum(np.abs(obs.f_obs), 1e-300), 1.0
-                )
-                sigma = np.where(
-                    np.isfinite(sig) & (f_abs > 0), sig / (2.0 * np.maximum(f_abs, 1e-300)), np.inf
-                )
-                # σ の無い反射は inf のまま(拘束に使わず N_F にも数えない)
-                sigma = np.where(
-                    np.isfinite(sigma),
-                    np.maximum(sigma, 0.01 * np.maximum(f_abs, 1e-3)),
-                    np.inf,
-                )
-                ph = proj.phases[self.phase]
-                # two_channel=None は負の散乱長があれば自動で 2 チャンネルにする
-                inp = MEMInput(
-                    ph.structure.lattice, ph.structure.spacegroup, hkl, f_abs * unit, sigma,
-                    obs.f000, self.grid, two_channel=self.two_channel,
-                    f000_negative=obs.f000_negative if self.two_channel is not False else 0.0,
+                # 異常分散の補正・強度 0 の反射・G 拘束を Rietveld の経路とそろえる(レビュー
+                # 2026-12-12 C-10、C-11、PM-5)。two_channel=None は負の散乱長があれば自動
+                inp = mem_input_from_pawley(
+                    proj, self.hist, self.phase, self.grid, two_channel=self.two_channel,
+                    group_overlaps=self.group_overlaps,
                 )  # fmt: skip
                 mem = run_mem(
                     inp,
@@ -245,9 +230,11 @@ class MEMDialog(QDialog):
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(500)
         left.addWidget(self.log, 1)
-        exp = QGroupBox("書き出し(VESTA で開けます)")
+        # CCP4 は VESTA では開けない(Coot・ChimeraX・PyMOL 用)。VESTA には XPLOR か .grd
+        # (レビュー 2026-12-12 PM-7)
+        exp = QGroupBox("書き出し(VESTA で開けるのは XPLOR と .grd)")
         ef = QVBoxLayout(exp)
-        self.btn_ccp4 = QPushButton("CCP4 (.ccp4)…")
+        self.btn_ccp4 = QPushButton("CCP4 (.ccp4、Coot・ChimeraX 用)…")
         self.btn_xplor = QPushButton("XPLOR (.xplor)…")
         self.btn_grd = QPushButton("VESTA grd (.grd)…")
         for b, kind in ((self.btn_ccp4, "ccp4"), (self.btn_xplor, "xplor"), (self.btn_grd, "grd")):
@@ -293,9 +280,14 @@ class MEMDialog(QDialog):
         if self.is_running():
             return
         grid = tuple(int(sb.value()) for sb in self.grid)
+        mpf_cycles = int(self.mpf.value())
+        # MPF は相を「|F_MEM|² を固定した表」に切り替えてパターンを合わせ直すので、複製の上で回す。
+        # 以前はメインの相が固定表の Le Bail のまま残り、中止すると途中の状態も残った
+        # (レビュー 2026-12-12 GD-4)
+        target = clone_project(self.project) if mpf_cycles > 0 else self.project
         self._worker = _MEMWorker(
-            self.project, int(self.hist.currentData()), str(self.phase.currentData()),
-            grid, str(self.source.currentData()), int(self.mpf.value()),
+            target, int(self.hist.currentData()), str(self.phase.currentData()),
+            grid, str(self.source.currentData()), mpf_cycles,
             True if self.two_channel.isChecked() else None,
             self.group_overlaps.isChecked(),
         )  # fmt: skip
@@ -304,7 +296,8 @@ class MEMDialog(QDialog):
         self._thread.started.connect(self._worker.run)
         self._worker.progress.connect(self.log.appendPlainText)
         self._worker.finished.connect(self._done)
-        self._worker.finished.connect(self._thread.quit)
+        # 閉じるときの wait() で止まらないよう、quit はワーカーのスレッドから直接呼ぶ
+        self._worker.finished.connect(self._thread.quit, Qt.ConnectionType.DirectConnection)
         self.run_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
         self.log.appendPlainText(f"MEM 開始: 格子 {grid}")
@@ -336,6 +329,12 @@ class MEMDialog(QDialog):
         ]
         for x, v in mem.maxima(8, 0.7):
             lines.append(f"  ({x[0]:.3f}, {x[1]:.3f}, {x[2]:.3f})  {v:.1f}")
+        if mem.density_negative is not None or float(mem.density.min()) < 0:
+            # 2 チャンネル(負の散乱長)では負の原子(Ti、Mn、Li、H など)が極小に出る(PM-8)
+            minima = mem.maxima(8, 0.7, negative=True)
+            if minima:
+                lines.append("密度の負の極小(負の散乱長の原子):")
+                lines.extend(f"  ({x[0]:.3f}, {x[1]:.3f}, {x[2]:.3f})  {v:.1f}" for x, v in minima)
         self.summary.setText("\n".join(lines))
         self.view.set_density(mem.density)
         for b in (self.btn_ccp4, self.btn_xplor, self.btn_grd):

@@ -150,12 +150,19 @@ class MEMResult:
         n1, n2, n3 = self.grid
         return (np.arange(n1) / n1, np.arange(n2) / n2, np.arange(n3) / n3)
 
-    def maxima(self, n: int = 10, min_separation: float = 0.5) -> list[tuple[FloatArray, float]]:
-        """密度の極大(分率座標, 値)を大きい順に返す。min_separation [Å] より近いものはまとめる。"""
-        rho = self.density
+    def maxima(
+        self, n: int = 10, min_separation: float = 0.5, *, negative: bool = False
+    ) -> list[tuple[FloatArray, float]]:
+        """密度の極大(分率座標, 値)を大きい順に返す。min_separation [Å] より近いものはまとめる。
+
+        negative=True なら負の極小(2 チャンネル MEM の負の散乱長の原子: Ti、Mn、Li、H など)を
+        深い順に返す(値は負。レビュー 2026-12-12 PM-8)。
+        """
+        rho = -self.density if negative else self.density
         n1, n2, n3 = self.grid
         order = np.argsort(rho.ravel())[::-1]
         out: list[tuple[FloatArray, float]] = []
+        sign = -1.0 if negative else 1.0
         for flat in order:
             if len(out) >= n:
                 break
@@ -171,7 +178,7 @@ class MEMResult:
                     close = True
                     break
             if not close:
-                out.append((x, float(rho[i, j, k])))
+                out.append((x, sign * float(rho[i, j, k])))
         return out
 
     def integrate_sphere(self, center: npt.ArrayLike, radius: float) -> float:
@@ -400,12 +407,21 @@ def run_mem(
         progress: (外側反復, λ, C) で呼ばれる
     """
     t0 = time.perf_counter()
+    note = ""
+    if method == "zspa" and inp.overlap_groups:
+        # ZSPA の更新は F 拘束の勾配だけを使うので、G 拘束(重なった反射の強度の和)は目的関数に
+        # 入るだけで密度を動かさない(レビュー 2026-12-12 C-12)。G 拘束があれば L-BFGS で解く
+        method = "lbfgs"
+        note = "(ZSPA は G 拘束に対応していないので L-BFGS で解きました)"
     model = _Model(inp)
     n = model.n
     two = inp.two_channel
     f_pos = inp.f000 + inp.f000_negative if two else inp.f000
     if f_pos <= 0:
-        raise ValueError("F000(正側)は正でなければなりません")
+        raise ValueError(
+            "F000(正の散乱の合計)が 0 以下です。散乱長がすべて負の元素だけの相(Ti、Mn、V など"
+            "の中性子)は、正の密度が無いので MEM で扱えません"
+        )
     if prior is None:
         tau_pos = np.full(n, f_pos / n)
     else:
@@ -606,7 +622,7 @@ def run_mem(
         f_calc=fc[1:],
         history=history,
         elapsed=time.perf_counter() - t0,
-        message=msg,
+        message=msg + note,
         density_negative=density_negative,
         history_converged=history_converged,
     )

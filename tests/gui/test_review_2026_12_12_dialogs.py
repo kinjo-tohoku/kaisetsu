@@ -127,3 +127,55 @@ def test_lattice_dialog_close_cancels_the_batch(qtbot, monkeypatch: pytest.Monke
     dlg.reject()  # 「閉じる」/ Esc: 以前は中止せずに隠れるだけ
     assert time.perf_counter() - t0 < 5.0
     assert not dlg._thread.isRunning()
+
+
+def test_mem_dialog_runs_mpf_on_a_copy(qtbot, monkeypatch: pytest.MonkeyPatch) -> None:  # type: ignore[no-untyped-def]
+    """GD-4: MEM ダイアログの MPF はメインのプロジェクトを書き換えない(複製の上で回す)。"""
+    import types
+
+    import numpy as np
+
+    from kaisetsu.api import (
+        AtomSite,
+        ChebyshevBackground,
+        CWInstrument,
+        Lattice,
+        PowderData,
+        Project,
+        Radiation,
+        SpaceGroup,
+        Structure,
+    )
+    from kaisetsu.gui import mem_dialog as md
+
+    p = Project()
+    p.add_phase(
+        Structure(
+            Lattice.cubic(3.524),
+            SpaceGroup.from_symbol("Fm-3m"),
+            [AtomSite("Ni1", "Ni", [0, 0, 0], u_iso=0.005)],
+        ),
+        name="Ni",
+    )
+    x = np.linspace(20.0, 60.0, 4001)
+    h = p.add_histogram(
+        PowderData(x, np.ones_like(x), weight=np.ones_like(x)),
+        CWInstrument(Radiation.characteristic("Cu", kalpha2=False), w=0.004),
+        background=ChebyshevBackground([10.0], 20.0, 60.0),
+    )
+    h.data.y[:] = p.calculate().y_calc
+    seen: list[object] = []
+
+    def fake_mpf(project, hist, phase, **kw):  # type: ignore[no-untyped-def]
+        seen.append(project)
+        project.phases[phase].le_bail = True  # 本物の MPF と同じく相を固定表に切り替える
+        return types.SimpleNamespace(final=None, rwp_history=[0.1])
+
+    monkeypatch.setattr(md, "run_mpf", fake_mpf)
+    dlg = md.MEMDialog(p)
+    qtbot.addWidget(dlg)
+    dlg.mpf.setValue(1)
+    dlg.run()
+    qtbot.waitUntil(lambda: not dlg.is_running(), timeout=10000)
+    assert len(seen) == 1 and seen[0] is not p
+    assert not p.phases["Ni"].le_bail
