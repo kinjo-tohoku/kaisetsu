@@ -117,8 +117,14 @@ def read_structure(
     name = cif_block.name
     for tag in ("_pd_phase_name", "_chemical_name_mineral", "_chemical_name_common"):
         v = cif_block.find_value(tag)
-        if v:
-            name = gemmi.cif.as_string(v)
+        if not v:
+            continue
+        # ? や . は値が無い印なので次のタグへ。複数行のテキスト欄は最初の行だけ(名前に改行が
+        # 入ると表や保存で崩れた。レビュー 2026-12-12 CR-10)
+        text = gemmi.cif.as_string(v).strip()
+        first = text.splitlines()[0].strip() if text else ""
+        if first and first not in ("?", "."):
+            name = first
             break
     structure = Structure(lattice, spacegroup, sites, name=name)
     _check_overlapping_images(structure, notes)
@@ -650,6 +656,28 @@ def _check_multiplicities(
     """
     if len(cif_mults) != len(sites):
         return
+    given = [(s, cm) for s, cm in zip(sites, cif_mults, strict=True) if cm is not None]
+    n_general = spacegroup.multiplicity(np.array([0.1234, 0.2345, 0.3456]), lattice=lattice)
+
+    def explained_as_multiplicity(s: AtomSite, cm: int) -> bool:
+        if spacegroup.multiplicity(s.position, lattice=lattice) == cm:
+            return True
+        xs = spacegroup.symmetrized_position(s.position, SNAP_TOL, lattice=lattice)
+        return spacegroup.multiplicity(xs, lattice=lattice) == cm
+
+    if (
+        given
+        and all(
+            cm * spacegroup.multiplicity(s.position, lattice=lattice) == n_general
+            for s, cm in given
+        )
+        and not all(explained_as_multiplicity(s, cm) for s, cm in given)
+    ):
+        # SHELXL-97 などは _atom_site_symmetry_multiplicity にサイト対称の位数(一般位置で 1)を
+        # 書く。全サイトで「位数 × 多重度 = 一般位置の多重度」で、多重度としては(特殊位置に
+        # 乗せ直しても)合わないサイトがあれば位数の列とみなし、照合も乗せ直しもしない(以前は
+        # 全サイトに「多重度が合いません」と出ていた。レビュー 2026-12-12 CR-5)
+        return
     for s, cm in zip(sites, cif_mults, strict=True):
         if cm is None:
             continue
@@ -694,8 +722,9 @@ def write_structure(structure: Structure, path: str | Path) -> None:
     lat = structure.lattice
     sg = structure.spacegroup
     lines = [
-        f"data_{_safe_name(structure.name) or 'phase'}",
-        f"_pd_phase_name '{structure.name}'",
+        f"data_{_safe_name(structure.name).strip('_') or 'phase'}",
+        # 引用符や空白を含む名前も正しい CIF になるように gemmi で引用する(CR-10)
+        f"_pd_phase_name {gemmi.cif.quote(structure.name or 'phase')}",
         f"_cell_length_a {lat.a:.6f}",
         f"_cell_length_b {lat.b:.6f}",
         f"_cell_length_c {lat.c:.6f}",
@@ -756,4 +785,6 @@ def _u_equiv(site: AtomSite, lattice: Lattice) -> float:
 
 
 def _safe_name(name: str) -> str:
-    return "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in name)
+    """データブロック名に使える ASCII の英数字と - _ だけにする(日本語の名前のブロックは
+    読めないソフトがある。レビュー 2026-12-12 CR-10)。"""
+    return "".join(ch if (ch.isascii() and ch.isalnum()) or ch in "-_" else "_" for ch in name)

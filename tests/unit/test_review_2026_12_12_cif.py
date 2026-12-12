@@ -172,3 +172,57 @@ def test_type_symbols_that_are_not_elements(
     st = read_structure(p, warnings=notes)
     assert next(s for s in st.sites if s.label == "Cl1").species == expect
     assert any(symbol in n for n in notes) == (expect != symbol)
+
+
+def test_shelxl_site_symmetry_order_column_is_not_flagged(tmp_path: Path) -> None:
+    """CR-5: SHELXL-97 の _atom_site_symmetry_multiplicity はサイト対称の位数(NaCl の 4a で 48)。"""
+    text = NACL.replace(
+        "_atom_site_U_iso_or_equiv\n",
+        "_atom_site_U_iso_or_equiv\n_atom_site_symmetry_multiplicity\n",
+    )
+    text = text.replace("0 0 0 0.01\n", "0 0 0 0.01 48\n").replace(
+        "0.5 0.5 0.5 0.01\n", "0.5 0.5 0.5 0.01 48\n"
+    )
+    p = tmp_path / "shelx.cif"
+    p.write_text(text, encoding="utf-8")
+    notes: list[str] = []
+    st = read_structure(p, warnings=notes)
+    assert len(st.sites) == 2 and not any("多重度" in n for n in notes)
+
+
+def test_phase_names_round_trip_and_odd_name_fields(tmp_path: Path) -> None:
+    """CR-10: 引用符・日本語の名前を正しい CIF に書く(ブロック名は ASCII)。複数行・? の名前欄。"""
+    from kaisetsu.crystal.cif import write_structure
+
+    st = read_structure(_write(tmp_path / "a.cif", NACL))
+    st.name = "O'Brien の化合物"
+    out = tmp_path / "out.cif"
+    write_structure(st, out)
+    head = out.read_text(encoding="utf-8").splitlines()[0]
+    assert head.startswith("data_") and head.isascii()
+    assert read_structure(out).name == "O'Brien の化合物"
+    multi = NACL.replace("_pd_phase_name 'NaCl'", "_pd_phase_name\n;\nHalite\nsecond line\n;")
+    assert read_structure(_write(tmp_path / "m.cif", multi)).name == "Halite"
+    unknown = NACL.replace(
+        "_pd_phase_name 'NaCl'", "_pd_phase_name ?\n_chemical_name_mineral Halite"
+    )
+    assert read_structure(_write(tmp_path / "u.cif", unknown)).name == "Halite"
+
+
+def _write(path: Path, text: str) -> Path:
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(
+    ("ops", "axis"),
+    [
+        (["x,y,z", "-x,-y,z", "-x,-y,-z", "x,y,-z"], "c"),
+        (["x,y,z", "-x,y,-z", "-x,-y,-z", "x,-y,z"], "b"),
+    ],
+)
+def test_monoclinic_unique_axis_from_rotations(ops: list[str], axis: str) -> None:
+    """CR-12: 単斜晶の unique 軸は 2 回軸の向きから(群が特定できなくても b と決め打ちしない)。"""
+    from kaisetsu.api import SpaceGroup
+
+    assert SpaceGroup.from_symops(ops).monoclinic_unique_axis() == axis
