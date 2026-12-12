@@ -226,3 +226,58 @@ def test_monoclinic_unique_axis_from_rotations(ops: list[str], axis: str) -> Non
     from kaisetsu.api import SpaceGroup
 
     assert SpaceGroup.from_symops(ops).monoclinic_unique_axis() == axis
+
+
+CU2O_ORIGIN1 = """data_cu2o
+_cell_length_a 4.2696
+_cell_length_b 4.2696
+_cell_length_c 4.2696
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+_symmetry_space_group_name_H-M 'P n -3 m'
+FORMULA
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+O1 OTYPE 0 0 0
+Cu1 CUTYPE 0.25 0.25 0.25
+"""
+
+
+@pytest.mark.parametrize(
+    ("formula", "o_type", "cu_type"),
+    [("_chemical_formula_sum 'Cu2 O'", "O", "Cu"), ("", "O2-", "Cu1+")],
+)
+def test_origin_choice_uses_formula_or_charge_balance(
+    tmp_path: Path, formula: str, o_type: str, cu_type: str
+) -> None:
+    """CR-11: 原点選択 1 の座標の Cu2O(記号に原点なし)。取り違えると Cu と O のサイトが入れ替わる
+    だけで距離が同じなので、組成式か電荷の釣り合いで決める。"""
+    text = (
+        CU2O_ORIGIN1.replace("FORMULA", formula).replace("OTYPE", o_type).replace("CUTYPE", cu_type)
+    )
+    st = read_structure(_write(tmp_path / "c.cif", text))
+    assert st.multiplicities().tolist() == [2, 4]  # O 2a、Cu 4b
+
+
+def test_origin_choice_prefers_fewer_atoms_when_distances_tie(tmp_path: Path) -> None:
+    """CR-11: 距離で決まらなければ、単位胞の原子数が少ない(特殊位置に乗る)設定。"""
+    import gemmi
+
+    from kaisetsu.api import Lattice, SpaceGroup
+    from kaisetsu.crystal.atoms import AtomSite
+    from kaisetsu.crystal.cif import _choose_origin, _Notes
+
+    sites = [
+        AtomSite("Ca", "Ca", [0.0, 0.0, 0.5]),
+        AtomSite("W", "W", [0.0, 0.0, 0.0]),
+        AtomSite("O", "O", [0.15, 0.0, 0.21]),
+    ]
+    cands = [gemmi.find_spacegroup_by_name("I 41/a:2"), gemmi.find_spacegroup_by_name("I 41/a:1")]
+    sg = _choose_origin(cands, Lattice.tetragonal(5.24, 11.37), sites, [None] * 3, _Notes("t", []))
+    assert sg.multiplicity(sites[0].position, lattice=Lattice.tetragonal(5.24, 11.37)) == 4
+    assert isinstance(sg, SpaceGroup)
