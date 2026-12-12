@@ -111,7 +111,9 @@ def read_structure(
         raise ValueError(f"CIF {path.name}: 原子サイトがありません")
     _rename_duplicate_labels(sites, notes)
 
-    spacegroup = _resolve_spacegroup(st, lattice, sites, raw.multiplicity, notes)
+    formula_value = cif_block.find_value("_chemical_formula_sum")
+    formula = _formula_counts(gemmi.cif.as_string(formula_value)) if formula_value else {}
+    spacegroup = _resolve_spacegroup(st, lattice, sites, raw.multiplicity, notes, formula)
     _check_multiplicities(spacegroup, lattice, sites, raw.multiplicity, notes)
 
     name = cif_block.name
@@ -469,6 +471,7 @@ def _resolve_spacegroup(
     sites: list[AtomSite],
     cif_mults: list[int | None],
     notes: _Notes,
+    formula: dict[str, float] | None = None,
 ) -> SpaceGroup:
     """CIF の空間群情報を解釈する。対称操作 → H-M 記号 → Hall 記号 → 国際番号の順。
 
@@ -480,7 +483,7 @@ def _resolve_spacegroup(
     candidates = _spacegroup_candidates(st, notes)
     if len(candidates) == 1:
         return SpaceGroup.from_gemmi(candidates[0])
-    return _choose_origin(candidates, lattice, sites, cif_mults, notes)
+    return _choose_origin(candidates, lattice, sites, cif_mults, notes, formula or {})
 
 
 def _spacegroup_candidates(st: gemmi.SmallStructure, notes: _Notes) -> list[gemmi.SpaceGroup]:
@@ -566,19 +569,72 @@ def _origin_settings(sg: gemmi.SpaceGroup) -> list[gemmi.SpaceGroup]:
     return found
 
 
+def _formula_counts(text: str) -> dict[str, float]:
+    """_chemical_formula_sum("Cu2 O"、"Ca W O4"、"C6 H12 O6")を元素 → 数にする。読めなければ空。"""
+    out: dict[str, float] = {}
+    for tok in text.replace("'", " ").split():
+        el = tok.rstrip("0123456789.")
+        num = tok[len(el) :]
+        if not el or not el[0].isupper() or not el.isalpha():
+            return {}
+        try:
+            out[el] = out.get(el, 0.0) + (float(num) if num else 1.0)
+        except ValueError:
+            return {}
+    return out
+
+
+def _cell_counts(sg: SpaceGroup, lattice: Lattice, sites: list[AtomSite]) -> dict[str, float]:
+    """単位胞の元素ごとの原子数(多重度 × 占有率)。"""
+    out: dict[str, float] = {}
+    for s in sites:
+        el = re.sub(r"[0-9+-]+$", "", s.species)
+        out[el] = out.get(el, 0.0) + sg.multiplicity(s.position, lattice=lattice) * s.occupancy
+    return out
+
+
+def _matches_formula(counts: dict[str, float], formula: dict[str, float]) -> bool:
+    if set(counts) != set(formula) or not counts:
+        return False
+    a = sum(counts.values())
+    b = sum(formula.values())
+    return all(abs(counts[k] / a - formula[k] / b) < 0.02 for k in formula)
+
+
+def _charge_balance(sg: SpaceGroup, lattice: Lattice, sites: list[AtomSite]) -> float | None:
+    """単位胞の電荷の和 / 電荷の絶対値の和(全サイトに電荷が書かれていなければ None)。"""
+    total = 0.0
+    scale = 0.0
+    for s in sites:
+        q = s.charge
+        if q == 0:
+            return None
+        n = sg.multiplicity(s.position, lattice=lattice) * s.occupancy
+        total += n * q
+        scale += n * abs(q)
+    return total / scale if scale > 0 else None
+
+
 def _choose_origin(
     candidates: list[gemmi.SpaceGroup],
     lattice: Lattice,
     sites: list[AtomSite],
     cif_mults: list[int | None],
     notes: _Notes,
+    formula: dict[str, float] | None = None,
 ) -> SpaceGroup:
     """原点選択が書かれていない CIF で、座標に合う設定を選ぶ。
 
     1. CIF にサイト多重度があれば、計算した多重度が一致するサイトの数が多い設定。
-    2. 無ければ(または同数なら)最短原子間距離が長い設定。間違った原点では原子が
-       本来とは別のサイトに乗り、近すぎる原子対ができることが多い。
-    3. それでも決まらなければ既定(原点選択 2)。
+    2. 組成式(_chemical_formula_sum)の比に単位胞の原子数が合う設定がただ 1 つならそれ。
+    3. 全サイトにイオンの電荷が書かれていれば、単位胞の電荷が釣り合う設定がただ 1 つならそれ。
+       (2, 3 は Cu2O・Ag2O のように、原点を取り違えると陽イオンと陰イオンのサイトが入れ替わる
+       だけで距離が同じになる場合のため。レビュー 2026-12-12 CR-11)
+    4. 最短原子間距離が長い設定(差がはっきりしているとき)。間違った原点では原子が本来とは
+       別のサイトに乗り、近すぎる原子対ができることが多い。
+    5. それでも決まらなければ、単位胞の原子数が少ない設定(正しい原点では特殊位置に乗っていた
+       原子が、間違った原点では一般位置になって数が増える: 灰重石、β-クリストバライト、Fddd)。
+    6. 原子数も同じなら既定(原点選択 2)。
     """
     groups = [SpaceGroup.from_gemmi(c) for c in candidates]
     names = [c.xhm() for c in candidates]
@@ -599,14 +655,41 @@ def _choose_origin(
                 f"{names[k]!r} を使います({best}/{len(known)} サイトが一致)"
             )
             return groups[k]
+    counts = [_cell_counts(sg, lattice, sites) for sg in groups]
+    if formula:
+        ok = [i for i, c in enumerate(counts) if _matches_formula(c, formula)]
+        if len(ok) == 1:
+            notes.warn(
+                f"空間群の原点選択が書かれていないので、組成式に単位胞の原子数が合う設定 "
+                f"{names[ok[0]]!r} を使います"
+            )
+            return groups[ok[0]]
+    balance = [_charge_balance(sg, lattice, sites) for sg in groups]
+    if all(b is not None for b in balance):
+        ok = [i for i, b in enumerate(balance) if b is not None and abs(b) < 0.01]
+        if len(ok) == 1:
+            notes.warn(
+                f"空間群の原点選択が書かれていないので、単位胞の電荷が釣り合う設定 "
+                f"{names[ok[0]]!r} を使います"
+            )
+            return groups[ok[0]]
     dists = [_shortest_distance(lattice, sg, sites) for sg in groups]
     order = sorted(range(len(groups)), key=lambda i: -dists[i])
     k0, k1 = order[0], order[1]
+    totals = [sum(c.values()) for c in counts]
+    fewest = min(range(len(groups)), key=lambda i: totals[i])
     if dists[k1] > 0 and dists[k0] / dists[k1] >= _DISTANCE_DECISION_RATIO:
         k = k0
         reason = (
             f"最短原子間距離が {dists[k0]:.2f} Å({names[k1]} では {dists[k1]:.2f} Å)なので"
             f"設定 {names[k]!r} を使います"
+        )
+    elif sorted(totals)[0] < sorted(totals)[1] - 1e-6:
+        k = fewest
+        reason = (
+            f"単位胞の原子数が少ない(特殊位置に乗る)設定 {names[k]!r} を使います(原子数 "
+            + "、".join(f"{n} で {v:g}" for n, v in zip(names, totals, strict=True))
+            + ")"
         )
     else:
         k = 0
