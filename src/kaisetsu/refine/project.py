@@ -108,6 +108,8 @@ PAWLEY_F2_FLOOR = 1e-10
 #: 上限 r_max の何倍か)。0 のすぐ隣(1e-10 Å など)では全範囲で形状関数が 0 になり、微分も 0 で
 #: Rw = 100% のまま「成功」する(レビュー 2026-12-12 C-05)
 SPDIAMETER_START_FACTOR = 2.0
+#: これより Q_max が低い PDF は終端効果で偏るので注意を出す [Å^-1](PM-4)
+PDF_LOW_QMAX = 10.0
 _XYZ = ("x", "y", "z")
 #: 相の名前に使えない予約語(ヒストグラム側のパラメータ名の接頭辞・R 因子の辞書のキーと重なる)
 _RESERVED_PHASE_NAME = re.compile(r"^(bkg|inst|sample|total|hump\d*|h\d+|g\d+)$")
@@ -2161,6 +2163,16 @@ class Project:
         if unconverged:
             # 呼び出し側が「注意:」を付けて出すので、文頭の接頭辞は外す
             notes.append(unconverged.removeprefix("注意: "))
+        for i, g in enumerate(self.pdf_datasets):
+            if 0.0 < g.qmax < PDF_LOW_QMAX:
+                # 終端効果の扱いは PDFgui / PDFfit2 と同じ(帯域制限 → Q_damp)にしてあるが、Q_max が
+                # 低いと真のパラメータでも Rw で 3〜6% ずれ、格子定数が数百 ppm、U が 1 割以上偏る
+                # (Ni、Q_max 7.5〜8.4。12 で約 2%、17 以上で 1% 未満。レビュー 2026-12-12 PM-4)
+                notes.append(
+                    f"g{i}: Q_max が {g.qmax:.1f} Å⁻¹ と低いので、終端効果(打ち切りのさざ波)の"
+                    "影響で格子定数が数百 ppm、変位パラメータが 1 割ほど偏ることがあります。"
+                    "PDF には Mo・Ag 線源(Q_max 15〜20 Å⁻¹)か放射光のデータを使ってください"
+                )
         for z, d, c in position_correlations(self.last_fit):
             notes.append(
                 f"{z} と {d} の相関が {c:+.3f} と強く、ゼロ点と試料変位は区別できていません"

@@ -151,3 +151,14 @@ def test_phase_option_limits_cell_scan_and_light_atom_tying() -> None:
         "Ni",
         "PbO",
     ]
+
+
+def test_low_qmax_pdf_gets_a_note() -> None:
+    """PM-4: Q_max が低い(< 10 Å⁻¹)PDF は終端効果で偏るので、診断で知らせる。"""
+    r = np.arange(0.01, 12.0, 0.01)
+    p = Project()
+    p.add_phase(_ni(), name="Ni")
+    p.add_pdf(PDFData(r, np.sin(r), np.full_like(r, 0.05)), "xray", qmax=7.9, r_max=11.0)
+    assert any("Q_max が 7.9" in n for n in p.diagnostics())
+    p.pdf_datasets[0].qmax = 20.0
+    assert not any("Q_max" in n for n in p.diagnostics())
