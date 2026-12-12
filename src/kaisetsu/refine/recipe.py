@@ -25,6 +25,7 @@ Le Bail 相があるときは、最初に強度の更新を収束まで回して
 
 from __future__ import annotations
 
+import fnmatch
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal
@@ -365,7 +366,8 @@ class Recipe:
         """
         prefix = f"レシピ '{self.name}' 段階 '{step.name}'"
         try:
-            results = scan_all_cells(project)
+            # 選んだ相だけ(CLI の --phase。以前は全部の相の格子を振った。レビュー 2026-12-12 C-18)
+            results = scan_all_cells(project, phases=_phases_of_step(project, step))
         except (PatternSizeError, ValueError, np.linalg.LinAlgError) as exc:
             project.log.append(f"{prefix}: 走査でエラー({exc})。初期値のまま進めます")
             return
@@ -1018,6 +1020,18 @@ def _tie_uiso_group(
     return master, dependents
 
 
+def _phases_of_step(project: Project, step: Step) -> list[str]:
+    """段階のパターン("相:…")に当てはまる相の名前。パターンが無ければ全部の相。
+
+    格子定数の走査と軽原子 U の共通化は、パターンで選んだ相だけに行う(CLI の --phase Ni で
+    他の相の格子と U まで変えていた。レビュー 2026-12-12 C-18)。
+    """
+    globs = {pat.split(":", 1)[0] for pat in step.patterns if ":" in pat}
+    if not globs:
+        return list(project.phases)
+    return [n for n in project.phases if any(fnmatch.fnmatchcase(n, g) for g in globs)]
+
+
 def _tie_light_atom_uiso(project: Project, step: Step) -> list[str]:
     """重原子が散乱を支配する相では、軽原子の U_iso を 1 つの共通パラメータにする。
 
@@ -1028,8 +1042,9 @@ def _tie_light_atom_uiso(project: Project, step: Step) -> list[str]:
     負や下限のサイトを見て共通化する。
     """
     msgs: list[str] = []
+    chosen = _phases_of_step(project, step)
     for phase, labels, frac in light_atom_uiso_groups(project):
-        if frac >= LIGHT_ATOM_FRACTION:
+        if frac >= LIGHT_ATOM_FRACTION or phase not in chosen:
             continue
         tied = _tie_uiso_group(project, phase, labels)
         if tied is None:
@@ -1052,7 +1067,10 @@ def _retie_negative_light_uiso(project: Project, step: Step) -> tuple[list[str],
     """
     msgs: list[str] = []
     again = False
+    chosen = _phases_of_step(project, step)
     for phase, labels, _frac in light_atom_uiso_groups(project):
+        if phase not in chosen:
+            continue
         names = [f"{phase}:{lab}:uiso" for lab in labels]
         free = [n for n in names if n in project.params and project.params[n].vary
                 and project.params[n].tie is None and not project.params[n].locked]  # fmt: skip
@@ -1211,7 +1229,7 @@ def standard_recipe(
         )
     r = Recipe("標準")
     if cell_scan:
-        r.add("格子定数の初期値を振る", [], 1, kind="cell_scan")
+        r.add("格子定数の初期値を振る", [f"{phase}:cell:*"], 1, kind="cell_scan")
     r.add("スケールと背景", [f"{hist}:bkg:*", f"{hist}:hump*:*", f"{hist}:{phase}:scale"], 10)
     pos_patterns = [f"{hist}:{tail}" for tail in POSITION_TAILS]
     if position in ("zero", "auto"):

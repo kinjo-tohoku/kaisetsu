@@ -48,6 +48,8 @@ def _report(project: object, quiet: bool) -> None:
     rf = project.rfactors()
     for i, h in enumerate(project.histograms):
         print(f"h{i} ({h.name}): {rf[h.name]}")
+    for i, g in enumerate(project.pdf_datasets):
+        print(f"g{i} ({g.name}): {rf[f'g{i}']}")
     if len(project.histograms) > 1 and "total" in rf:
         print(f"全体: {rf['total']}")
     for i, h in enumerate(project.histograms):
@@ -74,8 +76,18 @@ def _save_outputs(project: object, args: argparse.Namespace) -> None:
 
     assert isinstance(project, Project)
     if args.csv:
-        p = write_pattern_csv(project, args.hist, args.csv)
-        print(f"計算パターン: {p}")
+        if project.histograms:
+            p = write_pattern_csv(project, args.hist, args.csv)
+            print(f"計算パターン: {p}")
+        else:
+            # PDF だけのプロジェクト(以前は IndexError。レビュー 2026-12-12 RA-6)
+            from kaisetsu.io.export import write_pdf_csv
+
+            p = write_pdf_csv(project, args.hist, args.csv)
+            print(f"計算 G(r): {p}")
+    if (args.reflections or args.unexplained) and not project.histograms:
+        print("注意: 粉末パターンが無いので、反射リストと説明できないピークは書き出しません")
+        return
     if args.reflections:
         p = write_reflections_csv(project, args.hist, args.reflections)
         print(f"反射リスト: {p}")
@@ -92,12 +104,29 @@ def _save_outputs(project: object, args: argparse.Namespace) -> None:
 
 
 # ---------------------------------------------------------------- サブコマンド
+def _check_hist(project: object, args: argparse.Namespace) -> str | None:
+    """--hist が範囲外なら日本語の説明(以前は書き出しで IndexError。レビュー 2026-12-12 RA-10)。"""
+    from kaisetsu.refine.project import Project
+
+    assert isinstance(project, Project)
+    n = len(project.histograms) or len(project.pdf_datasets)
+    wants = any(getattr(args, k, None) for k in ("csv", "reflections", "unexplained"))
+    if wants and not 0 <= args.hist < n:
+        kind = "ヒストグラム" if project.histograms else "PDF データ"
+        return f"--hist {args.hist} はありません({kind}は 0〜{n - 1} の {n} 個)"
+    return None
+
+
 def cmd_refine(args: argparse.Namespace) -> int:
     from kaisetsu.io.project import load_project, save_project
-    from kaisetsu.refine.recipe import standard_recipe
+    from kaisetsu.refine.recipe import pdf_recipe, standard_recipe
 
     path = Path(args.project)
     project = load_project(path)
+    err = _check_hist(project, args)
+    if err:
+        print(err)
+        return 2
     t0 = time.perf_counter()
     if args.recipe == "current":
         if not project.params.free():
@@ -109,6 +138,15 @@ def cmd_refine(args: argparse.Namespace) -> int:
             args.quiet, f"現在チェックの入っている {len(project.params.free())} 変数で精密化します"
         )
         project.refine(max_cycles=args.cycles)
+    elif not project.histograms and project.pdf_datasets:
+        # PDF だけのプロジェクトには PDF の手順(以前は粉末の手順を走らせ、スケールも動かずに
+        # 終わっていた。レビュー 2026-12-12 RA-6)
+        pdf = pdf_recipe(args.phase or "*")
+        n0 = len(project.log)
+        pdf.run(project)
+        if args.verbose:
+            for line in project.log[n0:]:
+                print("  " + line)
     else:
         recipe = standard_recipe(
             args.phase or "*",
@@ -152,7 +190,13 @@ def cmd_calc(args: argparse.Namespace) -> int:
     from kaisetsu.io.project import load_project
 
     project = load_project(Path(args.project))
+    err = _check_hist(project, args)
+    if err:
+        print(err)
+        return 2
     project.calculate_all()
+    for i in range(len(project.pdf_datasets)):
+        project.calculate_pdf(i)
     _report(project, args.quiet)
     _save_outputs(project, args)
     return 0
@@ -167,8 +211,20 @@ def _instrument_from_args(args: argparse.Namespace) -> tuple[object, object]:
         p = Path(args.inst)
         if p.suffix.lower() == ".json":
             return load_instrument_template(p)
+        if p.suffix.lower() == ".instprm":
+            from kaisetsu.pattern.instrument import read_instprm_lines
+
+            if "T" in read_instprm_lines(p).get("Type", ""):
+                # TOF の .instprm(以前は「CW ではない」で断っていた。レビュー 2026-12-12 RA-10)
+                from kaisetsu.pattern.tof import TOFInstrument
+
+                return TOFInstrument.from_instrument_file(p), SampleGeometry()
         inst = CWInstrument.from_instrument_file(p)
-        return inst, SampleGeometry(kind=GeometryKind.DEBYE_SCHERRER)
+        # .instprm / .prm には試料の形が無い。放射光(λ < 1.2 Å)はキャピラリ、実験室は平板とみなす
+        # (以前は常にキャピラリ。レビュー 2026-12-12 RA-10)
+        synchrotron = inst.radiation.is_xray and inst.radiation.wavelength < 1.2
+        kind = GeometryKind.DEBYE_SCHERRER if synchrotron else GeometryKind.BRAGG_BRENTANO
+        return inst, SampleGeometry(kind=kind)
     if args.preset:
         return instrument_from_preset(args.preset)
     raise SystemExit(
