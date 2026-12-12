@@ -20,7 +20,7 @@ GUI を使わずスクリプトで動かすこともできます(`examples/refin
 
 | もの | 形式 | 例 |
 |---|---|---|
-| 粉末回折データ | テキスト 2〜3 列(.xy/.xye/.txt/.csv: 2θ, 強度[, σ]。先頭のヘッダ行は無視)、Rigaku .ras/.rasx、PANalytical .xrdml、Bruker .raw(RAW1.01 ほか)、GSAS 形式(.gsa, .fxye, .raw 等。ISIS の ALT も可)、RIETAN-FP の .int(GENERAL / IGOR / 「点数 開始角 刻み」)、FullProf の .dat(自由形式、D1A/D2B の組形式)、Z-Rietveld の .histogramIgor、pdCIF(COD や Acta Cryst. E の CIF に粉末データが入っているもの。同じ CIF を相にも使える) | `data/public/fap/FAP.XRA` |
+| 粉末回折データ | テキスト 2〜3 列(.xy/.xye/.txt/.csv: 2θ, 強度[, σ]。先頭のヘッダ行は無視。小数点がカンマの書き出し「10,05(タブ)183,167」も読む)、Rigaku .ras/.rasx/.asc(強度だけの形式も)、PANalytical .xrdml、Bruker .raw(RAW1.01 ほか)、GSAS 形式(.gsa, .fxye, .raw 等。ISIS の ALT も可)、RIETAN-FP の .int(GENERAL / IGOR / 「点数 開始角 刻み」)、FullProf の .dat(自由形式、D1A/D2B の組形式)、Z-Rietveld の .histogramIgor、pdCIF(COD や Acta Cryst. E の CIF に粉末データが入っているもの。同じ CIF を相にも使える) | `data/public/fap/FAP.XRA` |
 | 結晶構造 | CIF(格子定数、空間群、原子座標) | `data/public/fap/fluorapatite_COD9001232.cif` |
 | 装置の情報 | ターゲット(Cu など)または波長、光学系(反射か透過か)、だいたいのピーク幅 | プリセットから選べる |
 
