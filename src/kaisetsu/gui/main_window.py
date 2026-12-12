@@ -332,6 +332,7 @@ class MainWindow(QMainWindow):
         self.act_range = self._add_action(
             m_data, tr("データ範囲と除外領域(&E)…"), self.edit_range, "Ctrl+E"
         )
+        self.act_isotopes = self._add_action(m_data, tr("中性子の同位体…"), self.edit_isotopes)
         self.act_phase = self._add_action(
             m_data,
             tr("相の設定(Rietveld / Le Bail / Pawley、選択配向軸、異方性)…"),
@@ -700,7 +701,7 @@ class MainWindow(QMainWindow):
             self.act_new, self.act_open, self.act_save, self.act_save_as,
             self.act_export_pattern, self.act_export_reflections, self.act_export_cif,
             self.act_load, self.act_add_phase, self.act_instrument, self.act_background,
-            self.act_range, self.act_phase, self.act_lattice, self.act_load_pdf,
+            self.act_range, self.act_isotopes, self.act_phase, self.act_lattice, self.act_load_pdf,
             self.act_transform, self.act_wizard, self.act_sequence,
             self.act_calc, self.act_refine, self.act_recipe, self.act_pdf_recipe,
             self.act_fix_all, self.act_undo, self.act_reset, self.act_residual,
@@ -951,7 +952,8 @@ class MainWindow(QMainWindow):
 
         複数 BANK の GSAS ファイルは、bank で番号を指定するか、all_banks=True でバンクごとに
         ヒストグラムを追加する(装置・試料は複製する。TOF ならバンクごとに装置ダイアログを出す)。
-        どちらも無いときは選択ダイアログを出す。装置を先に決めたウィザードからの呼び出しでも聞く
+        どちらも無いときは選択ダイアログを出す(ダイアログを出さずに読むなら bank=1 などを渡す)。
+        装置を先に決めたウィザードからの呼び出しでも聞く
         (以前は instrument があると聞かずに 1 つ目だけを読み、ウィザードの「読み込むバンクは
         完了のあとで選びます」と食い違っていた。2 レンジの Bruker .raw で見つけた)。
         """
@@ -988,10 +990,17 @@ class MainWindow(QMainWindow):
 
                     loaded = False
                     for k in range(1, n_banks + 1):
+                        # TOF の装置はバンクごとに違う(difC、2θ)ので複製せず、バンクごとに聞く
+                        # (Gemini のレビュー 2026-12-13)
+                        per_bank = (
+                            replace(instrument)
+                            if instrument is not None and not isinstance(instrument, TOFInstrument)
+                            else None
+                        )
                         loaded = (
                             self.load_data_file(
                                 path,
-                                replace(instrument) if instrument is not None else None,
+                                per_bank,
                                 replace(sample) if sample is not None else None,
                                 n_background,
                                 bank=k,
@@ -1262,6 +1271,46 @@ class MainWindow(QMainWindow):
             + ("(観測から推定し直し)" if estimate else "(係数は引き継ぎ)")
             + (f"、ハンプ {n_humps} 個" if n_humps else "")
         )
+        self.mark_dirty()
+        self._refresh_all()
+
+    def edit_isotopes(self) -> None:
+        """中性子の同位体を選ぶ(散乱長を同位体の値にする。実データでの確認 2026-12-12)。"""
+        if not self.project.histograms:
+            QMessageBox.information(self, "同位体", "先に回折データを読み込んでください")
+            return
+        h = self.project.histograms[self.current_hist]
+        if not h.is_neutron:
+            QMessageBox.information(
+                self, "同位体", "同位体の選択は中性子のデータで使います(X 線は元素で決まります)"
+            )
+            return
+        if not h.contributions:
+            QMessageBox.information(self, "同位体", "先に CIF から相を追加してください")
+            return
+        from kaisetsu.crystal.atoms import normalize_species, split_species
+        from kaisetsu.gui.isotope_dialog import IsotopeDialog
+
+        elements = sorted(
+            {
+                split_species(normalize_species(site.species))[0]
+                for name in h.contributions
+                for site in self.project.phases[name].structure.sites
+            }
+        )
+        dlg = IsotopeDialog(elements, dict(h.isotopes), self)
+        if dlg.exec() != IsotopeDialog.DialogCode.Accepted:
+            return
+        # ダイアログに出した元素だけを入れ替える(他の相・スクリプトで選んだ分は残す)
+        sel = {el: iso for el, iso in h.isotopes.items() if el not in dlg.combos}
+        sel.update(dlg.selection())
+        if sel == h.isotopes:
+            return
+        h.isotopes = sel
+        h.result = None
+        self.project.last_fit = None  # 天然の散乱長での精密化の診断・esd は使えない
+        what = "、".join(f"{el} → {iso}" for el, iso in sel.items()) or "すべて天然"
+        self.log(f"h{self.current_hist}: 中性子の同位体を {what} にしました")
         self.mark_dirty()
         self._refresh_all()
 

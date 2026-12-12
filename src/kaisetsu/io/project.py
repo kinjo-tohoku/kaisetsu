@@ -262,6 +262,8 @@ def project_to_dict(proj: Project) -> dict[str, Any]:
                 # レビュー 2026-12-12 RA-11)
                 "anomalous": _complex_map_to_json(h.anomalous),
                 "scattering_override": _complex_map_to_json(h.scattering_override),
+                # 中性子の同位体の選択(元素 → "11B" など)
+                "isotopes": dict(h.isotopes),
                 "fcj_method": h.fcj_method,
                 "d_min": h.d_min,
                 "d_min_margin_deg": h.d_min_margin_deg,
@@ -397,6 +399,7 @@ def project_from_dict(d: dict[str, Any]) -> Project:
         h.fcj_method = hd.get("fcj_method", "accurate")
         h.anomalous = _complex_map_from_json(hd.get("anomalous"))
         h.scattering_override = _complex_map_from_json(hd.get("scattering_override"))
+        h.isotopes = _isotopes_from_json(hd.get("isotopes"))
         for n, cd in hd["contributions"].items():
             pc = h.contributions[n]
             pc.scale = cd["scale"]
@@ -509,6 +512,21 @@ def _complex_map_to_json(m: dict[str, complex] | None) -> dict[str, list[float]]
     if m is None:
         return None
     return {str(k): [float(complex(v).real), float(complex(v).imag)] for k, v in m.items()}
+
+
+def _isotopes_from_json(d: object) -> dict[str, str]:
+    """保存された同位体の選択。表に無いラベル(手で書き換えた、将来の版の表にしか無い)は捨てる。"""
+    from kaisetsu.scattering.neutron import isotope_element
+    from kaisetsu.scattering.tables.isotopes import SEARS1992_ISOTOPES
+
+    if not isinstance(d, dict):
+        return {}
+    out: dict[str, str] = {}
+    for el, iso in d.items():
+        label = "2H" if str(iso) == "D" else str(iso)  # API で {"H": "D"} と書いたもの
+        if label in SEARS1992_ISOTOPES and isotope_element(label) == str(el):
+            out[str(el)] = label
+    return out
 
 
 def _complex_map_from_json(d: object) -> dict[str, complex] | None:

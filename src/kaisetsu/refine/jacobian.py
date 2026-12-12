@@ -95,7 +95,7 @@ def _f2_for(project: Project, hist: HistogramEntry, phase: str) -> FloatArray:
         tbl.hkl,
         hist.instrument.radiation,
         anomalous=hist.anomalous,
-        override=hist.scattering_override,
+        override=hist.scattering_overrides(),
     )
 
 

@@ -80,6 +80,7 @@ from kaisetsu.refine.rfactors import (
 )
 from kaisetsu.reflections.hkl import canonical_hkl
 from kaisetsu.reflections.structure_factor import powder_structure_factor_squared
+from kaisetsu.scattering.neutron import NeutronScatteringLengths
 
 FloatArray = npt.NDArray[np.float64]
 BoolArray = npt.NDArray[np.bool_]
@@ -317,6 +318,26 @@ class HistogramEntry:
     result: PatternResult | None = None
     #: 非晶質ハンプ(背景に加える)
     humps: list[GaussianHump] = field(default_factory=list)
+    #: 中性子の同位体の選択(元素記号 → 同位体のラベル、例 {"B": "11B"})。X 線では使わない
+    isotopes: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def is_neutron(self) -> bool:
+        return isinstance(self.instrument, TOFInstrument) or self.instrument.radiation.is_neutron
+
+    def scattering_overrides(self) -> dict[str, complex] | None:
+        """計算に渡す散乱因子の上書き。中性子なら同位体の選択を元素ごとの散乱長として加える。
+
+        scattering_override に同じキーがあればそちらを優先する。中性子用の LaB6 標準は ¹¹B で
+        作ってあり、天然の B の散乱長(5.30 − 0.21i fm)のままだと強度が合わない(Echidna の
+        実データで R_Bragg 5.1% → ¹¹B で 1.2%。実データでの確認 2026-12-12)。
+        """
+        if not self.isotopes or not self.is_neutron:
+            return self.scattering_override
+        table = NeutronScatteringLengths()
+        out = {el: table.scattering_length(iso) for el, iso in self.isotopes.items()}
+        out.update(self.scattering_override or {})
+        return out
 
     def background_total(self, x: npt.ArrayLike) -> FloatArray:
         """背景関数 + ハンプ。"""
@@ -1533,7 +1554,7 @@ class Project:
                 d_min=h.effective_d_min(),
                 d_max=h.effective_d_max(),
                 anomalous=h.anomalous,
-                scattering_override=h.scattering_override,
+                scattering_override=h.scattering_overrides(),
                 sample=h.sample,
             )
         return calculate_pattern(
@@ -1547,7 +1568,7 @@ class Project:
             kalpha2_mode=h.kalpha2_mode,
             fcj_method=h.fcj_method,
             anomalous=h.anomalous,
-            scattering_override=h.scattering_override,
+            scattering_override=h.scattering_overrides(),
         )
 
     def phase_pattern(self, hist: int, phase: str) -> FloatArray:
@@ -1557,6 +1578,8 @@ class Project:
         (`kaisetsu.refine.cell_scan`)。Pawley の相の強度は解き直さないので、呼び出し側で除く。
         """
         h = self.histograms[hist]
+        if phase not in h.contributions:
+            return np.zeros(len(h.data.x), dtype=np.float64)
         contribs = [
             pc
             for name, pc in zip(h.contributions, self._contributions_for(hist, h), strict=True)
@@ -1571,7 +1594,7 @@ class Project:
                 d_min=h.effective_d_min(),
                 d_max=h.effective_d_max(),
                 anomalous=h.anomalous,
-                scattering_override=h.scattering_override,
+                scattering_override=h.scattering_overrides(),
                 sample=h.sample,
             )
         else:
@@ -1586,7 +1609,7 @@ class Project:
                 kalpha2_mode=h.kalpha2_mode,
                 fcj_method=h.fcj_method,
                 anomalous=h.anomalous,
-                scattering_override=h.scattering_override,
+                scattering_override=h.scattering_overrides(),
             )
         return np.asarray(res.y_bragg, dtype=np.float64)
 
@@ -2004,7 +2027,7 @@ class Project:
                     refl.hkl,
                     h.instrument.radiation,
                     anomalous=h.anomalous,
-                    override=h.scattering_override,
+                    override=h.scattering_overrides(),
                 )
                 f2 = np.maximum(f2, 1e-3 * max(float(f2.max()), 1e-30))
             else:
@@ -2148,7 +2171,9 @@ class Project:
             np.concatenate(all_c),
             np.concatenate(all_w),
             n_par,
-            np.concatenate(all_b),
+            # PDF だけなら背景は無いので、背景差引の R 因子は出さない(0 の背景を渡すと
+            # 「背景差引」が Rp と同じ値で表示されていた。Gemini のレビュー 2026-12-13)
+            np.concatenate(all_b) if self.histograms else None,
         )
         return out
 
@@ -2195,6 +2220,40 @@ class Project:
 
     def canonical(self, phase: str, hkl: npt.ArrayLike) -> npt.NDArray[np.int64]:
         return canonical_hkl(self.phases[phase].structure.spacegroup, hkl)
+
+    def _isotope_notes(self) -> list[str]:
+        """中性子のヒストグラムで、吸収の強い元素を天然の組成のまま計算しているときの注意。
+
+        天然の B・Li・Cd・Sm・Eu・Gd・Dy は中性子をよく吸収するので、中性子の試料はふつう
+        同位体で作る(中性子用の LaB6 標準は ¹¹B)。気付かずに天然の散乱長で計算すると強度が
+        合わず、U が負に流れる(Echidna の LaB6: R_Bragg 5.1%、U(B) −0.005 Å²)。
+        """
+        from kaisetsu.crystal.atoms import normalize_species, split_species
+        from kaisetsu.scattering.neutron import STRONG_ABSORBERS, isotopes_of
+
+        notes: list[str] = []
+        for i, h in enumerate(self.histograms):
+            if not h.is_neutron:
+                continue
+            # Le Bail / Pawley の相は構造(元素)を強度に使わないので除く
+            elements = {
+                split_species(normalize_species(site.species))[0]
+                for name in h.contributions
+                if not self.phases[name].uses_f2_table
+                for site in self.phases[name].structure.sites
+            }
+            overridden = set(h.scattering_override or {})
+            for el in sorted(elements):
+                if el in STRONG_ABSORBERS and el not in h.isotopes and el not in overridden:
+                    choices = "・".join(isotopes_of(el))
+                    hint = f"({choices} が選べます)" if choices else ""
+                    notes.append(
+                        f"h{i}: {el} を天然の組成の散乱長で計算しています。天然の {el} は中性子を"
+                        "よく吸収するので、中性子の試料はふつう同位体で作ります(中性子用の LaB6 "
+                        "標準は ¹¹B)。同位体の試料なら「データ → 中性子の同位体」で選んで"
+                        f"ください{hint}"
+                    )
+        return notes
 
     def _cell_drift_notes(self) -> list[str]:
         """格子定数の長さが読み込み時の値(CIF など)から CELL_DRIFT_WARN 以上動いた相の注意。
@@ -2251,6 +2310,7 @@ class Project:
                     "PDF には Mo・Ag 線源(Q_max 15〜20 Å⁻¹)か放射光のデータを使ってください"
                 )
         notes.extend(self._cell_drift_notes())
+        notes.extend(self._isotope_notes())
         for z, d, c in position_correlations(self.last_fit):
             notes.append(
                 f"{z} と {d} の相関が {c:+.3f} と強く、ゼロ点と試料変位は区別できていません"

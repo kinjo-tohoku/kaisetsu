@@ -19,6 +19,7 @@ from collections.abc import Mapping
 import numpy as np
 import numpy.typing as npt
 
+from kaisetsu.crystal.atoms import normalize_species, split_species
 from kaisetsu.crystal.structure import ExpandedAtoms, Structure
 from kaisetsu.scattering.neutron import NeutronScatteringLengths
 from kaisetsu.scattering.radiation import Radiation
@@ -57,8 +58,17 @@ def species_scattering_factors(
     if radiation.is_neutron:
         table = NeutronScatteringLengths()
         for j, sp in enumerate(species):
-            if override is not None and sp in override:
-                out[:, j] = np.asarray(override[sp], dtype=np.complex128)
+            # 散乱種のラベルに無ければ元素記号で引く(同位体の選択は元素ごと。"B3+" にも
+            # ¹¹B を効かせる)
+            key = sp if override is not None and sp in override else None
+            if override is not None and key is None:
+                try:
+                    el = split_species(normalize_species(sp))[0]
+                except ValueError:
+                    el = ""  # "11B" など同位体のラベルそのもの: 元素では引かない
+                key = el if el in override else None
+            if override is not None and key is not None:
+                out[:, j] = np.asarray(override[key], dtype=np.complex128)
             else:
                 out[:, j] = table.scattering_length(sp)
         return out

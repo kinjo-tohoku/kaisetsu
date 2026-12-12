@@ -117,7 +117,14 @@ class DataPage(_FilePage):
                 "パラメータのダイアログが開くので、装置ファイル(.instprm / .zDiffractometer)を"
                 "読み込んでください。"
             )
-        return f"{len(d)} 点、2θ = {d.x[0]:.3f}〜{d.x[-1]:.3f}°、最大強度 {d.y.max():.0f}"
+        from kaisetsu.io.readers import bank_count
+
+        n_banks = bank_count(path)
+        # 2 レンジの Bruker .raw や複数 BANK の GSAS も、完了のあとで選ぶ(Gemini のレビュー 2026-12-13)
+        banks = f"(レンジ / BANK が {n_banks} 個。読み込むものは「完了」のあとで選びます)" * (
+            n_banks > 1
+        )
+        return f"{len(d)} 点、2θ = {d.x[0]:.3f}〜{d.x[-1]:.3f}°、最大強度 {d.y.max():.0f}{banks}"
 
     def metadata_for(self, path: str) -> dict[str, object]:
         """データファイルのメタデータ(直前に `describe` で調べたファイルなら読み直さない)。"""
@@ -413,6 +420,8 @@ class StartWizard(QWizard):
                 companion_source[2],
                 n_background=self.page_run.n_background.value(),
                 position=LATTICE_POSITION[self.page_run.disp.currentData()],
+                # Rietveld と同じ放射線のモデルで比べる(Kα2 の試行を外したなら Le Bail も外す)
+                try_no_kalpha2=self.page_run.ka2.isChecked(),
             )
         super().accept()
         main.run_recipe(recipe, companion=companion)
@@ -458,6 +467,7 @@ def le_bail_companion(
     *,
     n_background: int,
     position: str,
+    try_no_kalpha2: bool = True,
 ) -> Callable[[Callable[[str], None]], str]:
     """Rietveld のあとに同じデータを Le Bail で合わせ、Rwp の下限と比べる文を返す処理を作る。
 
@@ -483,6 +493,7 @@ def le_bail_companion(
             n_background=n_background,
             position=position,
             widths="instrument",
+            try_no_kalpha2=try_no_kalpha2,
             progress=progress,
             keep_project=False,
         )

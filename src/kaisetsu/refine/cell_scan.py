@@ -140,17 +140,26 @@ def _freeze_others(project: Project, phase: str) -> _Frozen | None:
     走査で全相を計算し直すので相の数の 2 乗で遅くなった(実データでの確認 2026-12-12)。
     Pawley の相があるヒストグラムは各点で強度を解き直すので使わない(None)。
     """
+    # 走査する相の格子定数に、他の相などのパラメータが拘束されていれば、その相も一緒に動くので
+    # 使い回せない(Gemini のレビュー 2026-12-13)
+    cell = {f"{phase}:cell:{k}" for k in ("a", "b", "c", "alpha", "beta", "gamma")}
+    for q in project.params:
+        if q.tie is not None and not q.name.startswith(f"{phase}:") and cell & set(q.tie.masters):
+            return None
     rest: dict[int, np.ndarray] = {}
     background: dict[int, np.ndarray] = {}
     for i, h in enumerate(project.histograms):
         if any(project.phases[n].pawley for n in h.contributions):
             return None
         res = project.calculate(i)
-        y_bragg = np.asarray(res.y_bragg, dtype=np.float64)
-        names = list(h.contributions)
-        if phase in names:
-            y_bragg = y_bragg - np.asarray(res.y_phases[names.index(phase)], dtype=np.float64)
-        rest[i] = y_bragg
+        # 他の相の寄与を直接足す(y_bragg = y_calc − 背景 から走査する相を引くと、背景が大きく
+        # Bragg 強度が小さいときに桁落ちする。Gemini のレビュー 2026-12-13)
+        others = [
+            np.asarray(res.y_phases[j], dtype=np.float64)
+            for j, name in enumerate(h.contributions)
+            if name != phase
+        ]
+        rest[i] = np.sum(others, axis=0) if others else np.zeros(len(h.data.x))
         background[i] = np.asarray(res.y_background, dtype=np.float64)
     return _Frozen(phase, rest, background)
 

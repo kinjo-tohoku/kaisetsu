@@ -189,6 +189,7 @@ class Recipe:
         results: list[FitResult] = []
         refine_steps = [i for i, s in enumerate(self.steps) if s.kind == "refine"]
         last_refine = refine_steps[-1] if refine_steps else -1
+        last_refined: tuple[Step, FitResult] | None = None
         for index, step in enumerate(self.steps):
             if step_started is not None:
                 step_started(step)
@@ -276,8 +277,29 @@ class Recipe:
                 f"レシピ '{self.name}' 段階 '{step.name}': {project.rfactors()['total']}"
             )
             results.append(res)
+            last_refined = (step, res)
             if progress is not None:
                 progress(step, res)
+        if self.guard_widths and last_refined is not None:
+            # 最後の精密化の段階でローレンツ幅を見られなかったとき(最後の段階が飛ばされた、後ろに
+            # 試行がある、after でもう一度精密化した、などのユーザー定義の手順)の保険。今の値から
+            # 番人を 1 回だけ回す(Gemini のレビュー 2026-12-13)
+            from kaisetsu.refine.width_check import width_violations
+
+            if any(v.kind == "lorentz" for v in width_violations(project)):
+                step, res = last_refined
+                now = {q.name: q.value for q in project.params}
+                new_res = self._guard_widths(
+                    project, step, now, res, iteration_progress, final=True
+                )
+                if new_res is not res:  # 精密化し直したときだけ(重複して足さない)
+                    project.log.append(
+                        f"レシピ '{self.name}' 段階 '{step.name}'(ローレンツ幅の点検): "
+                        f"{project.rfactors()['total']}"
+                    )
+                    results.append(new_res)
+                    if progress is not None:
+                        progress(step, new_res)
         return results
 
     def _guard_widths(
@@ -327,7 +349,9 @@ class Recipe:
         # 負(下限の −1)に戻って違反が消えなかった(Raney Ni の実データ。実データでの確認
         # 2026-12-12)
         floors: dict[str, float] = {}
-        for _attempt in range(3):
+        # 最後の段階ではガウス(U → V → W)とローレンツ(X, Y, Z)が重なりうるので回数を増やす
+        # (違反が無ければすぐ戻るので、普段の手間は変わらない)
+        for _attempt in range(6 if final else 3):
             fixed: list[str] = []
             for v in width_violations(project):
                 if v.kind == "gauss":
@@ -372,6 +396,15 @@ class Recipe:
                 f"レシピ '{self.name}' 段階 '{step.name}': ピーク幅(ガウス Γ_G²、ローレンツ Γ_L、"
                 f"TOF の σ²)がデータの一部で負になったので {what} を固定してやり直します"
             )
+            if not project.params.free():
+                # 幅だけを動かす段階で最後の 1 つを固定した(ユーザー定義の手順など)。精密化する
+                # ものが無いので、固定した値のまま終える(以前は ValueError で落ちた)。値を戻した
+                # ので、直前の精密化の結果(esd、診断)は捨てる
+                project.invalidate_results()
+                project.last_fit = None
+                for q in project.params:
+                    q.esd = None
+                return res
             res = project.refine(
                 max_cycles=step.max_cycles,
                 progress=iteration_progress,
@@ -420,6 +453,13 @@ class Recipe:
                 project.invalidate_results()
                 ratio *= r
             if ratio != 1.0:
+                # Kα2 の試行は幅を「この実行の開始時の値」に戻してから合わせ直すので、縮尺した値を
+                # 開始時の値にする(縮尺前の太い幅に戻すと W だけの段で合わず、早めの打ち切りで
+                # Kα2 なしを誤って捨てうる。Gemini のレビュー 2026-12-13)
+                for k in ("u", "v", "w", "x", "y", "z"):
+                    name = f"h{i}:inst:{k}"
+                    if name in project.params:
+                        self._run_start[name] = project.params[name].value
                 project.log.append(
                     f"{prefix}: h{i} のピーク幅の初期値が観測と {ratio:.2g} 倍違うので、"
                     f"幅のパラメータを縮尺しました(U, V, W は {ratio**2:.2g} 倍、"
@@ -517,15 +557,19 @@ class Recipe:
                 }
             )
             later = [n for n in widths if not n.endswith(":w") and project.params[n].is_free]
+            w_free = any(n.endswith(":w") and project.params[n].is_free for n in widths)
             lb = 3 if _has_le_bail(project) else 0
+            # W → 残りの 2 段階と早めの打ち切りは、W が動くときだけ。Le Bail 一括の既定(試料の
+            # 広がりだけ: X, Y)で W が固定なら、W の段では幅が 1 つも動かず、打ち切りで Kα1 の
+            # データの Kα2 なしを誤って捨てうる(Gemini のレビュー 2026-12-13)
+            stages = ("w", "all") if (w_free and later) else ("all",)
             try:
-                for stage in ("w", "all"):
-                    if stage == "w" and later:
+                for stage in stages:
+                    if stage == "w":
                         project.fix(*later)
-                    elif stage == "all":
-                        if not later:
-                            continue
-                        if project.rfactors()["total"].rwp > KALPHA2_EARLY_STOP * rwp0:
+                    elif len(stages) == 2:
+                        rwp_w = project.rfactors()["total"].rwp
+                        if rwp_w > max(KALPHA2_EARLY_STOP * rwp0, rwp0 + KALPHA2_EARLY_MARGIN):
                             break  # W だけで大きく悪い = Kα2 のあるデータ。この先は戻らない
                         project.vary(*later)
                     snapshot = project.snapshot()
@@ -1035,6 +1079,9 @@ KALPHA2_GAIN = 0.003
 #: Kα2 を外すと二重線の肩が残り、残りの幅(U, V, X, Y)を動かしても戻らない(実データの FAP で
 #: W だけで 9.25% → 27%。最後まで回すと試行だけで 18 秒かかっていた)
 KALPHA2_EARLY_STOP = 1.5
+#: 同じ打ち切りの、元の Rwp からの差の下限(5 ポイント)。元の Rwp が小さいときに比だけで
+#: 打ち切らない
+KALPHA2_EARLY_MARGIN = 0.05
 #: 残差のこぶを背景のハンプとして採用する Rwp の改善の下限(0.5 ポイント)
 HUMP_GAIN = 0.005
 #: ハンプの候補にする、こぶの高さの正味の最大強度に対する下限。背景の多項式がこぶを半分吸った残りは
@@ -1072,6 +1119,7 @@ def light_atom_uiso_groups(project: Project) -> list[tuple[str, list[str], float
     Returns:
         [(相の名前, [軽原子サイトのラベル], 軽原子の割合)]。Le Bail / Pawley の相は除く
     """
+    from kaisetsu.crystal.atoms import normalize_species, split_species
     from kaisetsu.scattering import NeutronScatteringLengths, XrayScatteringFactors
 
     neutron = bool(project.histograms) and all(
@@ -1079,6 +1127,9 @@ def light_atom_uiso_groups(project: Project) -> list[tuple[str, list[str], float
         for h in project.histograms
     )
     ntab = NeutronScatteringLengths() if neutron else None
+    # 同位体の選択(¹¹B、²H など)と散乱長の上書きも散乱能に入れる(最初のヒストグラムの選択。
+    # Gemini のレビュー 2026-12-13)
+    overrides = (project.histograms[0].scattering_overrides() or {}) if neutron else {}
     out: list[tuple[str, list[str], float]] = []
     for ph in project.phases.values():
         if ph.le_bail or ph.pawley:
@@ -1095,7 +1146,9 @@ def light_atom_uiso_groups(project: Project) -> list[tuple[str, list[str], float
             power = float(z)
             if ntab is not None:
                 try:
-                    power = abs(ntab.scattering_length(site.species))
+                    el = split_species(normalize_species(site.species))[0]
+                    b = overrides.get(site.species, overrides.get(el))
+                    power = abs(b if b is not None else ntab.scattering_length(site.species))
                 except (KeyError, ValueError):
                     pass
             w = float(site.occupancy) * float(m) * power
