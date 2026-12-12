@@ -951,11 +951,13 @@ class MainWindow(QMainWindow):
 
         複数 BANK の GSAS ファイルは、bank で番号を指定するか、all_banks=True でバンクごとに
         ヒストグラムを追加する(装置・試料は複製する。TOF ならバンクごとに装置ダイアログを出す)。
-        どちらも無く instrument も無いときは選択ダイアログを出す。
+        どちらも無いときは選択ダイアログを出す。装置を先に決めたウィザードからの呼び出しでも聞く
+        (以前は instrument があると聞かずに 1 つ目だけを読み、ウィザードの「読み込むバンクは
+        完了のあとで選びます」と食い違っていた。2 レンジの Bruker .raw で見つけた)。
         """
         if self._running:
             return False
-        if all_banks or (bank is None and instrument is None):
+        if all_banks or bank is None:
             from kaisetsu.io.readers import bank_count
 
             n_banks = bank_count(path)
