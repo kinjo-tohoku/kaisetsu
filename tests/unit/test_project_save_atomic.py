@@ -49,7 +49,8 @@ def test_failed_save_keeps_original_file(tmp_path: Path, monkeypatch: pytest.Mon
     proj = _project()
     path = tmp_path / "a.kaisetsu.json"
     save_project(proj, path, external_arrays=True)
-    npz = tmp_path / "a.npz"
+    # 配列は世代ごとの名前(レビュー 2026-12-12 C-20)
+    npz = tmp_path / project_io.json.loads(path.read_text(encoding="utf-8"))["arrays_file"]
     before = path.read_bytes()
     before_npz = npz.read_bytes()
 
@@ -71,12 +72,13 @@ def test_failed_save_keeps_original_file(tmp_path: Path, monkeypatch: pytest.Mon
     assert npz.read_bytes() == before_npz and path.read_bytes() == before
     monkeypatch.undo()
     # 一時ファイルが残らない
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.kaisetsu.json", "a.npz"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(["a.kaisetsu.json", npz.name])
     # 成功すれば置き換わる
     proj.name = "changed"
     save_project(proj, path)
     assert json.loads(path.read_text(encoding="utf-8"))["name"] == "changed"
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.kaisetsu.json", "a.npz"]
+    # 配列を内蔵して保存し直したので、もう参照されない配列ファイルは消える(C-20)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.kaisetsu.json"]
 
 
 def _tilted_perovskite() -> Project:

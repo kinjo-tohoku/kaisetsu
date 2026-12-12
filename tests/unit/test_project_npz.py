@@ -26,9 +26,10 @@ def test_external_arrays_roundtrip(tmp_path: Path) -> None:
     r = np.arange(0.01, 10.0, 0.01)
     proj.add_pdf(PDFData(r, np.sin(r), np.full_like(r, 0.1)), "xray", qmax=20.0)
     p = save_project(proj, tmp_path / "a.kaisetsu.json", external_arrays=True)
-    npz = tmp_path / "a.npz"
-    assert npz.exists()
     d = json.loads(p.read_text(encoding="utf-8"))
+    # 配列は世代ごとの名前(a.<中身のハッシュ>.npz)。JSON が名前を持つ(レビュー 2026-12-12 C-20)
+    npz = tmp_path / d["arrays_file"]
+    assert npz.name.startswith("a.") and npz.suffix == ".npz" and npz.exists()
     assert d["histograms"][0]["data"]["x"] == {"$npz": "h0_x"}
     assert d["pdf_datasets"][0]["data"]["dg"] == {"$npz": "g0_dg"}
     assert p.stat().st_size < 20_000  # 配列が JSON に無い

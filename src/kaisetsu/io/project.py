@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -255,6 +256,10 @@ def project_to_dict(proj: Project) -> dict[str, Any]:
                 "excluded": [list(e) for e in h.excluded],
                 "weight_factor": h.weight_factor,
                 "kalpha2_mode": h.kalpha2_mode,
+                # 異常分散 f′ + if″ と散乱因子の上書き(以前は保存されず、複製でも落ちた。
+                # レビュー 2026-12-12 RA-11)
+                "anomalous": _complex_map_to_json(h.anomalous),
+                "scattering_override": _complex_map_to_json(h.scattering_override),
                 "fcj_method": h.fcj_method,
                 "d_min": h.d_min,
                 "d_min_margin_deg": h.d_min_margin_deg,
@@ -388,6 +393,8 @@ def project_from_dict(d: dict[str, Any]) -> Project:
                 GaussianHump(float(hm["center"]), float(hm["fwhm"]), float(hm["height"]))
             )
         h.fcj_method = hd.get("fcj_method", "accurate")
+        h.anomalous = _complex_map_from_json(hd.get("anomalous"))
+        h.scattering_override = _complex_map_from_json(hd.get("scattering_override"))
         for n, cd in hd["contributions"].items():
             pc = h.contributions[n]
             pc.scale = cd["scale"]
@@ -489,6 +496,55 @@ def _migrate_param_names(params: dict[str, Any]) -> dict[str, Any]:
 _ARRAY_KEYS = ("x", "y", "weight", "r", "g", "dg")
 
 
+def _complex_map_to_json(m: dict[str, complex] | None) -> dict[str, list[float]] | None:
+    if m is None:
+        return None
+    return {str(k): [float(complex(v).real), float(complex(v).imag)] for k, v in m.items()}
+
+
+def _complex_map_from_json(d: object) -> dict[str, complex] | None:
+    if not isinstance(d, dict):
+        return None
+    out: dict[str, complex] = {}
+    for k, v in d.items():
+        if isinstance(v, list | tuple) and len(v) == 2:
+            out[str(k)] = complex(float(v[0]), float(v[1]))
+        elif isinstance(v, int | float):
+            out[str(k)] = complex(float(v), 0.0)
+    return out
+
+
+def _arrays_file_name(p: Path, arrays: dict[str, Any]) -> str:
+    """外部配列の .npz の名前。中身のハッシュを付けた世代ごとの名前にする(C-20)。"""
+    h = hashlib.sha1()
+    for k in sorted(arrays):
+        h.update(k.encode("utf-8"))
+        h.update(np.ascontiguousarray(arrays[k]).tobytes())
+    return f"{_npz_path(p).stem}.{h.hexdigest()[:12]}.npz"
+
+
+def _arrays_path(p: Path, d: dict[str, Any]) -> Path:
+    """JSON が参照する .npz。世代の名前(arrays_file)が無い古い形式は同名の .npz。"""
+    name = d.get("arrays_file")
+    if isinstance(name, str) and name:
+        return p.with_name(Path(name).name)
+    return _npz_path(p)
+
+
+def _previous_arrays_file(p: Path) -> Path | None:
+    """上書き前の JSON が参照していた世代の .npz(無ければ None。古い形式の同名 .npz は消さない)。"""
+    if not p.exists():
+        return None
+    try:
+        with p.open(encoding="utf-8") as f:
+            old = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if isinstance(old, dict) and isinstance(old.get("arrays_file"), str) and old["arrays_file"]:
+        return p.with_name(Path(old["arrays_file"]).name)
+    return None
+
+
 def _npz_path(p: Path) -> Path:
     name = p.name
     for suf in (".kaisetsu.json", ".json"):
@@ -547,15 +603,22 @@ def save_project(proj: Project, path: str | Path, *, external_arrays: bool = Fal
     """プロジェクトを JSON に保存する(書き込みは一時ファイル経由で、失敗しても元を壊さない)。"""
     p = Path(path)
     d = project_to_dict(proj)
+    previous = _previous_arrays_file(p)
     if external_arrays:
+        # 配列は世代ごとの名前の .npz に書き、最後に JSON を置き換えて参照を切り替える。以前は
+        # 同じ名前の .npz を先に置き換えたので、JSON の置き換えに失敗すると古い JSON が新しい
+        # データを参照し、黙って食い違った(レビュー 2026-12-12 C-20)
         arrays = _externalize(d)
-        _write_atomic(_npz_path(p), lambda t: np.savez_compressed(t, **arrays))
+        d["arrays_file"] = _arrays_file_name(p, arrays)
+        _write_atomic(p.with_name(d["arrays_file"]), lambda t: np.savez_compressed(t, **arrays))
     text = json.dumps(d, ensure_ascii=False, indent=1)
 
     def _write_json(t: Path) -> None:
         t.write_text(text, encoding="utf-8")
 
     _write_atomic(p, _write_json)
+    if previous is not None and previous.name != d.get("arrays_file"):
+        previous.unlink(missing_ok=True)  # もう参照されない前の世代
     return p
 
 
@@ -597,7 +660,10 @@ def load_project_with_notes(path: str | Path) -> tuple[Project, list[str]]:
         raise FileNotFoundError(f"プロジェクトファイルが見つかりません: {p}")
     with p.open(encoding="utf-8") as f:
         d = json.load(f)
-    _internalize(d, _npz_path(p))
+    if not isinstance(d, dict) or "histograms" not in d:
+        # JSON の配列や別のソフトの JSON を開いた(以前は AttributeError。レビュー 2026-12-12 RA-10)
+        raise ValueError(f"{p.name}: kaisetsu のプロジェクトファイルではありません")
+    _internalize(d, _arrays_path(p, d))
     proj = project_from_dict(d)
     notes = compatibility_notes(d, proj)
     for note in notes:
