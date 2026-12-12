@@ -162,7 +162,8 @@ def test_fetch_latest_falls_back_to_redirect(monkeypatch: pytest.MonkeyPatch) ->
 def test_download_file_streams_with_progress(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    payload = bytes(range(256)) * 1000
+    # 実行ファイルの先頭(digest が無いときは "MZ" を確かめる。レビュー 2026-12-12 IO-12)
+    payload = b"MZ" + bytes(range(256)) * 1000
     monkeypatch.setattr(
         update,
         "_open",
