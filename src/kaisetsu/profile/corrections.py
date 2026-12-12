@@ -282,7 +282,13 @@ def debye_scherrer_shift(
 ) -> FloatArray:
     """Debye-Scherrer 光学系の試料変位によるピークシフト Δ2θ [deg]。
 
-    Δ2θ = -(Δx cos 2θ + Δy sin 2θ) / R(Δx はビーム方向、Δy はそれに垂直)
+    Δ2θ = -(Δx cos 2θ + Δy sin 2θ) / R(Δx はビームに垂直、Δy はビーム方向。GSAS-II の
+    DisplaceX / DisplaceY と同じ。ビーム方向のずれは 2θ = 90° で最大に効き(sin 2θ)、垂直の
+    ずれは低角・高角で効く(cos 2θ)。以前はこの説明の向きが逆だった。式は同じ。レビュー
+    2026-12-12 PF-6)
+
+    出典: GSAS-II の G2pwd(Debye-Scherrer の試料変位); B. H. Toby, R. B. Von Dreele,
+    J. Appl. Cryst. 46, 544-549 (2013)
     """
     tt = np.radians(np.asarray(two_theta, dtype=np.float64))
     return np.asarray(
