@@ -140,9 +140,10 @@ class InterpolatedBackground:
         xa = np.asarray(x, dtype=np.float64)
         ya = np.asarray(y, dtype=np.float64)
         n_points = max(int(n_points), 2)
+        window_deg, smooth_deg = _windows_for_axis(xa, window_deg, 0.25)
         step = float(np.median(np.diff(xa)))
         window = int(max(3, min(round(window_deg / step), (len(xa) - 1) // 2)))
-        env = snip_background(_boxcar(ya, max(round(0.25 / step), 1)), window)
+        env = snip_background(_boxcar(ya, max(round(smooth_deg / step), 1)), window)
         px = np.linspace(float(xa[0]), float(xa[-1]), n_points)
         return cls(px, np.interp(px, xa, env), float(xa[0]), float(xa[-1]))
 
@@ -190,6 +191,21 @@ def _boxcar(a: FloatArray, n_points: int) -> FloatArray:
     return np.asarray(np.convolve(padded, kernel, mode="valid"))
 
 
+def _windows_for_axis(
+    x: npt.NDArray[np.float64], window_deg: float, smooth_deg: float
+) -> tuple[float, float]:
+    """SNIP の窓と平滑化の幅を x の単位に合わせる。
+
+    既定の 2° / 0.25° は 2θ [deg] 用。TOF [μs] など度でない x(最大が 360 を超える)では、
+    150° の範囲に対する同じ割合(範囲の 1.3% / 0.17%)にする。以前は μs をそのまま度として
+    3 点の窓になり、背景の初期値がピークに沿ってしまった(レビュー 2026-12-12 PF-7)。
+    """
+    if len(x) and float(x[-1]) > 360.0:
+        span = float(x[-1] - x[0])
+        return window_deg / 150.0 * span, smooth_deg / 150.0 * span
+    return window_deg, smooth_deg
+
+
 def estimate_chebyshev_background(
     x: npt.ArrayLike,
     y: npt.ArrayLike,
@@ -225,6 +241,7 @@ def estimate_chebyshev_background(
     ya = np.asarray(y, dtype=np.float64)
     if len(xa) < max(n_terms, 2) * 3:
         raise ValueError("背景を推定するにはデータ点が少なすぎます")
+    window_deg, smooth_deg = _windows_for_axis(xa, window_deg, smooth_deg)
     step = float(np.median(np.diff(xa)))
     window = int(max(3, min(round(window_deg / step), (len(xa) - 1) // 2)))
     env = snip_background(_boxcar(ya, round(smooth_deg / step)), window)
