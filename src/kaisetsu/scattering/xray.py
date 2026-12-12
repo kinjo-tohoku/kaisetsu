@@ -27,6 +27,11 @@ ComplexArray = npt.NDArray[np.complex128]
 log = logging.getLogger(__name__)
 
 TableName = Literal["it1992", "wk1995"]
+#: International Tables Vol. C (1992) の係数が誤っているイオン。高角で中性原子の値に近づかない
+#: (sinθ/λ = 1.0 で Ru4+ 12.65 対 Ru 13.97、Bi5+ 23.66 対 Bi 30.78。外側の電子 4〜5 個の違いなら
+#: 3% 以内に揃うはず)。Waasmaier & Kirfel (1995) の係数で置き換える。GSAS-II と gemmi は IT1992 の
+#: ままなので、この 2 つのイオンでは値が違う(意図的。レビュー 2026-12-12 CR-1)
+IT1992_REPLACED_IONS = ("Ru4+", "Bi5+")
 
 
 class XrayScatteringFactors:
@@ -73,7 +78,11 @@ class XrayScatteringFactors:
         raise KeyError(f"散乱因子テーブル {self.table_name} に {species!r} がありません")
 
     def coefficients(self, species: str) -> tuple[FloatArray, FloatArray, float]:
-        a, b, c = self._table[self.resolve(species)]
+        key = self.resolve(species)
+        if self._table is IT1992 and key in IT1992_REPLACED_IONS:
+            a, b, c = WK1995[key]
+        else:
+            a, b, c = self._table[key]
         return np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64), float(c)
 
     @staticmethod
