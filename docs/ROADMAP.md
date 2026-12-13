@@ -300,7 +300,7 @@ Phase 0〜6 は完了(進捗表参照)。この先の優先順位:
    `docs/validation/review_2026-10-18.md`)、`v0.1.17`(2026-10-19: v0.1.16 の kaisetsu.exe がウイルスバスターの
    機械学習判定 TROJ.Win32.TRX.XXPE50F13035 で隔離されたので、exe とインストーラにバージョン情報を付け、CI で
    PyInstaller の起動部分(bootloader)を sdist から MSVC で自前ビルドするようにした。`packaging/exe_version.py`、
-   `build_windows.ps1` が配布版のハッシュと違うことを確かめる)。2026-12-12: Codex(gpt-6.3-astra)と Claude 8 班の全体レビュー約 95 件をすべて対応(標準手順の位置補正の縮退と Kα2 の試行の順序、R_Bragg の対象、ファイルのヒントの Kα2、FullProf の10I8、VESTA .grd の軸順、CIF のブロック・文字コード・異方性 B、強度だけの形式、放射光の細いピークの幅、集合組織の基底、Ru4+ / Bi5+ の散乱因子、Pawley の範囲外の反射、MEM の Pawley 経路、表の編集欄、Ctrl+Z ほか。`docs/validation/review_2026-12-12.md`。未 Release)。アプリ内の
+   `build_windows.ps1` が配布版のハッシュと違うことを確かめる)、`v0.1.18`(2026-12-13: Codex(gpt-6.3-astra)と Claude 8 班の全体レビュー約 95 件をすべて対応(標準手順の位置補正の縮退と Kα2 の試行の順序、R_Bragg の対象、ファイルのヒントの Kα2、FullProf の10I8、VESTA .grd の軸順、CIF のブロック・文字コード・異方性 B、強度だけの形式、放射光の細いピークの幅、集合組織の基底、Ru4+ / Bi5+ の散乱因子、Pawley の範囲外の反射、MEM の Pawley 経路、表の編集欄、Ctrl+Z ほか。`docs/validation/review_2026-12-12.md`)、公開データ 9 種類と Zenodo の実データ 178 本での確認(Rigaku .asc の誤読、小数点がカンマのテキスト、幅の番人の下限、走査で動かない相の使い回し、格子定数が大きく動いたときの注意。`docs/validation/realdata_2026-12-12.md`)、中性子の同位体の選択(¹¹B の LaB6 で R_Bragg 5.1 → 1.2%)、Gemini 4 Neon のレビュー 2 回分、格子定数の走査を広げる判定(`docs/validation/cell_scan.md` 6 節))。アプリ内の
    更新確認は v0.1.4 から。説明書(`docs/user-guide`)は配布物に同梱し、ヘルプ → 「利用者ガイド」(F1)で
    アプリの中から読める(2026-10-15)。コード署名は利用者が増えてから、としていたが、2026-10-19 のウイルスバスター
    の誤検知で初心者が最初の警告で離脱する問題が現実になった。v0.1.17 の対策(バージョン情報、bootloader の
