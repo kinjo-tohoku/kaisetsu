@@ -24,8 +24,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from kaisetsu.gui.i18n import tr
-from kaisetsu.userdocs import DOCS, GUIDE_URL, doc_title, read_doc, section_headings, user_guide_dir
+from kaisetsu.gui.i18n import current_language, tr
+from kaisetsu.userdocs import DOCS, doc_title, guide_url, read_doc, section_headings, user_guide_dir
 
 
 class HelpWindow(QWidget):
@@ -35,7 +35,8 @@ class HelpWindow(QWidget):
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle(tr("利用者ガイド"))
         self.resize(1000, 720)
-        self.directory = directory if directory is not None else user_guide_dir()
+        # 表示の言語の版(英語・中国語はサブフォルダ en / zh。無ければ日本語版)
+        self.directory = directory if directory is not None else user_guide_dir(current_language())
         self.current: str = ""
         self._text: str = ""
 
@@ -107,7 +108,7 @@ class HelpWindow(QWidget):
                 tr("説明書がこの配布物に入っていません。")
                 + "\n\n"
                 + tr("GitHub の説明書を開いてください:")
-                + f" <{GUIDE_URL}>"
+                + f" <{guide_url(current_language())}>"
             )
         else:
             self.doc_list.setCurrentRow(0)
@@ -168,7 +169,7 @@ class HelpWindow(QWidget):
             self.browser.find(q, QTextDocument.FindFlag.FindBackward)
 
     def open_online(self) -> None:
-        QDesktopServices.openUrl(QUrl(GUIDE_URL))
+        QDesktopServices.openUrl(QUrl(guide_url(current_language())))
 
     # ------------------------------------------------------------------
     def _focus_search(self) -> None:

@@ -367,6 +367,12 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--version", action="version", version=f"kaisetsu {__version__}")
+    parser.add_argument(
+        "--lang",
+        choices=["ja", "en", "zh"],
+        help="表示の言語(日本語 ja / English en / 中文 zh。既定は環境変数 KAISETSU_LANG、"
+        "無ければ ja)。ログ・診断・書き出しの文もこの言語になる",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser(
@@ -498,21 +504,62 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _pop_language(argv: list[str]) -> str | None:
+    """--lang ja|en|zh(または --lang=en)を引数から抜き出す。
+
+    説明文を作る前に言語を決めるため先に読む。サブコマンドの前でも後ろでも書けるよう、
+    argparse に渡す前に取り除く(トップの --lang は --help に出すためだけのもの)。
+    """
+    lang: str | None = None
+    out: list[str] = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--lang" and i + 1 < len(argv):
+            lang = argv[i + 1]
+            i += 2
+            continue
+        if a.startswith("--lang="):
+            lang = a.split("=", 1)[1]
+            i += 1
+            continue
+        out.append(a)
+        i += 1
+    argv[:] = out
+    return lang
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    from kaisetsu.i18n import current_language, language_from_env, set_language
+
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(errors="replace")  # type: ignore[union-attr]
         except (AttributeError, ValueError):
             pass
+    args_list = list(argv) if argv is not None else sys.argv[1:]
+    before = current_language()
+    # 表示の言語: --lang → 環境変数 KAISETSU_LANG → 日本語(ログ・診断・書き出しの文もこの言語)。
+    # 終わったら戻す(テストやスクリプトから main を呼んだときに言語が残らないように)
+    set_language(_pop_language(args_list) or language_from_env() or "ja")
+    try:
+        return _run(args_list)
+    finally:
+        set_language(before)
+
+
+def _run(args_list: list[str]) -> int:
+    from kaisetsu.i18n import tr
+
     parser = build_parser()
-    args = parser.parse_args(list(argv) if argv is not None else None)
+    args = parser.parse_args(args_list)
     try:
         return int(args.func(args))
     except KeyboardInterrupt:
-        print("中断しました", file=sys.stderr)
+        print(tr("中断しました"), file=sys.stderr)
         return 130
     except (OSError, ValueError, KeyError, RuntimeError) as exc:
-        print(f"エラー: {exc}", file=sys.stderr)
+        print(tr("エラー: {error}", error=exc), file=sys.stderr)
         return 1
 
 

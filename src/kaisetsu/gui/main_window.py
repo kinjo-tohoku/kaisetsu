@@ -9,7 +9,7 @@ from typing import Any
 
 import numpy as np
 from PySide6.QtCore import QByteArray, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QCloseEvent, QDesktopServices, QKeySequence
+from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractButton,
     QCheckBox,
@@ -70,7 +70,7 @@ from kaisetsu.pdf.data import PDFData, read_pdf_data
 from kaisetsu.refine.project import HistogramEntry, Project, safe_phase_name
 from kaisetsu.refine.recipe import Recipe
 from kaisetsu.refine.undo import UndoState
-from kaisetsu.userdocs import GUIDE_URL, user_guide_dir
+from kaisetsu.userdocs import user_guide_dir
 
 log = logging.getLogger(__name__)
 
@@ -417,6 +417,8 @@ class MainWindow(QMainWindow):
         m_view.addAction(self.param_dock.toggleViewAction())
         m_view.addAction(self.structure_dock.toggleViewAction())
         m_view.addAction(self.history_dock.toggleViewAction())
+        m_view.addSeparator()
+        self._build_language_menu(m_view)
 
         m_help = mb.addMenu(tr("ヘルプ(&H)"))
         self.act_guide = self._add_action(
@@ -441,6 +443,41 @@ class MainWindow(QMainWindow):
         self._add_action(m_help, tr("バージョン情報(&A)"), self.show_about)
 
         self._build_toolbar()
+
+    def _build_language_menu(self, parent: QMenu) -> None:
+        """表示 → 言語(日本語 / English / 中文)。設定に書き、次の起動から切り替わる。
+
+        メニューの名前は 3 つの言語を並べて書く(読めない言語の画面でも見つけられるように)。
+        """
+        from kaisetsu.i18n import LANGUAGE_NAMES, LANGUAGES, current_language
+
+        menu = parent.addMenu("言語 / Language / 语言")
+        group = QActionGroup(self)
+        group.setExclusive(True)
+        self.language_actions: dict[str, QAction] = {}
+        for code in LANGUAGES:
+            act = QAction(LANGUAGE_NAMES[code], self)
+            act.setCheckable(True)
+            act.setChecked(code == current_language())
+            act.triggered.connect(lambda _checked=False, c=code: self.choose_language(c))
+            group.addAction(act)
+            menu.addAction(act)
+            self.language_actions[code] = act
+
+    def choose_language(self, code: str) -> None:
+        """表示の言語を設定に書く(次の起動から)。今の画面はそのまま。"""
+        from kaisetsu.i18n import normalize_language
+
+        code = normalize_language(code)
+        self.settings.setValue("language", code)
+        # 選んだ言語で知らせる(今の言語が読めない人が選ぶこともある)
+        msg = {
+            "ja": "表示の言語を日本語にしました。kaisetsu を起動し直すと切り替わります。",
+            "en": "The display language is set to English. Restart kaisetsu to apply it.",
+            "zh": "显示语言已设为中文。重新启动 kaisetsu 后生效。",
+        }[code]
+        self.log(msg)
+        QMessageBox.information(self, "kaisetsu", msg)
 
     def _build_toolbar(self) -> None:
         tb = QToolBar("メイン")
@@ -1788,8 +1825,11 @@ class MainWindow(QMainWindow):
         self._help_window.activateWindow()
 
     def open_online_guide(self) -> None:
-        """ヘルプ → オンラインの説明書。GitHub の説明書をブラウザで開く。"""
-        QDesktopServices.openUrl(QUrl(GUIDE_URL))
+        """ヘルプ → オンラインの説明書。GitHub の説明書(表示の言語の版)をブラウザで開く。"""
+        from kaisetsu.i18n import current_language
+        from kaisetsu.userdocs import guide_url
+
+        QDesktopServices.openUrl(QUrl(guide_url(current_language())))
 
     def show_naming_help(self) -> None:
         QMessageBox.information(

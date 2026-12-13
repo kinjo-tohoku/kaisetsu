@@ -104,12 +104,17 @@ def install_excepthook(log_path: Path | None = None) -> None:
             return
         showing = True
         try:
-            where = f"\n\n詳しい記録: {log_path}" if log_path is not None else ""
+            from kaisetsu.i18n import tr
+
+            where = tr("\n\n詳しい記録: {path}", path=log_path) if log_path is not None else ""
             QMessageBox.critical(
                 None,
-                "kaisetsu のエラー",
-                "処理の途中でエラーが起きました(その操作は完了していません):\n"
-                f"{exc_type.__name__}: {exc}{where}",
+                tr("kaisetsu のエラー"),
+                tr(
+                    "処理の途中でエラーが起きました(その操作は完了していません):\n{error}",
+                    error=f"{exc_type.__name__}: {exc}",
+                )
+                + where,
             )
         except Exception:  # ダイアログも出せない状態なら標準の出力に任せる
             sys.__excepthook__(exc_type, exc, tb)
@@ -126,13 +131,45 @@ def create_app(argv: list[str] | None = None) -> QApplication:
     app.setApplicationName("kaisetsu")
     app.setApplicationVersion(__version__)
     app.setOrganizationName("kaisetsu")
-    QLocale.setDefault(QLocale(QLocale.Language.Japanese, QLocale.Country.Japan))
+    from kaisetsu.i18n import current_language
+
+    lang = current_language()
+    QLocale.setDefault(QLocale(*_QT_LOCALES.get(lang, _QT_LOCALES["ja"])))
+    _install_qt_translator(cast(QApplication, app), lang)
     app.setAttribute(Qt.ApplicationAttribute.AA_DontUseNativeMenuBar, False)
     return cast(QApplication, app)
 
 
+#: 表示の言語ごとの Qt のロケール(数値・日付の書式)
+_QT_LOCALES = {
+    "ja": (QLocale.Language.Japanese, QLocale.Country.Japan),
+    "en": (QLocale.Language.English, QLocale.Country.UnitedStates),
+    "zh": (QLocale.Language.Chinese, QLocale.Country.China),
+}
+#: Qt 自身の文字列(標準のボタン・ファイルダイアログ)の訳。英語は Qt の元の文字列のまま
+_QT_TRANSLATIONS = {"ja": "qtbase_ja", "zh": "qtbase_zh_CN"}
+
+
+def _install_qt_translator(app: QApplication, lang: str) -> None:
+    """Qt 自身の文字列(OK・キャンセル、ファイルダイアログ)を表示の言語にする。
+
+    PySide6 に付いている qtbase_*.qm を読む。見つからなければ何もしない(Qt の英語のまま)。
+    """
+    name = _QT_TRANSLATIONS.get(lang)
+    if name is None:
+        return
+    from PySide6.QtCore import QLibraryInfo, QTranslator
+
+    translator = QTranslator(app)
+    if translator.load(name, QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
+        app.installTranslator(translator)
+    else:
+        log.info("Qt の訳 %s が見つからないので、Qt の標準の文字列は英語のままです", name)
+
+
 def main(argv: list[str] | None = None) -> int:
-    """起動。``--lang en`` または設定 "language" で英語 UI。
+    """起動。表示の言語は ``--lang ja|en|zh`` → 設定 "language"(表示メニューで選ぶ)→ 環境変数
+    KAISETSU_LANG → 日本語の順で決める。
 
     ``--smoke-test 結果ファイル`` は配布物(PyInstaller / インストーラ)の起動確認用。
     ウィンドウを出した後に `kaisetsu.selftest.quick_check` を走らせ、結果をファイルに書いて終了する
@@ -148,10 +185,10 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["KAISETSU_NO_UPDATE_CHECK"] = "1"  # 起動確認では GitHub に行かない
     log_path = setup_logging()
     install_excepthook(log_path)
-    from kaisetsu.gui.i18n import set_language
     from kaisetsu.gui.settings import app_settings
+    from kaisetsu.i18n import language_from_env, set_language
 
-    lang = str(app_settings().value("language", "ja"))
+    lang = str(app_settings().value("language", "") or "") or language_from_env() or "ja"
     if "--lang" in args:
         i = args.index("--lang")
         if i + 1 < len(args):
