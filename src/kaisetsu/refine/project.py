@@ -2227,6 +2227,7 @@ class Project:
         天然の B・Li・Cd・Sm・Eu・Gd・Dy は中性子をよく吸収するので、中性子の試料はふつう
         同位体で作る(中性子用の LaB6 標準は ¹¹B)。気付かずに天然の散乱長で計算すると強度が
         合わず、U が負に流れる(Echidna の LaB6: R_Bragg 5.1%、U(B) −0.005 Å²)。
+        案内するのは同位体の表で選べる B・Li・Cd・Gd(`STRONG_ABSORBERS`)だけ。
         """
         from kaisetsu.crystal.atoms import normalize_species, split_species
         from kaisetsu.scattering.neutron import STRONG_ABSORBERS, isotopes_of
