@@ -540,6 +540,8 @@ def run_mem(
     # 収束した解を優先し、1 つも無いときだけ打ち切りの解から選ぶ
     best_conv: tuple[float, float, float, FloatArray] | None = None
     best_any: tuple[float, float, float, FloatArray] | None = None
+    # C が最小の (C, λ, x)。目標に届かないと分かったとき(_plateau)に返す
+    best_low: tuple[float, float, FloatArray] | None = None
     for outer in range(max_outer):
         # 途中で打ち切った C は λ について単調でなく、lo / hi に入れると割線法・二分法が
         # 偶然「目標を少し超えた」打ち切りの点に縮んだまま探索上限に達する(予算を 400 に
@@ -568,10 +570,21 @@ def run_mem(
             best_any = (dist, lam, chi2, x.copy())
         if converged and (best_conv is None or dist < best_conv[0]):
             best_conv = (dist, lam, chi2, x.copy())
+        if best_low is None or chi2 < best_low[0]:
+            best_low = (chi2, lam, x.copy())
         if progress is not None:
             progress(outer + 1, lam, chi2)
         if converged and abs(chi2 - target_chi2) <= chi2_tol * target_chi2:
             msg = f"収束: C = {chi2:.4f}(λ = {lam:.3g}、外側反復 {outer + 1} 回)"
+            break
+        if not near_target and chi2 > 3.0 * target_chi2 and _plateau(history):
+            # λ を上げても C が下がらない: 目標には届かない。C が最小の解を返す
+            chi2, lam, x = best_low
+            msg = (
+                f"λ を大きくしても C が {chi2:.3g} から下がらないので探索を止めました(目標 "
+                f"{target_chi2})。正の密度と矛盾する F_obs が混じっています(粗いモデルの位相、"
+                "重なった反射の分け方、粗い格子など)。C が最小の解を返します"
+            )
             break
         near_target = near_target or dist < math.log(3.0)
         pt = (math.log(lam), math.log(max(chi2, 1e-300)))
@@ -717,6 +730,28 @@ _BRACKET_MIN_RATIO = 0.005
 #: 割線の傾きの推定に使う点は、目標の 1/30〜30 倍の範囲にある収束した点だけ
 #: (λ が小さすぎて密度が事前分布のままの点では C が飽和していて傾きが浅く出る)
 _INFORMATIVE = math.log(30.0)
+#: 目標に届かない(正の密度と矛盾する F_obs が混じっている)とみなす判定: C が目標の 3 倍より
+#: 大きいまま、λ を _PLATEAU_LAMBDA_RATIO 倍以上にしても C の減りが _PLATEAU_RTOL 未満、が 2 回
+#: 続く。目標に届く入力では λ を 10 倍にすると C は数十分の 1 になる(傾き −1.7)ので紛れない。
+#: 以前は λ を 1e41 まで上げ続けて上限に達し、「収束した解のうち目標に最も近いもの」を返していたが、
+#: 大きな λ の解は予算内に収束と判定されにくく、計算機によっては λ がほぼ 0 の平らな密度
+#: (C = 6450)が選ばれた(GitHub Actions の Windows、PbSO4 の粗いモデル、2026-12-13)。判定は
+#: 収束の判定(計算機で揺れる)を使わず、C の値だけで行う
+_PLATEAU_RTOL = 0.01
+_PLATEAU_LAMBDA_RATIO = 10.0
+
+
+def _plateau(history: list[tuple[float, float]]) -> bool:
+    """直近 3 回の (λ, C) で、λ を増やしても C がほとんど下がらないことが 2 回続いたか。"""
+    if len(history) < 3:
+        return False
+    (l1, c1), (l2, c2), (l3, c3) = history[-3:]
+    return (
+        l2 >= _PLATEAU_LAMBDA_RATIO * l1
+        and l3 >= _PLATEAU_LAMBDA_RATIO * l2
+        and c2 > (1.0 - _PLATEAU_RTOL) * c1
+        and c3 > (1.0 - _PLATEAU_RTOL) * c2
+    )
 
 
 def _next_lambda(
