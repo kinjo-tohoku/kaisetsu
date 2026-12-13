@@ -278,6 +278,56 @@ def test_mem_returns_closest_to_target_when_search_exhausted() -> None:
     assert res.lam == best[0] and res.chi2 == best[1]
 
 
+def _unreachable_input() -> MEMInput:
+    """F_obs の 1 本を F(000) の 1.5 倍にした入力。正の密度では |F(h)| ≤ F(000) なので C は
+    目標の 1 に届かない(粗いモデルの位相や重なった反射の分け方で、実データでも起きる)。"""
+    inp, _ = _synthetic_input(_nacl(), 1.0, 16, 0.02)
+    fobs = inp.f_obs.copy()
+    sig = inp.sigma.copy()
+    k = int(np.argmax(np.abs(fobs)))
+    fobs[k] = fobs[k] / abs(fobs[k]) * 1.5 * inp.f000
+    sig[k] = 0.01 * abs(fobs[k])
+    return MEMInput(inp.lattice, inp.spacegroup, inp.hkl, fobs, sig, inp.f000, inp.grid)
+
+
+@pytest.mark.parametrize("flaky", [False, True])
+def test_mem_stops_and_returns_lowest_c_when_target_is_unreachable(
+    flaky: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """目標に届かない入力では、C が平らになったところで止め、C が最小の解を返す。
+
+    以前は λ を 1e41 まで上げて上限 25 回に達し、「収束した解のうち目標に最も近いもの」を返した
+    (C = 2185、最小は 176)。大きな λ の回が収束と判定されない計算機(GitHub Actions の Windows)
+    では λ がほぼ 0 の平らな密度(C = 2918、最大 / 平均 = 1.03)になった。flaky はその模擬。
+    """
+    import kaisetsu.mem.core as core
+
+    if flaky:
+        real = core._minimize_at_lambda
+        calls = [0]
+
+        def flaky_minimize(*a, **kw):  # type: ignore[no-untyped-def]
+            calls[0] += 1
+            x, used, ok, settled = real(*a, **kw)
+            return (x, used, False, False) if calls[0] >= 3 else (x, used, ok, settled)
+
+        monkeypatch.setattr(core, "_minimize_at_lambda", flaky_minimize)
+    res = run_mem(_unreachable_input())
+    assert "下がらない" in res.message
+    assert len(res.history) < 10
+    assert res.chi2 == min(c for _, c in res.history) and res.chi2 > 3.0
+    assert float(res.density.max() / res.density.mean()) > 20.0  # 平らな事前分布のままではない
+
+
+def test_plateau_rule() -> None:
+    from kaisetsu.mem.core import _plateau
+
+    assert not _plateau([(1.0, 10.0), (100.0, 9.99)])  # 点が足りない
+    assert _plateau([(1.0, 7.25), (100.0, 7.2), (1e4, 7.18)])
+    assert not _plateau([(1.0, 100.0), (100.0, 10.0), (1e4, 9.99)])  # 1 回目は大きく下がった
+    assert not _plateau([(1.0, 7.0), (2.0, 7.0), (4.0, 7.0)])  # λ の増え方が小さい(区間の中の探索)
+
+
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_lambda_search_with_small_inner_budget(seed: int) -> None:
     """内側の予算が小さくても(400)λ の探索は収束する(レビュー 2026-10-17 差分 #1)。
