@@ -20,6 +20,7 @@ import numpy.typing as npt
 from kaisetsu.crystal.lattice import Lattice
 from kaisetsu.crystal.spacegroup import SpaceGroup
 from kaisetsu.errors import PatternSizeError
+from kaisetsu.i18n import tr
 
 IntArray = npt.NDArray[np.int64]
 FloatArray = npt.NDArray[np.float64]
@@ -41,7 +42,7 @@ class ReflectionList:
     def __post_init__(self) -> None:
         n = len(self.hkl)
         if self.d.shape != (n,) or self.multiplicity.shape != (n,):
-            raise ValueError("hkl, d, multiplicity の長さが一致しません")
+            raise ValueError(tr("hkl, d, multiplicity の長さが一致しません"))
 
     def __len__(self) -> int:
         return len(self.hkl)
@@ -124,7 +125,7 @@ def generate_reflections(
         max_candidates: hkl の候補の上限。超えたら `PatternSizeError`(格子定数の発散)
     """
     if d_min <= 0:
-        raise ValueError(f"d_min は正でなければなりません: {d_min}")
+        raise ValueError(tr("d_min は正でなければなりません: {d_min}", d_min=d_min))
     # |h| ≤ a/d_min(h = a·s, |s| = 1/d のコーシー・シュワルツ)。採否の判定(下の keep)と
     # 同じ相対誤差を見込む(a/d_min がちょうど整数のとき端の反射が候補から落ちないように)
     hmax = math.floor(lattice.a / d_min * (1.0 + 1e-12))
@@ -133,10 +134,18 @@ def generate_reflections(
     n_cand = (2 * hmax + 1) * (2 * kmax + 1) * (2 * lmax + 1)
     if n_cand > max_candidates:
         raise PatternSizeError(
-            f"hkl の候補が {n_cand:.2e} 個になり上限 {max_candidates:.1e} 個を超えました"
-            f"(a, b, c = {lattice.a:.2f}, {lattice.b:.2f}, {lattice.c:.2f} Å、"
-            f"d_min = {d_min:.3f} Å)。格子定数が発散しているか、データ範囲に対して"
-            "格子が大きすぎます。格子定数を確かめるか、2θ(d_min)の範囲を狭めてください"
+            tr(
+                "hkl の候補が {n:.2e} 個になり上限 {limit:.1e} 個を超えました"
+                "(a, b, c = {a:.2f}, {b:.2f}, {c:.2f} Å、"
+                "d_min = {d_min:.3f} Å)。格子定数が発散しているか、データ範囲に対して"
+                "格子が大きすぎます。格子定数を確かめるか、2θ(d_min)の範囲を狭めてください",
+                n=n_cand,
+                limit=max_candidates,
+                a=lattice.a,
+                b=lattice.b,
+                c=lattice.c,
+                d_min=d_min,
+            )
         )
     hr = np.arange(-hmax, hmax + 1, dtype=np.int64)
     kr = np.arange(-kmax, kmax + 1, dtype=np.int64)

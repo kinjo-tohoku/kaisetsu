@@ -51,7 +51,7 @@ class _FilePage(QWizardPage):
         row = QHBoxLayout()
         self.edit = QLineEdit()
         self.edit.setReadOnly(True)
-        btn = QPushButton("ファイルを選ぶ…")
+        btn = QPushButton(tr("ファイルを選ぶ…"))
         btn.clicked.connect(self._browse)
         row.addWidget(self.edit, 1)
         row.addWidget(btn)
@@ -84,9 +84,11 @@ class _FilePage(QWizardPage):
 class DataPage(_FilePage):
     def __init__(self, parent: QWizard | None = None) -> None:
         super().__init__(
-            "1. 回折データ",
-            "測定した粉末回折パターンのファイルを選びます(xy / xye / Rigaku .ras / PANalytical .xrdml / "
-            "Bruker .raw / GSAS 形式など)。",
+            tr("1. 回折データ"),
+            tr(
+                "測定した粉末回折パターンのファイルを選びます(xy / xye / Rigaku .ras / PANalytical .xrdml / "
+                "Bruker .raw / GSAS 形式など)。"
+            ),
             DATA_FILTER,
             parent,
         )
@@ -98,33 +100,49 @@ class DataPage(_FilePage):
         try:
             d = read_powder_data(path)
         except Exception as exc:
-            return f"読み込めません: {exc}"
+            return tr("読み込めません: {error}", error=exc)
         few = too_few_points_message(d, Path(path).name)
         if few:
-            return f"読み込めません: {few}"
+            return tr("読み込めません: {error}", error=few)
         self._metadata = dict(d.metadata)
         if d.metadata.get("xunit") == "tof_us":
             from kaisetsu.io.readers import bank_count
 
             n_banks = bank_count(path)
-            banks = f"(BANK が {n_banks} 個。読み込むバンクは「完了」のあとで選びます)" * (
-                n_banks > 1
+            banks = (
+                tr("(BANK が {n} 個。読み込むバンクは「完了」のあとで選びます)", n=n_banks)
+                if n_banks > 1
+                else ""
             )
-            return (
-                f"{len(d)} 点、TOF = {d.x[0]:.1f}〜{d.x[-1]:.1f} μs(飛行時間のデータ)、"
-                f"最大強度 {d.y.max():.0f}{banks}\n"
+            return tr(
+                "{n} 点、TOF = {x0:.1f}〜{x1:.1f} μs(飛行時間のデータ)、"
+                "最大強度 {ymax:.0f}{banks}\n"
                 "TOF のデータでは 3 ページ目の装置の設定は使いません。「完了」を押すと TOF 装置"
                 "パラメータのダイアログが開くので、装置ファイル(.instprm / .zDiffractometer)を"
-                "読み込んでください。"
+                "読み込んでください。",
+                n=len(d),
+                x0=float(d.x[0]),
+                x1=float(d.x[-1]),
+                ymax=float(d.y.max()),
+                banks=banks,
             )
         from kaisetsu.io.readers import bank_count
 
         n_banks = bank_count(path)
         # 2 レンジの Bruker .raw や複数 BANK の GSAS も、完了のあとで選ぶ(Gemini のレビュー 2026-12-13)
-        banks = f"(レンジ / BANK が {n_banks} 個。読み込むものは「完了」のあとで選びます)" * (
-            n_banks > 1
+        banks = (
+            tr("(レンジ / BANK が {n} 個。読み込むものは「完了」のあとで選びます)", n=n_banks)
+            if n_banks > 1
+            else ""
         )
-        return f"{len(d)} 点、2θ = {d.x[0]:.3f}〜{d.x[-1]:.3f}°、最大強度 {d.y.max():.0f}{banks}"
+        return tr(
+            "{n} 点、2θ = {x0:.3f}〜{x1:.3f}°、最大強度 {ymax:.0f}{banks}",
+            n=len(d),
+            x0=float(d.x[0]),
+            x1=float(d.x[-1]),
+            ymax=float(d.y.max()),
+            banks=banks,
+        )
 
     def metadata_for(self, path: str) -> dict[str, object]:
         """データファイルのメタデータ(直前に `describe` で調べたファイルなら読み直さない)。"""
@@ -140,9 +158,9 @@ class DataPage(_FilePage):
 class PhasePage(_FilePage):
     def __init__(self, parent: QWizard | None = None) -> None:
         super().__init__(
-            "2. 結晶構造(CIF)",
-            "試料に含まれる相の結晶構造を CIF ファイルで指定します。",
-            "CIF (*.cif);;すべて (*)",
+            tr("2. 結晶構造(CIF)"),
+            tr("試料に含まれる相の結晶構造を CIF ファイルで指定します。"),
+            "CIF (*.cif);;" + tr("すべて") + " (*)",
             parent,
         )
 
@@ -151,22 +169,30 @@ class PhasePage(_FilePage):
         try:
             st = read_structure(path, warnings=notes)
         except Exception as exc:
-            return f"読み込めません: {exc}"
-        text = f"{st.name}: 空間群 {st.spacegroup.hm}, {st.lattice}, {st.n_sites} サイト"
+            return tr("読み込めません: {error}", error=exc)
+        text = tr(
+            "{name}: 空間群 {sg}, {lattice}, {n} サイト",
+            name=st.name,
+            sg=st.spacegroup.hm,
+            lattice=st.lattice,
+            n=st.n_sites,
+        )
         for note in notes:
-            text += "\n注意: " + note
+            text += "\n" + tr("注意: {note}", note=note)
         return text
 
 
 class InstrumentPage(QWizardPage):
     def __init__(self, parent: QWizard | None = None) -> None:
         super().__init__(parent)
-        self.setTitle("3. 装置")
-        self.setSubTitle("使った装置に近いプリセットを選び、必要なら波長や光学系を直します。")
+        self.setTitle(tr("3. 装置"))
+        self.setSubTitle(tr("使った装置に近いプリセットを選び、必要なら波長や光学系を直します。"))
         layout = QVBoxLayout(self)
         self.tof_note = QLabel(
-            "選んだデータは TOF(飛行時間)です。このページの設定(定波長の装置)は使いません。"
-            "そのまま「次へ」を押してください。「完了」のあとで TOF 装置パラメータのダイアログが開きます。"
+            tr(
+                "選んだデータは TOF(飛行時間)です。このページの設定(定波長の装置)は使いません。"
+                "そのまま「次へ」を押してください。「完了」のあとで TOF 装置パラメータのダイアログが開きます。"
+            )
         )
         self.tof_note.setWordWrap(True)
         self.tof_note.setStyleSheet("color: #b02020; font-weight: bold;")
@@ -187,77 +213,90 @@ class InstrumentPage(QWizardPage):
 class RunPage(QWizardPage):
     def __init__(self, parent: QWizard | None = None) -> None:
         super().__init__(parent)
-        self.setTitle("4. 精密化")
+        self.setTitle(tr("4. 精密化"))
         self.setSubTitle(
-            "「完了」を押すと、推奨の順序で精密化を実行します(途中経過はログに出ます)。"
+            tr("「完了」を押すと、推奨の順序で精密化を実行します(途中経過はログに出ます)。")
         )
         layout = QVBoxLayout(self)
-        mode = QGroupBox("解析の種類")
+        mode = QGroupBox(tr("解析の種類"))
         vm = QVBoxLayout(mode)
         self.rb_rietveld = QRadioButton(
-            "Rietveld: 構造モデル(CIF の原子座標)から強度を計算する。原子座標や U も動かせる"
+            tr("Rietveld: 構造モデル(CIF の原子座標)から強度を計算する。原子座標や U も動かせる")
         )
         self.rb_lebail = QRadioButton(
-            "Le Bail: 構造を使わず各反射の強度を観測に合わせる(格子定数とピーク形だけ決める)"
+            tr("Le Bail: 構造を使わず各反射の強度を観測に合わせる(格子定数とピーク形だけ決める)")
         )
         self.rb_rietveld.setChecked(True)
         self.rb_lebail.setToolTip(
-            "構造が分からない、合っているか怪しい、CIF に原子座標が無い、まず格子定数とプロファイルだけ"
-            "決めたい、というときに。CIF からは空間群と格子定数の初期値だけを使います"
+            tr(
+                "構造が分からない、合っているか怪しい、CIF に原子座標が無い、まず格子定数とプロファイルだけ"
+                "決めたい、というときに。CIF からは空間群と格子定数の初期値だけを使います"
+            )
         )
         vm.addWidget(self.rb_rietveld)
         vm.addWidget(self.rb_lebail)
         layout.addWidget(mode)
-        self.cell_scan = QCheckBox("格子定数の初期値を ±1% 振って、ピークが重なる谷から始める")
+        self.cell_scan = QCheckBox(tr("格子定数の初期値を ±1% 振って、ピークが重なる谷から始める"))
         self.cell_scan.setChecked(True)
         self.cell_scan.setToolTip(
-            "CIF の格子定数が試料と少し違っても(温度・組成)、最初に ±1% の範囲で振って"
-            "計算ピークが観測ピークに重なる初期値を見つけます。数秒で済みます"
+            tr(
+                "CIF の格子定数が試料と少し違っても(温度・組成)、最初に ±1% の範囲で振って"
+                "計算ピークが観測ピークに重なる初期値を見つけます。数秒で済みます"
+            )
         )
-        self.coords = QCheckBox("原子座標も動かす")
+        self.coords = QCheckBox(tr("原子座標も動かす"))
         self.coords.setChecked(True)
-        self.adp = QCheckBox("変位パラメータ(U)も動かす")
+        self.adp = QCheckBox(tr("変位パラメータ(U)も動かす"))
         self.adp.setChecked(True)
         # ピーク位置の補正(standard_recipe の position)。既定は自動で、幅が合ったあとに
-        # ゼロ点のみ / 試料変位のみ / 両方を試して χ² で選ぶ
+        # ゼロ点のみ / 試料変位のみ / 両方を試して χ² で選ぶ。表示は訳し、itemData の mode
+        # (言語によらない)で判断する
         self.disp = QComboBox()
         for label, mode in (
             (
-                "ピーク位置の補正: 自動(ゼロ点のみ / 試料変位のみ / 両方を試して良い方を採る)",
+                tr("ピーク位置の補正: 自動(ゼロ点のみ / 試料変位のみ / 両方を試して良い方を採る)"),
                 "auto",
             ),
-            ("ピーク位置の補正: ゼロ点だけ", "zero"),
+            (tr("ピーク位置の補正: ゼロ点だけ"), "zero"),
             (
-                "ピーク位置の補正: 試料変位だけ(平板: 高さずれ、キャピラリ: x, y ずれ)",
+                tr("ピーク位置の補正: 試料変位だけ(平板: 高さずれ、キャピラリ: x, y ずれ)"),
                 "displacement",
             ),
-            ("ピーク位置の補正: ゼロ点と試料変位の両方", "both"),
+            (tr("ピーク位置の補正: ゼロ点と試料変位の両方"), "both"),
         ):
             self.disp.addItem(label, mode)
         self.disp.setToolTip(
-            "平板(Bragg-Brentano)の主な系統誤差は試料高さのずれで、ゼロ点だけを動かすと"
-            "格子定数がそのずれを吸います(高さ 0.15 mm で −200 ppm)。自動では幅が合ったあとに"
-            "3 通りを試し、χ² の差が小さければ変数の少ない方を採ります。校正済みのゼロ点がある"
-            "ときは「試料変位だけ」にすると、その値を固定したまま使えます"
+            tr(
+                "平板(Bragg-Brentano)の主な系統誤差は試料高さのずれで、ゼロ点だけを動かすと"
+                "格子定数がそのずれを吸います(高さ 0.15 mm で −200 ppm)。自動では幅が合ったあとに"
+                "3 通りを試し、χ² の差が小さければ変数の少ない方を採ります。校正済みのゼロ点がある"
+                "ときは「試料変位だけ」にすると、その値を固定したまま使えます"
+            )
         )
-        self.rough = QCheckBox("表面粗さも動かす(重い元素など吸収の強い試料。Bragg-Brentano)")
-        self.ka2 = QCheckBox("Kα2 なしも試して良い方を採る(単色化されたデータかどうか)")
+        self.rough = QCheckBox(tr("表面粗さも動かす(重い元素など吸収の強い試料。Bragg-Brentano)"))
+        self.ka2 = QCheckBox(tr("Kα2 なしも試して良い方を採る(単色化されたデータかどうか)"))
         self.ka2.setChecked(True)
-        self.light = QCheckBox("軽原子の U_iso を共通にする(重原子が散乱を支配するとき)")
+        self.light = QCheckBox(tr("軽原子の U_iso を共通にする(重原子が散乱を支配するとき)"))
         self.light.setChecked(True)
-        self.humps = QCheckBox("残差の広いこぶを背景のハンプにして試す(ガラスキャピラリ・非晶質)")
+        self.humps = QCheckBox(
+            tr("残差の広いこぶを背景のハンプにして試す(ガラスキャピラリ・非晶質)")
+        )
         self.humps.setChecked(True)
         self.humps.setToolTip(
-            "ピーク幅のあとで残差に幅の広い山が残っていれば、背景にガウスのハンプを足して精密化し、"
-            "Rwp が 0.5 ポイント以上下がれば採用します(ログに中心と幅が出ます)"
+            tr(
+                "ピーク幅のあとで残差に幅の広い山が残っていれば、背景にガウスのハンプを足して精密化し、"
+                "Rwp が 0.5 ポイント以上下がれば採用します(ログに中心と幅が出ます)"
+            )
         )
         self.lebail = QCheckBox(
-            "Le Bail(構造を使わない)も走らせて、プロファイルと背景だけの Rwp の下限を出す"
+            tr("Le Bail(構造を使わない)も走らせて、プロファイルと背景だけの Rwp の下限を出す")
         )
         self.lebail.setChecked(True)
         self.lebail.setToolTip(
-            "Rietveld の Rwp が Le Bail より大きく悪ければ、残りの差は構造モデルの問題"
-            "(占有率・選択配向・第二相)です。差が小さければピーク形状や背景の限界です"
+            tr(
+                "Rietveld の Rwp が Le Bail より大きく悪ければ、残りの差は構造モデルの問題"
+                "(占有率・選択配向・第二相)です。差が小さければピーク形状や背景の限界です"
+            )
         )
         for w in (
             self.cell_scan,
@@ -272,13 +311,15 @@ class RunPage(QWizardPage):
         ):
             layout.addWidget(w)
         row = QHBoxLayout()
-        row.addWidget(QLabel("背景(Chebyshev)の項数:"))
+        row.addWidget(QLabel(tr("背景(Chebyshev)の項数:")))
         self.n_background = QSpinBox()
         self.n_background.setRange(1, 36)
         self.n_background.setValue(12)
         self.n_background.setToolTip(
-            "目安 8〜16。低角の立ち上がりやキャピラリのこぶが合わなければ増やす"
-            "(公開データ 13 本では 8 → 16 項で 8 本が改善)"
+            tr(
+                "目安 8〜16。低角の立ち上がりやキャピラリのこぶが合わなければ増やす"
+                "(公開データ 13 本では 8 → 16 項で 8 本が改善)"
+            )
         )
         row.addWidget(self.n_background)
         row.addStretch(1)
@@ -292,13 +333,13 @@ class RunPage(QWizardPage):
     @staticmethod
     def _steps_text(le_bail: bool) -> str:
         if le_bail:
-            return (
+            return tr(
                 "手順: スケールと背景 → 格子定数とピーク位置 → ピーク幅 → (Kα2 なしを試す)。"
                 "各段階で反射の強度を観測に合わせ直します(構造は使いません)\n"
                 "Rwp が大きく変わらなくなれば収束です。格子定数とピーク幅はパラメータ表と"
                 "「結果の要約」で確認できます。"
             )
-        return (
+        return tr(
             "手順: スケールと背景 → 格子定数とピーク位置 → ピーク幅 → (Kα2 なしを試す) → "
             "原子座標 → 変位パラメータ\n"
             "Rwp が大きく変わらなくなれば収束です。結果はパラメータ表と「結果の要約」で確認できます。"
@@ -319,7 +360,7 @@ class StartWizard(QWizard):
     def __init__(self, main: MainWindow) -> None:
         super().__init__(main)
         self.main = main
-        self.setWindowTitle("はじめての精密化")
+        self.setWindowTitle(tr("はじめての精密化"))
         # ノート PC(有効 500〜700 px)でも「次へ」が見えるように画面の高さに合わせる
         self.resize(760, max(420, min(640, available_height(self) - 80)))
         self.page_data = DataPage(self)
@@ -328,10 +369,10 @@ class StartWizard(QWizard):
         self.page_run = RunPage(self)
         for p in (self.page_data, self.page_phase, self.page_inst, self.page_run):
             self.addPage(p)
-        self.setButtonText(QWizard.WizardButton.NextButton, "次へ >")
-        self.setButtonText(QWizard.WizardButton.BackButton, "< 戻る")
-        self.setButtonText(QWizard.WizardButton.FinishButton, "完了(精密化を開始)")
-        self.setButtonText(QWizard.WizardButton.CancelButton, "キャンセル")
+        self.setButtonText(QWizard.WizardButton.NextButton, tr("次へ >"))
+        self.setButtonText(QWizard.WizardButton.BackButton, tr("< 戻る"))
+        self.setButtonText(QWizard.WizardButton.FinishButton, tr("完了(精密化を開始)"))
+        self.setButtonText(QWizard.WizardButton.CancelButton, tr("キャンセル"))
         self.page_data.edit.textChanged.connect(self._apply_data_hints)
 
     def _apply_data_hints(self, path: str) -> None:
@@ -392,7 +433,10 @@ class StartWizard(QWizard):
             # 標準の手順は Le Bail 相の構造パラメータを対象外にし、各段階で強度を更新する
             ph = main.project.phases[name]
             main.project.start_le_bail(name, from_structure=bool(ph.structure.sites))
-            msg = f"ウィザード: 相 {name} を Le Bail にしました(構造は使わず、強度は観測から抽出)"
+            msg = tr(
+                "ウィザード: 相 {name} を Le Bail にしました(構造は使わず、強度は観測から抽出)",
+                name=name,
+            )
             main.project.log.append(msg)
             main.log(msg)
             main._refresh_all()
@@ -438,12 +482,16 @@ def ask_start_mode(parent: QWidget | None) -> str | None:
     box.setWindowTitle(tr("はじめての精密化"))
     box.setIcon(QMessageBox.Icon.Question)
     box.setText(
-        "すでにデータか相が読み込まれています。\n"
-        "新しいプロジェクトとして始めますか、それとも今のプロジェクトに追加しますか?"
+        tr(
+            "すでにデータか相が読み込まれています。\n"
+            "新しいプロジェクトとして始めますか、それとも今のプロジェクトに追加しますか?"
+        )
     )
     box.setInformativeText(
-        "「追加する」は 2 つ目のデータや相を足して同時に精密化するときだけ選んでください。"
-        "データを選び直すだけなら「新しいプロジェクト」です"
+        tr(
+            "「追加する」は 2 つ目のデータや相を足して同時に精密化するときだけ選んでください。"
+            "データを選び直すだけなら「新しいプロジェクト」です"
+        )
     )
     b_new = box.addButton(tr("新しいプロジェクトとして始める"), QMessageBox.ButtonRole.AcceptRole)
     b_add = box.addButton(tr("今のプロジェクトに追加する"), QMessageBox.ButtonRole.ActionRole)
@@ -498,19 +546,24 @@ def le_bail_companion(
             keep_project=False,
         )
         if not r.ok:
-            return f"Le Bail 並走: 失敗しました({r.message})"
+            return tr("Le Bail 並走: 失敗しました({message})", message=r.message)
         lb = 100 * r.rwp
         rv = 100 * main.project.rfactors()["total"].rwp
         diff = rv - lb
         if diff > max(1.0, 0.2 * rv):
-            return (
-                f"Le Bail(構造なし)の Rwp = {lb:.2f}%。Rietveld の {rv:.2f}% との差 {diff:.1f} ポイントは"
+            return tr(
+                "Le Bail(構造なし)の Rwp = {lb:.2f}%。Rietveld の {rv:.2f}% との差 {diff:.1f} ポイントは"
                 "プロファイルや背景では説明できない分です。構造モデル(占有率・選択配向・第二相)を"
-                "疑ってください"
+                "疑ってください",
+                lb=lb,
+                rv=rv,
+                diff=diff,
             )
-        return (
-            f"Le Bail(構造なし)の Rwp = {lb:.2f}%。Rietveld の {rv:.2f}% との差は小さく、"
-            "残る残差はピーク形状や背景の限界です"
+        return tr(
+            "Le Bail(構造なし)の Rwp = {lb:.2f}%。Rietveld の {rv:.2f}% との差は小さく、"
+            "残る残差はピーク形状や背景の限界です",
+            lb=lb,
+            rv=rv,
         )
 
     return run

@@ -23,6 +23,7 @@ import numba as nb
 import numpy as np
 import numpy.typing as npt
 
+from kaisetsu.i18n import tr
 from kaisetsu.profile.fcj import _NTERMS, _half_gauss_legendre
 from kaisetsu.profile.pseudo_voigt import pseudo_voigt_point, tch_fwhm_eta
 
@@ -246,7 +247,7 @@ def fcj_profile_batch(
         lengths: 各ピークの窓の長さ(i1 - i0、負なら 0)
     """
     if method not in ("accurate", "gsas"):
-        raise ValueError(f"FCJ の積分法は 'accurate' か 'gsas' です: {method!r}")
+        raise ValueError(tr("FCJ の積分法は 'accurate' か 'gsas' です: {method!r}", method=method))
     n = len(pos)
     lengths = np.maximum(i1 - i0, 0).astype(np.int64)
     offsets = np.zeros(n, dtype=np.int64)

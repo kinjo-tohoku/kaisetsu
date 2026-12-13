@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import numpy.typing as npt
 
+from kaisetsu.i18n import tr
 from kaisetsu.pattern.instrument import CWInstrument
 from kaisetsu.pattern.tof import TOFInstrument
 
@@ -60,33 +61,49 @@ class WidthViolation:
     min_value: float
     at: float
 
-    def message(self) -> str:
-        """初心者向けの注意文(日本語)。"""
-        h = f"h{self.hist}"
+    def headline(self) -> str:
+        """注意文の最初の 1 文(どの幅がどこで負か)。自動探索の問題の一覧にも使う。"""
+        h, lo, hi, mv, at = f"h{self.hist}", self.lo, self.hi, self.min_value, self.at
         if self.kind == "gauss":
-            return (
-                f"{h}:inst:u, v, w の組み合わせでガウス幅 Γ_G² が "
-                f"2θ {self.lo:.1f}〜{self.hi:.1f}° で負です"
-                f"(最小 {self.min_value:.1e} deg² at {self.at:.1f}°)。"
-                "この範囲はガウス成分を 0 として計算しています(GSAS-II と同じ扱い。"
+            return tr(
+                "{hist}:inst:u, v, w の組み合わせでガウス幅 Γ_G² が "
+                "2θ {lo:.1f}〜{hi:.1f}° で負です(最小 {min_value:.1e} deg² at {at:.1f}°)",
+                hist=h, lo=lo, hi=hi, min_value=mv, at=at,
+            )  # fmt: skip
+        if self.kind == "lorentz":
+            return tr(
+                "{hist}:inst:x, y, z の組み合わせでローレンツ幅 Γ_L が "
+                "2θ {lo:.1f}〜{hi:.1f}° で負です(最小 {min_value:.1e}° at {at:.1f}°)",
+                hist=h, lo=lo, hi=hi, min_value=mv, at=at,
+            )  # fmt: skip
+        return tr(
+            "{hist}:inst:sig0, sig1, sig2 の組み合わせでガウス分散 σ² が "
+            "TOF {lo:.0f}〜{hi:.0f} μs で負です(最小 {min_value:.1e} μs² at {at:.0f} μs)",
+            hist=h, lo=lo, hi=hi, min_value=mv, at=at,
+        )  # fmt: skip
+
+    def message(self) -> str:
+        """初心者向けの注意文(表示の言語)。"""
+        head = self.headline()
+        if self.kind == "gauss":
+            return tr(
+                "{headline}。この範囲はガウス成分を 0 として計算しています(GSAS-II と同じ扱い。"
                 "フィットが良ければ実害は小さいが、U, V, W は装置の特性としては意味を失う)。"
                 "装置として意味のある値が要るなら、W か U を固定するか、「精密化」メニューの"
-                "「ピーク幅が負にならないよう拘束する」を有効にして精密化し直してください。"
+                "「ピーク幅が負にならないよう拘束する」を有効にして精密化し直してください。",
+                headline=head,
             )
         if self.kind == "lorentz":
-            return (
-                f"{h}:inst:x, y, z の組み合わせでローレンツ幅 Γ_L が "
-                f"2θ {self.lo:.1f}〜{self.hi:.1f}° で負です"
-                f"(最小 {self.min_value:.1e}° at {self.at:.1f}°)。"
-                "この範囲はローレンツ成分を 0 として計算しています。X か Y を固定するか、"
-                "Z を 0 に戻すか、「ピーク幅が負にならないよう拘束する」を有効にしてください。"
+            return tr(
+                "{headline}。この範囲はローレンツ成分を 0 として計算しています。"
+                "X か Y を固定するか、Z を 0 に戻すか、「ピーク幅が負にならないよう拘束する」を"
+                "有効にしてください。",
+                headline=head,
             )
-        return (
-            f"{h}:inst:sig0, sig1, sig2 の組み合わせでガウス分散 σ² が "
-            f"TOF {self.lo:.0f}〜{self.hi:.0f} μs で負です"
-            f"(最小 {self.min_value:.1e} μs² at {self.at:.0f} μs)。"
-            "この範囲はガウス成分を 0 として計算しています。sig0 か sig2 を固定するか、"
-            "「ピーク幅が負にならないよう拘束する」を有効にしてください。"
+        return tr(
+            "{headline}。この範囲はガウス成分を 0 として計算しています。sig0 か sig2 を固定するか、"
+            "「ピーク幅が負にならないよう拘束する」を有効にしてください。",
+            headline=head,
         )
 
 

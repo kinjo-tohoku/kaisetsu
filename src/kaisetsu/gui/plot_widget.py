@@ -12,6 +12,7 @@ import pyqtgraph as pg
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
+from kaisetsu.gui.i18n import current_language, tr
 from kaisetsu.pattern.calculator import PatternResult, PeakTable
 from kaisetsu.pattern.histogram import PowderData
 from kaisetsu.pdf.calculator import PDFResult
@@ -37,9 +38,27 @@ def export_plot_image(plot: pg.PlotWidget, path: str | Path, width: int = 1600) 
         import matplotlib.pyplot as plt
         from matplotlib import font_manager
 
-        # 日本語の軸ラベル用に、入っている日本語フォントを優先する
+        # 日本語の軸ラベル用に、入っている日本語フォントを優先する。中国語(簡体字)の表示なら
+        # 簡体字のフォントを先に探す(日本語のフォントには簡体字の無い字がある)
         available = {f.name for f in font_manager.fontManager.ttflist}
-        for name in ("Yu Gothic", "Meiryo", "MS Gothic", "Noto Sans CJK JP", "IPAexGothic"):
+        fonts: tuple[str, ...] = (
+            "Yu Gothic",
+            "Meiryo",
+            "MS Gothic",
+            "Noto Sans CJK JP",
+            "IPAexGothic",
+        )
+        if current_language() == "zh":
+            fonts = (
+                "Microsoft YaHei",
+                "SimHei",
+                "DengXian",
+                "Noto Sans CJK SC",
+                "Source Han Sans SC",
+                "PingFang SC",
+                *fonts,
+            )
+        for name in fonts:
             if name in available:
                 plt.rcParams["font.family"] = [name, "DejaVu Sans"]
                 break
@@ -160,7 +179,7 @@ class _ExcludeRegion(pg.LinearRegionItem):
         # ViewBox(z = -100)より手前に置かないとクリック・ドラッグが ViewBox に取られる
         # (pyqtgraph は絶対 z 値の降順で配る)。半透明なので曲線の上に描いても見える
         self.setZValue(10)
-        self.setToolTip("除外領域: ドラッグで移動、端をドラッグで幅を変更、右クリックで削除")
+        self.setToolTip(tr("除外領域: ドラッグで移動、端をドラッグで幅を変更、右クリックで削除"))
         #: 偽なら右クリックで削除できない(精密化の実行中)
         self.remove_enabled = True
 
@@ -196,17 +215,17 @@ class PatternPlot(QWidget):
         self._exclude_editable = True
         layout.addWidget(self.plot)
         self.plot.setLabel("bottom", "2θ (deg)")
-        self.plot.setLabel("left", "強度 (counts)")
+        self.plot.setLabel("left", tr("強度 (counts)"))
         self.plot.showGrid(x=True, y=True, alpha=0.2)
         self.plot.addLegend(offset=(-10, 10))
         self._obs = self.plot.plot(
-            [], [], pen=None, symbol="+", symbolSize=5, symbolPen=pg.mkPen("k"), name="観測"
+            [], [], pen=None, symbol="+", symbolSize=5, symbolPen=pg.mkPen("k"), name=tr("観測")
         )
-        self._calc = self.plot.plot([], [], pen=pg.mkPen("r", width=1.2), name="計算")
+        self._calc = self.plot.plot([], [], pen=pg.mkPen("r", width=1.2), name=tr("計算"))
         self._bkg = self.plot.plot(
-            [], [], pen=pg.mkPen("g", width=1, style=Qt.PenStyle.DashLine), name="背景"
+            [], [], pen=pg.mkPen("g", width=1, style=Qt.PenStyle.DashLine), name=tr("背景")
         )
-        self._diff = self.plot.plot([], [], pen=pg.mkPen("b", width=1), name="差")
+        self._diff = self.plot.plot([], [], pen=pg.mkPen("b", width=1), name=tr("差"))
         self._ticks: list[pg.PlotDataItem] = []
         self._wavelength: float | None = None
         #: カーソルに近い反射を探すための表(位置で昇順)
@@ -227,10 +246,10 @@ class PatternPlot(QWidget):
         self._difc = difc
         if difc is not None:
             self.plot.setLabel("bottom", "TOF (μs)")
-            self.plot.setLabel("left", "強度 (counts/μs)")
+            self.plot.setLabel("left", tr("強度 (counts/μs)"))
         else:
             self.plot.setLabel("bottom", "2θ (deg)")
-            self.plot.setLabel("left", "強度 (counts)")
+            self.plot.setLabel("left", tr("強度 (counts)"))
 
     # ------------------------------------------------------------------
     def set_data(self, data: PowderData | None, wavelength: float | None = None) -> None:
@@ -294,7 +313,8 @@ class PatternPlot(QWidget):
             color = _TICK_COLORS[i % len(_TICK_COLORS)]
             item = self.plot.plot(
                 pos, np.full(len(pos), tick_y - i * 0.03 * ymax), pen=None, symbol="|", symbolSize=9,
-                symbolPen=pg.mkPen(color, width=1), symbolBrush=None, name=f"{name} の反射",
+                symbolPen=pg.mkPen(color, width=1), symbolBrush=None,
+                name=tr("{name} の反射", name=name),
             )  # fmt: skip
             self._ticks.append(item)
 
@@ -348,7 +368,7 @@ class PatternPlot(QWidget):
             h, k, l = r.hkl
             head = f"{r.phase} " if many else ""
             parts.append(f"{head}({h} {k} {l}) d={r.d:.4f} Å I={r.rel_intensity:.0f}%")
-        return "反射: " + " | ".join(parts)
+        return tr("反射: {items}", items=" | ".join(parts))
 
     def _on_mouse(self, evt: tuple) -> None:  # type: ignore[type-arg]
         pos = evt[0]
@@ -366,9 +386,9 @@ class PatternPlot(QWidget):
                 text += f"  d = {d:.4f} Å"
         if self._x.size:
             i = int(np.clip(np.searchsorted(self._x, x), 0, len(self._x) - 1))
-            text += f"  観測 = {self._y[i]:.0f}"
+            text += f"  {tr('観測')} = {self._y[i]:.0f}"
             if self._ycalc is not None and i < len(self._ycalc):
-                text += f"  計算 = {self._ycalc[i]:.0f}"
+                text += f"  {tr('計算')} = {self._ycalc[i]:.0f}"
         # 4 ピクセル以内(か反射の半値幅の 0.6 倍以内)の反射
         tol = 4.0 * float(vb.viewPixelSize()[0])
         refl = self.reflection_text(x, tol)
@@ -477,10 +497,10 @@ class PDFPlot(QWidget):
         self.plot.addLegend(offset=(-10, 10))
         self._obs = self.plot.plot(
             [], [], pen=None, symbol="o", symbolSize=4, symbolPen=pg.mkPen("k"),
-            symbolBrush=None, name="観測 G(r)",
+            symbolBrush=None, name=tr("観測 G(r)"),
         )  # fmt: skip
-        self._calc = self.plot.plot([], [], pen=pg.mkPen("r", width=1.3), name="計算")
-        self._diff = self.plot.plot([], [], pen=pg.mkPen("b", width=1), name="差")
+        self._calc = self.plot.plot([], [], pen=pg.mkPen("r", width=1.3), name=tr("計算"))
+        self._diff = self.plot.plot([], [], pen=pg.mkPen("b", width=1), name=tr("差"))
         self._range = pg.LinearRegionItem(brush=pg.mkBrush(0, 120, 255, 20), movable=False)
         self._range.hide()
         self.plot.addItem(self._range)
@@ -542,9 +562,9 @@ class PDFPlot(QWidget):
         text = f"r = {x:.3f} Å"
         if self._r.size:
             i = int(np.clip(np.searchsorted(self._r, x), 0, len(self._r) - 1))
-            text += f"  観測 = {self._g[i]:.3f}"
+            text += f"  {tr('観測')} = {self._g[i]:.3f}"
             if self._gcalc is not None and i < len(self._gcalc):
-                text += f"  計算 = {self._gcalc[i]:.3f}"
+                text += f"  {tr('計算')} = {self._gcalc[i]:.3f}"
         self._label.setText(text)
         rng = vb.viewRange()
         self._label.setPos(rng[0][0], rng[1][1])
@@ -566,7 +586,7 @@ class HistoryPlot(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         self.plot = pg.PlotWidget()
         layout.addWidget(self.plot)
-        self.plot.setLabel("bottom", "反復")
+        self.plot.setLabel("bottom", tr("反復"))
         self.plot.setLabel("left", "χ²")
         self.plot.setLogMode(y=True)
         self.plot.showGrid(x=True, y=True, alpha=0.2)

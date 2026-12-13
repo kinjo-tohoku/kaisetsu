@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from kaisetsu.gui.dialog_utils import fit_dialog_to_screen
+from kaisetsu.gui.i18n import tr
 from kaisetsu.gui.paths import last_dir, remember_dir
 from kaisetsu.pattern.instrument import CWInstrument, GeometryKind, SampleGeometry
 from kaisetsu.pattern.presets import PRESETS
@@ -54,7 +55,7 @@ class InstrumentDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("装置と試料の設定")
+        self.setWindowTitle(tr("装置と試料の設定"))
         inst = instrument or CWInstrument(
             Radiation.characteristic("Cu"), w=0.004, s_l=0.02, h_l=0.02, polarization=0.5
         )
@@ -67,30 +68,35 @@ class InstrumentDialog(QDialog):
 
         layout = QVBoxLayout(self)
         top = QHBoxLayout()
-        top.addWidget(QLabel("プリセット:"))
+        top.addWidget(QLabel(tr("プリセット:")))
         self.preset = QComboBox()
-        self.preset.addItem("(変更しない)")
+        # 表示は訳した名前、itemData はプリセットの正式名(PRESETS のキー。言語によらない)
+        self.preset.addItem(tr("(変更しない)"), "")
         for name in PRESETS:
-            self.preset.addItem(name)
+            self.preset.addItem(tr(name), name)
         self.preset.currentIndexChanged.connect(self._apply_preset)
         top.addWidget(self.preset, 1)
-        self.btn_load = QPushButton("装置ファイルを読む…")
+        self.btn_load = QPushButton(tr("装置ファイルを読む…"))
         self.btn_load.setToolTip(
-            "GSAS-II の .instprm、GSAS の .prm / .inst(APS 11-BM、NIST BT-1 などが配っている装置"
-            "パラメータ)、Z-Rietveld の .zDiffractometer から波長・ピーク幅・非対称・偏光を取り込みます"
+            tr(
+                "GSAS-II の .instprm、GSAS の .prm / .inst(APS 11-BM、NIST BT-1 などが配っている装置"
+                "パラメータ)、Z-Rietveld の .zDiffractometer から波長・ピーク幅・非対称・偏光を取り込みます"
+            )
         )
         self.btn_load.clicked.connect(self.load_instrument_file)
         top.addWidget(self.btn_load)
-        self.btn_template_load = QPushButton("テンプレートを読む…")
+        self.btn_template_load = QPushButton(tr("テンプレートを読む…"))
         self.btn_template_load.setToolTip(
-            "「テンプレートに保存」で保存した装置と試料形状(*.kaisetsu-inst.json)を読み込みます"
+            tr("「テンプレートに保存」で保存した装置と試料形状(*.kaisetsu-inst.json)を読み込みます")
         )
         self.btn_template_load.clicked.connect(self.load_template)
         top.addWidget(self.btn_template_load)
-        self.btn_template_save = QPushButton("テンプレートに保存…")
+        self.btn_template_save = QPushButton(tr("テンプレートに保存…"))
         self.btn_template_save.setToolTip(
-            "いまの装置と試料形状をファイルに保存します。標準試料で校正した値を、"
-            "別のプロジェクトや「Le Bail で自動解析」で使い回せます"
+            tr(
+                "いまの装置と試料形状をファイルに保存します。標準試料で校正した値を、"
+                "別のプロジェクトや「Le Bail で自動解析」で使い回せます"
+            )
         )
         self.btn_template_save.clicked.connect(self.save_template)
         top.addWidget(self.btn_template_save)
@@ -104,25 +110,25 @@ class InstrumentDialog(QDialog):
         layout.addLayout(cols)
 
         # 放射線
-        g_rad = QGroupBox("放射線(X 線源・波長)")
+        g_rad = QGroupBox(tr("放射線(X 線源・波長)"))
         f_rad = QFormLayout(g_rad)
         self.kind = QComboBox()
-        self.kind.addItems(["X 線", "中性子"])
+        self.kind.addItems([tr("X 線"), tr("中性子")])
         self.kind.setCurrentIndex(1 if inst.radiation.is_neutron else 0)
-        f_rad.addRow("種類", self.kind)
+        f_rad.addRow(tr("種類"), self.kind)
         self.target = QComboBox()
         for t in CHARACTERISTIC_WAVELENGTHS:
             self.target.addItem(f"{t} Kα", t)
-        self.target.addItem("その他(波長を直接入力: 放射光・中性子など)", "")
-        self.target.setToolTip("実験室 X 線の対陰極。選ぶと Kα1・Kα2 の波長が自動で入ります")
+        self.target.addItem(tr("その他(波長を直接入力: 放射光・中性子など)"), "")
+        self.target.setToolTip(tr("実験室 X 線の対陰極。選ぶと Kα1・Kα2 の波長が自動で入ります"))
         self._set_target_from_wavelength(inst.radiation.wavelength, inst.radiation.is_neutron)
         self.target.currentIndexChanged.connect(self._apply_target)
-        f_rad.addRow("ターゲット(対陰極)", self.target)
+        f_rad.addRow(tr("ターゲット(対陰極)"), self.target)
         # 高エネルギー放射光(0.07 Å)や冷中性子(10 Å 超)も入るように。以前は下限 0.1 Å で、
         # 0.0709 Å の装置を開いて OK するだけで 0.1 Å になった(レビュー 2026-12-12 GD)
         self.lam1 = _spin(inst.radiation.wavelength, WAVELENGTH_MIN, WAVELENGTH_MAX, 6, 0.0001)
-        f_rad.addRow("波長 λ1 [Å]", self.lam1)
-        self.use_ka2 = QCheckBox("Kα2 あり")
+        f_rad.addRow(tr("波長 λ1 [Å]"), self.lam1)
+        self.use_ka2 = QCheckBox(tr("Kα2 あり"))
         self.use_ka2.setChecked(inst.radiation.wavelength2 is not None)
         self.lam2 = _spin(
             inst.radiation.wavelength2 or 1.5444274, WAVELENGTH_MIN, WAVELENGTH_MAX, 6, 0.0001
@@ -137,12 +143,12 @@ class InstrumentDialog(QDialog):
         row.addWidget(self.use_ka2)
         row.addWidget(QLabel("λ2 [Å]"))
         row.addWidget(self.lam2)
-        row.addWidget(QLabel("強度比"))
+        row.addWidget(QLabel(tr("強度比")))
         row.addWidget(self.ratio2)
         f_rad.addRow("", row)
-        self.use_kb = QCheckBox("Kβ あり(フィルタ漏れ)")
+        self.use_kb = QCheckBox(tr("Kβ あり(フィルタ漏れ)"))
         self.use_kb.setToolTip(
-            "Ni フィルタ付き Cu 管などで Kβ が少し残るとき。強度比は 0.005〜0.03 程度"
+            tr("Ni フィルタ付き Cu 管などで Kβ が少し残るとき。強度比は 0.005〜0.03 程度")
         )
         self.use_kb.setChecked(inst.radiation.wavelength3 is not None)
         self.lam3 = _spin(
@@ -156,21 +162,23 @@ class InstrumentDialog(QDialog):
         row3.addWidget(self.use_kb)
         row3.addWidget(QLabel("λβ [Å]"))
         row3.addWidget(self.lam3)
-        row3.addWidget(QLabel("強度比"))
+        row3.addWidget(QLabel(tr("強度比")))
         row3.addWidget(self.ratio3)
         f_rad.addRow("", row3)
         self.pol = _spin(inst.polarization, 0.0, 1.0, 3, 0.01)
         self.pol.setToolTip(
-            "0.5: 無偏光(フィルタ)、1/(1+cos²2θm): 回折側モノクロメータ、1: 放射光(鉛直散乱)"
+            tr("0.5: 無偏光(フィルタ)、1/(1+cos²2θm): 回折側モノクロメータ、1: 放射光(鉛直散乱)")
         )
-        f_rad.addRow("偏光係数 P", self.pol)
+        f_rad.addRow(tr("偏光係数 P"), self.pol)
         left.addWidget(g_rad)
 
         # プロファイル
-        g_prof = QGroupBox("ピーク幅(Caglioti: Γ_G² = U tan²θ + V tanθ + W、Γ_L = X tanθ + Y/cosθ)")
+        g_prof = QGroupBox(
+            tr("ピーク幅(Caglioti: Γ_G² = U tan²θ + V tanθ + W、Γ_L = X tanθ + Y/cosθ)")
+        )
         f_prof = QFormLayout(g_prof)
         self.zero = _spin(inst.zero, -5.0, 5.0, 4, 0.001)
-        f_prof.addRow("ゼロ点 [deg]", self.zero)
+        f_prof.addRow(tr("ゼロ点 [deg]"), self.zero)
         self.u = _spin(inst.u, -10.0, 10.0, 5, 0.0005)
         self.v = _spin(inst.v, -10.0, 10.0, 5, 0.0005)
         self.w = _spin(inst.w, -1.0, 10.0, 5, 0.0005)
@@ -182,20 +190,24 @@ class InstrumentDialog(QDialog):
             ("U [deg²]", self.u),
             ("V [deg²]", self.v),
             ("W [deg²]", self.w),
-            ("P [deg²](詳細)", self.p),
+            (tr("P [deg²](詳細)"), self.p),
             ("X [deg]", self.x),
             ("Y [deg]", self.y),
-            ("Z [deg](詳細)", self.z),
+            (tr("Z [deg](詳細)"), self.z),
         ):
             f_prof.addRow(lab, wdg)
-        self.p.setToolTip("ガウス幅の 1/cos²θ 項(FullProf 流)。通常は 0 のまま")
-        self.z.setToolTip("ローレンツ幅の定数項。Y と相関 −0.996 で、実験室 X 線では不要(通常 0)")
+        self.p.setToolTip(tr("ガウス幅の 1/cos²θ 項(FullProf 流)。通常は 0 のまま"))
+        self.z.setToolTip(
+            tr("ローレンツ幅の定数項。Y と相関 −0.996 で、実験室 X 線では不要(通常 0)")
+        )
         self.sh_l = _spin(inst.sh_l, 0.0, 0.4, 4, 0.002)
         self.sh_l.setToolTip(
-            "Finger-Cox-Jephcoat の軸発散非対称 SH/L = S/L + H/L(GSAS-II の SH/L と同じ)。\n"
-            "試料の長さ S と受光スリットの高さ H を試料-検出器距離 L で割った和。実験室 X 線で 0.02〜0.06 程度"
+            tr(
+                "Finger-Cox-Jephcoat の軸発散非対称 SH/L = S/L + H/L(GSAS-II の SH/L と同じ)。\n"
+                "試料の長さ S と受光スリットの高さ H を試料-検出器距離 L で割った和。実験室 X 線で 0.02〜0.06 程度"
+            )
         )
-        f_prof.addRow("軸発散 SH/L", self.sh_l)
+        f_prof.addRow(tr("軸発散 SH/L"), self.sh_l)
         self._advanced_rows: list[tuple[QFormLayout, QWidget]] = [
             (f_prof, self.p),
             (f_prof, self.z),
@@ -204,36 +216,40 @@ class InstrumentDialog(QDialog):
         right.addStretch(1)
 
         # 試料
-        g_smp = QGroupBox("試料・光学系")
+        g_smp = QGroupBox(tr("試料・光学系"))
         f_smp = QFormLayout(g_smp)
         self.geometry = QComboBox()
-        self.geometry.addItems(["Bragg-Brentano(反射・平板)", "Debye-Scherrer(透過・キャピラリ)"])
+        self.geometry.addItems(
+            [tr("Bragg-Brentano(反射・平板)"), tr("Debye-Scherrer(透過・キャピラリ)")]
+        )
         self.geometry.setCurrentIndex(1 if smp.kind is GeometryKind.DEBYE_SCHERRER else 0)
-        f_smp.addRow("光学系", self.geometry)
+        f_smp.addRow(tr("光学系"), self.geometry)
         self.radius = _spin(smp.radius_mm, 10.0, 2000.0, 1, 1.0)
-        f_smp.addRow("ゴニオメータ半径 [mm]", self.radius)
+        f_smp.addRow(tr("ゴニオメータ半径 [mm]"), self.radius)
         self.displacement = _spin(smp.displacement_mm, -5.0, 5.0, 4, 0.01)
-        f_smp.addRow("試料高さずれ [mm] (BB)", self.displacement)
+        f_smp.addRow(tr("試料高さずれ [mm] (BB)"), self.displacement)
         self.transparency = _spin(smp.transparency_mm, 0.0, 10.0, 3, 0.01)
         self.transparency.setToolTip(
-            "透過補正の有効侵入深さ 1/μ_eff [mm]。0 で補正なし。軽い元素の平板試料で"
+            tr("透過補正の有効侵入深さ 1/μ_eff [mm]。0 で補正なし。軽い元素の平板試料で")
         )
-        f_smp.addRow("透過 1/μ_eff [mm] (BB)", self.transparency)
+        f_smp.addRow(tr("透過 1/μ_eff [mm] (BB)"), self.transparency)
         self.rough_a = _spin(smp.roughness_a, 0.0, 1.0, 3, 0.01)
         self.rough_a.setToolTip(
-            "Suortti の表面粗さ補正。1 で補正なし、小さいほど低角の強度が落ちる。\n"
-            "重い元素など吸収の強い平板試料で U_iso が負になるときに動かす(h0:sample:rough_a)"
+            tr(
+                "Suortti の表面粗さ補正。1 で補正なし、小さいほど低角の強度が落ちる。\n"
+                "重い元素など吸収の強い平板試料で U_iso が負になるときに動かす(h0:sample:rough_a)"
+            )
         )
-        f_smp.addRow("表面粗さ a (BB; 1 = なし)", self.rough_a)
+        f_smp.addRow(tr("表面粗さ a (BB; 1 = なし)"), self.rough_a)
         self.rough_b = _spin(smp.roughness_b, 0.01, 10.0, 2, 0.1)
-        self.rough_b.setToolTip("表面粗さの角度依存の鋭さ b。a と相関が強いので通常は 1 に固定")
-        f_smp.addRow("表面粗さ b(詳細)", self.rough_b)
+        self.rough_b.setToolTip(tr("表面粗さの角度依存の鋭さ b。a と相関が強いので通常は 1 に固定"))
+        f_smp.addRow(tr("表面粗さ b(詳細)"), self.rough_b)
         self.mu_r = _spin(smp.mu_r, 0.0, 20.0, 3, 0.1)
-        f_smp.addRow("円筒試料 μR (DS)", self.mu_r)
+        f_smp.addRow(tr("円筒試料 μR (DS)"), self.mu_r)
         self._advanced_rows.append((f_smp, self.rough_b))
         left.addWidget(g_smp)
         left.addStretch(1)
-        self.show_advanced = QCheckBox("詳細な量も表示(P, Z, 表面粗さ b)")
+        self.show_advanced = QCheckBox(tr("詳細な量も表示(P, Z, 表面粗さ b)"))
         self.show_advanced.toggled.connect(self._set_advanced_visible)
         self.show_advanced.setChecked(inst.p != 0.0 or inst.z != 0.0 or smp.roughness_b != 1.0)
         self._set_advanced_visible(self.show_advanced.isChecked())
@@ -254,16 +270,21 @@ class InstrumentDialog(QDialog):
     def load_instrument_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,
-            "GSAS / GSAS-II の装置パラメータ",
+            tr("GSAS / GSAS-II の装置パラメータ"),
             last_dir(),
-            "装置パラメータ (*.instprm *.prm *.inst *.iparm *.zDiffractometer);;すべて (*)",
+            tr("装置パラメータ")
+            + " (*.instprm *.prm *.inst *.iparm *.zDiffractometer);;"
+            + tr("すべて")
+            + " (*)",
         )
         if not path:
             return
         try:
             inst = CWInstrument.from_instrument_file(path)
         except Exception as exc:
-            QMessageBox.warning(self, "装置ファイル", f"読めませんでした:\n{exc}")
+            QMessageBox.warning(
+                self, tr("装置ファイル"), tr("読めませんでした:\n{error}", error=exc)
+            )
             return
         remember_dir(path)
         self.apply_instrument(inst)
@@ -273,18 +294,22 @@ class InstrumentDialog(QDialog):
         from kaisetsu.io.project import INSTRUMENT_TEMPLATE_FILTER, load_instrument_template
 
         path, _ = QFileDialog.getOpenFileName(
-            self, "装置テンプレート", last_dir(), INSTRUMENT_TEMPLATE_FILTER
+            self, tr("装置テンプレート"), last_dir(), tr(INSTRUMENT_TEMPLATE_FILTER)
         )
         if not path:
             return
         try:
             inst, smp = load_instrument_template(path)
         except Exception as exc:
-            QMessageBox.warning(self, "装置テンプレート", f"読めませんでした:\n{exc}")
+            QMessageBox.warning(
+                self, tr("装置テンプレート"), tr("読めませんでした:\n{error}", error=exc)
+            )
             return
         if not isinstance(inst, CWInstrument):
             QMessageBox.warning(
-                self, "装置テンプレート", "TOF のテンプレートはこのダイアログでは使えません"
+                self,
+                tr("装置テンプレート"),
+                tr("TOF のテンプレートはこのダイアログでは使えません"),
             )
             return
         remember_dir(path)
@@ -300,7 +325,7 @@ class InstrumentDialog(QDialog):
         )
 
         path, _ = QFileDialog.getSaveFileName(
-            self, "装置テンプレートに保存", last_dir(), INSTRUMENT_TEMPLATE_FILTER
+            self, tr("装置テンプレートに保存"), last_dir(), tr(INSTRUMENT_TEMPLATE_FILTER)
         )
         if not path:
             return
@@ -309,7 +334,9 @@ class InstrumentDialog(QDialog):
         inst, smp = self.result_instrument()
         save_instrument_template(path, inst, smp)
         remember_dir(path)
-        QMessageBox.information(self, "装置テンプレート", f"保存しました:\n{path}")
+        QMessageBox.information(
+            self, tr("装置テンプレート"), tr("保存しました:\n{path}", path=path)
+        )
 
     @staticmethod
     def _keep(spin: QDoubleSpinBox, original: float) -> float:
@@ -355,7 +382,8 @@ class InstrumentDialog(QDialog):
             self.show_advanced.setChecked(True)
 
     def apply_preset_by_name(self, name: str) -> None:
-        idx = self.preset.findText(name)
+        """プリセットを正式名(PRESETS のキー)で選ぶ。表示は訳した名前なので itemData で探す。"""
+        idx = self.preset.findData(name) if name else -1
         if idx >= 0:
             self.preset.setCurrentIndex(idx)
 
@@ -460,7 +488,7 @@ class InstrumentDialog(QDialog):
     def _apply_preset(self, idx: int) -> None:
         if idx <= 0:
             return
-        name = self.preset.itemText(idx)
+        name = str(self.preset.itemData(idx))  # 表示は訳した名前、itemData が正式名
         p = PRESETS[name]
         neutron = bool(p.get("neutron", False))
         self.kind.setCurrentIndex(1 if neutron else 0)
@@ -546,72 +574,85 @@ class RecipeDialog(QDialog):
 
     def __init__(self, phase_names: list[str], parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("標準の手順で精密化")
+        self.setWindowTitle(tr("標準の手順で精密化"))
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel(
+        layout.addWidget(QLabel(tr(
             "推奨される順序でパラメータを少しずつ増やしながら精密化します:\n"
             "1. スケールと背景 → 2. 格子定数とピーク位置 → 3. ピーク幅 → 4. 原子座標 → 5. 変位パラメータ"
-        ))  # fmt: skip
+        )))  # fmt: skip
         form = QFormLayout()
         self.phase = QComboBox()
-        self.phase.addItem("すべての相", "*")
+        self.phase.addItem(tr("すべての相"), "*")
         for n in phase_names:
             self.phase.addItem(n, n)
-        form.addRow("対象の相", self.phase)
-        self.coords = QCheckBox("原子座標を動かす")
+        form.addRow(tr("対象の相"), self.phase)
+        self.coords = QCheckBox(tr("原子座標を動かす"))
         self.coords.setChecked(True)
-        self.adp = QCheckBox("変位パラメータ(U)を動かす")
+        self.adp = QCheckBox(tr("変位パラメータ(U)を動かす"))
         self.adp.setChecked(True)
-        self.occ = QCheckBox("占有率を動かす(混合サイト・部分占有のサイトだけ)")
+        self.occ = QCheckBox(tr("占有率を動かす(混合サイト・部分占有のサイトだけ)"))
         # ピーク位置の補正(standard_recipe の position)。既定は自動で、幅が合ったあとに
-        # ゼロ点のみ / 試料変位のみ / 両方を試して χ² で選ぶ(ウィザードと同じ選択肢)
+        # ゼロ点のみ / 試料変位のみ / 両方を試して χ² で選ぶ(ウィザードと同じ選択肢)。
+        # 表示は訳し、itemData の mode(言語によらない)で判断する
         self.disp = QComboBox()
         for label, mode in (
-            ("ピーク位置の補正: 自動(ゼロ点 / 試料変位 / 両方を試して良い方を採る)", "auto"),
-            ("ピーク位置の補正: ゼロ点だけ", "zero"),
+            (tr("ピーク位置の補正: 自動(ゼロ点 / 試料変位 / 両方を試して良い方を採る)"), "auto"),
+            (tr("ピーク位置の補正: ゼロ点だけ"), "zero"),
             (
-                "ピーク位置の補正: 試料変位だけ(平板: 高さずれ、キャピラリ: x, y ずれ)",
+                tr("ピーク位置の補正: 試料変位だけ(平板: 高さずれ、キャピラリ: x, y ずれ)"),
                 "displacement",
             ),
-            ("ピーク位置の補正: ゼロ点と試料変位の両方", "both"),
+            (tr("ピーク位置の補正: ゼロ点と試料変位の両方"), "both"),
         ):
             self.disp.addItem(label, mode)
         self.disp.setToolTip(
-            "平板(Bragg-Brentano)の主な系統誤差は試料高さのずれで、ゼロ点だけを動かすと"
-            "格子定数がそのずれを吸います(高さ 0.15 mm で −200 ppm)。自動では幅が合ったあとに"
-            "3 通りを試し、χ² の差が小さければ変数の少ない方を採ります"
+            tr(
+                "平板(Bragg-Brentano)の主な系統誤差は試料高さのずれで、ゼロ点だけを動かすと"
+                "格子定数がそのずれを吸います(高さ 0.15 mm で −200 ppm)。自動では幅が合ったあとに"
+                "3 通りを試し、χ² の差が小さければ変数の少ない方を採ります"
+            )
         )
-        self.asym = QCheckBox("ピーク非対称 (SH/L) を動かす")
-        self.po = QCheckBox("選択配向 (March-Dollase) を動かす")
+        self.asym = QCheckBox(tr("ピーク非対称 (SH/L) を動かす"))
+        self.po = QCheckBox(tr("選択配向 (March-Dollase) を動かす"))
         self.rough = QCheckBox(
-            "表面粗さを動かす(吸収の強い試料で U が負になるとき。Bragg-Brentano)"
+            tr("表面粗さを動かす(吸収の強い試料で U が負になるとき。Bragg-Brentano)")
         )
-        self.ka2 = QCheckBox("Kα2 なしも試して良い方を採る(単色化されたデータかどうか)")
+        self.ka2 = QCheckBox(tr("Kα2 なしも試して良い方を採る(単色化されたデータかどうか)"))
         self.ka2.setChecked(True)
         self.ka2.setToolTip(
-            "ピーク幅のあとで Kα2 の強度比を 0 にして精密化し、Rwp が 0.3 ポイント以上下がれば"
-            "採用します。Kα2 の無い装置(放射光・中性子)では何もしません"
+            tr(
+                "ピーク幅のあとで Kα2 の強度比を 0 にして精密化し、Rwp が 0.3 ポイント以上下がれば"
+                "採用します。Kα2 の無い装置(放射光・中性子)では何もしません"
+            )
         )
-        self.light = QCheckBox("軽原子の U_iso を共通にする(重原子が散乱を支配するとき)")
+        self.light = QCheckBox(tr("軽原子の U_iso を共通にする(重原子が散乱を支配するとき)"))
         self.light.setChecked(True)
         self.light.setToolTip(
-            "重原子が散乱能の 70% 以上を占める相では、軽原子(Z ≤ 10)の U_iso は個別に決まらず"
-            "下限に張り付きます。共通の 1 つにして動かします"
+            tr(
+                "重原子が散乱能の 70% 以上を占める相では、軽原子(Z ≤ 10)の U_iso は個別に決まらず"
+                "下限に張り付きます。共通の 1 つにして動かします"
+            )
         )
-        self.humps = QCheckBox("残差の広いこぶを背景のハンプにして試す(ガラスキャピラリ・非晶質)")
+        self.humps = QCheckBox(
+            tr("残差の広いこぶを背景のハンプにして試す(ガラスキャピラリ・非晶質)")
+        )
         self.humps.setChecked(True)
         self.humps.setToolTip(
-            "ピーク幅のあとで残差に幅の広い山が残っていれば、背景にガウスのハンプを足して精密化し、"
-            "Rwp が 0.5 ポイント以上下がれば採用します。「背景の設定」で足したハンプは"
-            "「スケールと背景」で背景と一緒に動きます"
+            tr(
+                "ピーク幅のあとで残差に幅の広い山が残っていれば、背景にガウスのハンプを足して精密化し、"
+                "Rwp が 0.5 ポイント以上下がれば採用します。「背景の設定」で足したハンプは"
+                "「スケールと背景」で背景と一緒に動きます"
+            )
         )
-        self.cell_scan = QCheckBox("格子定数の初期値を ±1% 振って、ピークが重なる谷から始める")
+        self.cell_scan = QCheckBox(tr("格子定数の初期値を ±1% 振って、ピークが重なる谷から始める"))
         self.cell_scan.setChecked(True)
         self.cell_scan.setToolTip(
-            "最初に格子定数を ±1% の範囲で細かく振り(刻みは高角端のピーク幅)、計算ピークが"
-            "観測ピークに重なる初期値から始めます。初期値が谷の外だと最小二乗は格子定数を"
-            "動かせません(放射光級の鋭いピークでは 0.6% のずれで止まり、3% で発散します)。"
-            "数秒で済みます"
+            tr(
+                "最初に格子定数を ±1% の範囲で細かく振り(刻みは高角端のピーク幅)、計算ピークが"
+                "観測ピークに重なる初期値から始めます。初期値が谷の外だと最小二乗は格子定数を"
+                "動かせません(放射光級の鋭いピークでは 0.6% のずれで止まり、3% で発散します)。"
+                "数秒で済みます"
+            )
         )
         for w in (
             self.cell_scan,
@@ -630,7 +671,7 @@ class RecipeDialog(QDialog):
         self.cycles = QSpinBox()
         self.cycles.setRange(1, 200)
         self.cycles.setValue(15)
-        form.addRow("各段階の最大反復回数", self.cycles)
+        form.addRow(tr("各段階の最大反復回数"), self.cycles)
         layout.addLayout(form)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -655,11 +696,12 @@ class RecipeDialog(QDialog):
             humps=self.humps.isChecked(),
             cell_scan=self.cell_scan.isChecked(),
         )
+        # 最後の段階が「最終(全パラメータ)」(standard_recipe は必ずこれで終わる)。段階の名前は
+        # 表示用の文で言語によって変わりうるので、名前ではなく位置で見分ける
+        final = r.steps[-1] if r.steps else None
         for s in r.steps:
             s.max_cycles = (
-                max(self.cycles.value(), 5)
-                if s.name != "最終(全パラメータ)"
-                else self.cycles.value() * 2
+                max(self.cycles.value(), 5) if s is not final else self.cycles.value() * 2
             )
         return r
 
@@ -667,10 +709,10 @@ class RecipeDialog(QDialog):
 class PhaseNameDialog(QDialog):
     def __init__(self, default: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("相の名前")
+        self.setWindowTitle(tr("相の名前"))
         layout = QFormLayout(self)
         self.name = QLineEdit(default)
-        layout.addRow("名前(':' は使えません)", self.name)
+        layout.addRow(tr("名前(':' は使えません)"), self.name)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )

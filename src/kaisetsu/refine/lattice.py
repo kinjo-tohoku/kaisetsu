@@ -43,11 +43,12 @@ import numpy as np
 
 from kaisetsu.crystal import Lattice, Structure
 from kaisetsu.crystal.cif import read_structure
+from kaisetsu.i18n import tr
 from kaisetsu.io.readers import read_powder_data
 from kaisetsu.pattern.histogram import PowderData
 from kaisetsu.pattern.instrument import CWInstrument, GeometryKind, SampleGeometry
 from kaisetsu.pattern.tof import TOFInstrument
-from kaisetsu.refine.project import Project
+from kaisetsu.refine.project import Project, lower_bound_note
 from kaisetsu.refine.recipe import POSITION_TAILS, Recipe
 from kaisetsu.scattering.radiation import Radiation
 
@@ -90,7 +91,7 @@ class CellResult:
             f"{self.phase}: "
             + ", ".join(parts)
             + f", V = {format_with_esd(self.volume, self.volume_esd, 3)} Å³"
-            + f"(反射 {self.n_reflections} 本)"
+            + tr("(反射 {n} 本)", n=self.n_reflections)
         )
 
 
@@ -114,14 +115,20 @@ class LatticeResult:
 
     def summary(self) -> str:
         if not self.ok:
-            return f"{self.name}: 失敗({self.message})"
+            return tr("{name}: 失敗({message})", name=self.name, message=self.message)
         lines = [
-            f"{self.name}: Rwp = {100 * self.rwp:.3f}%  χ² = {self.chi2:.3f}  {self.n_points} 点"
+            tr(
+                "{name}: Rwp = {rwp:.3f}%  χ² = {chi2:.3f}  {n} 点",
+                name=self.name,
+                rwp=100 * self.rwp,
+                chi2=self.chi2,
+                n=self.n_points,
+            )
         ]
         lines += ["  " + c.text() for c in self.cells]
         for pname, (v, e) in self.position.items():
             lines.append(f"  {pname} = {format_with_esd(v, e, 4)}")
-        lines += ["  注意: " + w for w in self.warnings]
+        lines += ["  " + tr("注意: {note}", note=w) for w in self.warnings]
         return "\n".join(lines)
 
 
@@ -373,23 +380,38 @@ def _correlation_warnings(project: Project, position_names: Iterable[str]) -> li
         for j, n in enumerate(names):
             if ":cell:" in n and abs(float(fit.correlation[i, j])) >= 0.95:
                 out.append(
-                    f"{n} と {pos} の相関が {fit.correlation[i, j]:+.3f} です。反射が少ないか "
-                    "2θ 範囲が狭いので、位置の補正は標準試料で校正した値に固定するのが安全です"
+                    tr(
+                        "{cell} と {position} の相関が {rho:+.3f} です。反射が少ないか "
+                        "2θ 範囲が狭いので、位置の補正は標準試料で校正した値に固定するのが安全です",
+                        cell=n,
+                        position=pos,
+                        rho=float(fit.correlation[i, j]),
+                    )
                 )
     return out
 
 
 def _diagnostics_for_lattice(project: Project, widths: WidthMode) -> list[str]:
-    """診断文。widths='sample' で X, Y が下限(テンプレートの値)なのは正常なので言い換える。"""
+    """診断文。widths='sample' で X, Y が下限(テンプレートの値)なのは正常なので言い換える。
+
+    下限の注意は `lower_bound_note` で同じ文を作って見分ける(表示の言語によらない。以前は
+    日本語の文頭「h0:inst:x が下限」で見分けていた)。
+    """
+    floor_notes: set[str] = set()
+    if widths == "sample":
+        for nm in ("x", "y"):
+            name = f"h0:inst:{nm}"
+            if name in project.params:
+                floor_notes.add(lower_bound_note(name, project.params[name].min))
     notes: list[str] = []
     floor_hit = False
     for note in project.diagnostics():
-        if widths == "sample" and any(note.startswith(f"h0:inst:{nm} が下限") for nm in ("x", "y")):
+        if note in floor_notes:
             floor_hit = True
             continue
         notes.append(note)
     if floor_hit:
-        notes.append("試料由来の広がりは検出されませんでした(X, Y はテンプレートの値のまま)")
+        notes.append(tr("試料由来の広がりは検出されませんでした(X, Y はテンプレートの値のまま)"))
     return notes
 
 
@@ -400,10 +422,10 @@ def with_wavelength(instrument: CWInstrument | TOFInstrument, wavelength: float)
     中性子の装置なら中性子のまま。TOF には波長が無いので ValueError。
     """
     if not isinstance(instrument, CWInstrument):
-        raise ValueError("TOF の装置には波長の指定はありません(TOF は飛行時間で測るので)")
+        raise ValueError(tr("TOF の装置には波長の指定はありません(TOF は飛行時間で測るので)"))
     lam = float(wavelength)
     if not (lam > 0.0):
-        raise ValueError(f"波長は正でなければなりません: {wavelength}")
+        raise ValueError(tr("波長は正でなければなりません: {wavelength}", wavelength=wavelength))
     old = instrument.radiation
     inst = copy.deepcopy(instrument)
     inst.radiation = Radiation.neutron(lam) if old.is_neutron else Radiation.xray(lam)
@@ -452,7 +474,7 @@ def refine_lattice(
         pd = data if isinstance(data, PowderData) else read_powder_data(data)
         phases = _load_structures(structures, names)
         if not phases:
-            raise ValueError("相(CIF)がありません")
+            raise ValueError(tr("相(CIF)がありません"))
         proj = Project(f"Le Bail {label}")
         smp = sample if sample is not None else SampleGeometry(kind=GeometryKind.DEBYE_SCHERRER)
         h = proj.add_histogram(pd, inst, smp, n_background=n_background, x_min=x_min, x_max=x_max)
@@ -478,9 +500,8 @@ def refine_lattice(
         def _step_done(step: object, _fit: object) -> None:
             if progress is not None:
                 rf = proj.rfactors()["total"]
-                progress(
-                    f"[{getattr(step, 'name', '')}] Rwp = {100 * rf.rwp:.3f}%  χ² = {rf.chi2:.3f}"
-                )
+                stage = tr(str(getattr(step, "name", "")))  # 段階名は ID なので表示のときに訳す
+                progress(f"[{stage}] Rwp = {100 * rf.rwp:.3f}%  χ² = {rf.chi2:.3f}")
 
         recipe.run(proj, progress=_step_done)
         rf = proj.rfactors()["total"]
@@ -537,7 +558,7 @@ def refine_lattice_batch(
     for p in paths:
         if cancel is not None and cancel():
             if progress is not None:
-                progress("中止しました(途中までの結果を返します)")
+                progress(tr("中止しました(途中までの結果を返します)"))
             break
         res = refine_lattice(
             p,

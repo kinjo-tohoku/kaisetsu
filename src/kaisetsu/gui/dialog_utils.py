@@ -10,6 +10,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QScrollArea, QVBoxLayout, QWidget
 
+from kaisetsu.gui.i18n import tr
 from kaisetsu.io.readers import SUPPORTED_EXTENSIONS
 
 
@@ -21,12 +22,14 @@ def data_file_filter() -> str:
     ウィザードに .ras / .rasx / .xrdml / .csv が無く、Rigaku や PANalytical のファイルを持った
     初心者が自分のファイルを見つけられなかった(レビュー 2026-10-17 GUI #8)。
     pdCIF(粉末データ入りの .cif)も読めるので足す。
+    説明の部分は表示の言語にする(拡張子のパターンは訳さずに差し込む)。
     """
     exts = [".histogramIgor" if e == ".histogramigor" else e for e in SUPPORTED_EXTENSIONS]
     patterns = " ".join(f"*{e}" for e in [*exts, ".cif"])
-    return f"回折データ ({patterns});;すべて (*)"
+    return tr("回折データ ({patterns});;すべて (*)", patterns=patterns)
 
 
+# import した時点の言語で作る。GUI の起動(app.main)は言語を決めてからこのモジュールを読み込む
 DATA_FILTER = data_file_filter()
 
 

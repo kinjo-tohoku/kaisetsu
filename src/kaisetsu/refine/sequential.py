@@ -28,6 +28,7 @@ from pathlib import Path
 
 import numpy as np
 
+from kaisetsu.i18n import tr
 from kaisetsu.io.readers import read_powder_data
 from kaisetsu.io.readers.bruker import is_bruker_raw
 from kaisetsu.io.readers.gsas import is_gsas_file
@@ -84,11 +85,12 @@ class SequenceResult:
         lines = [
             f"{'name':24s} {'Rwp%':>7s} {'χ²':>7s}  "
             + "  ".join(f"{n:>16s}" for n in self.param_names)
-            + "  備考"
+            + "  "
+            + tr("備考")
         ]
         for r in self.rows:
             vals = "  ".join(f"{r.values.get(n, float('nan')):16.6g}" for n in self.param_names)
-            flag = "" if r.ok else "  (失敗)"
+            flag = "" if r.ok else "  " + tr("(失敗)")
             note = f"  {r.message}" if r.message else ""
             lines.append(f"{r.name[:24]:24s} {100 * r.rwp:7.3f} {r.chi2:7.3f}  {vals}{flag}{note}")
         return "\n".join(lines)
@@ -211,8 +213,10 @@ def refine_sequence(
                 if rwp2 < rwp:
                     rwp, failure = rwp2, None
                     notes.append(
-                        "格子定数の初期値を振り直して再精密化: "
-                        + "; ".join(f"{r.phase}: {r.message}" for r in scans if r.names)
+                        tr(
+                            "格子定数の初期値を振り直して再精密化: {scans}",
+                            scans="; ".join(f"{r.phase}: {r.message}" for r in scans if r.names),
+                        )
                     )
                 elif failure is None:
                     project.restore(end)
@@ -220,11 +224,16 @@ def refine_sequence(
                     with contextlib.suppress(Exception):
                         project.refine(max_cycles=1)  # esd を付け直す(収束判定には使わない)
                     if retry_error is not None:
-                        notes.append(f"振り直しの精密化でエラー({retry_error})。1 回目の結果を採用")
+                        notes.append(
+                            tr(
+                                "振り直しの精密化でエラー({error})。1 回目の結果を採用",
+                                error=retry_error,
+                            )
+                        )
                     else:
-                        notes.append("振り直しても改善せず。1 回目の結果を採用")
+                        notes.append(tr("振り直しても改善せず。1 回目の結果を採用"))
                 elif retry_error is not None and retry_error is not failure:
-                    notes.append(f"振り直しの精密化でもエラー({retry_error})")
+                    notes.append(tr("振り直しの精密化でもエラー({error})", error=retry_error))
             if failure is not None:
                 # 2 回とも失敗。発散した値を次のデータの初期値にせず、前のデータの値に戻す
                 project.restore(start)
@@ -240,8 +249,11 @@ def refine_sequence(
             still_bad = is_bad(rf.rwp)
             if still_bad:
                 notes.append(
-                    f"Rwp が前のデータ({100 * (prev_rwp or 0.0):.2f}%)より大きく悪化。"
-                    "次のデータは前のデータの値から始めます"
+                    tr(
+                        "Rwp が前のデータ({rwp:.2f}%)より大きく悪化。"
+                        "次のデータは前のデータの値から始めます",
+                        rwp=100 * (prev_rwp or 0.0),
+                    )
                 )
             row = SequenceRow(
                 name=p.stem,
@@ -273,7 +285,7 @@ def refine_sequence(
                     f"Rwp = {100 * row.rwp:.3f}%  χ² = {row.chi2:.3f}"
                     + (f"  ({row.message})" if row.message else "")
                     if row.ok
-                    else f"失敗: {row.message}"
+                    else tr("失敗: {message}", message=row.message)
                 )
             )
     return result

@@ -25,6 +25,7 @@ from pathlib import Path
 
 import numpy as np
 
+from kaisetsu.i18n import tr
 from kaisetsu.pattern.histogram import PowderData
 
 
@@ -82,7 +83,10 @@ def _counts(b: bytes, offset: int, n: int, dtype: str, name: str) -> np.ndarray:
     size = np.dtype(dtype).itemsize
     if n <= 0 or offset < 0 or offset + size * n > len(b):
         raise ValueError(
-            f"{name}: データ部がファイルの大きさと合いません(壊れているかもしれません)"
+            tr(
+                "{name}: データ部がファイルの大きさと合いません(壊れているかもしれません)",
+                name=name,
+            )
         )
     return np.frombuffer(b, dtype=dtype, count=n, offset=offset).astype(float)
 
@@ -209,7 +213,9 @@ def _read_v4(b: bytes, name: str) -> tuple[dict[str, object], list[_Scan]]:
         if drives:
             smeta["drives_start"] = drives
         if "Coupled" not in scan_type and "Detector" not in scan_type and "2Theta" not in scan_type:
-            smeta["warning"] = f"スキャン種別 {scan_type!r} は 2θ 走査ではないかもしれません"
+            smeta["warning"] = tr(
+                "スキャン種別 {kind!r} は 2θ 走査ではないかもしれません", kind=scan_type
+            )
         dtype = "<f8" if datum_size == 8 else "<f4"
         data_start = pos + 160 + header_size
         y = _counts(b, data_start, n_steps, dtype, name)
@@ -295,14 +301,23 @@ def read_bruker_raw(path: str | Path, scan: int = 1) -> PowderData:
     elif head[:4] == b"RAW ":
         meta, scans = _read_v1(b, p.name)
     else:
-        raise ValueError(f"{p.name}: Bruker .raw ではありません(先頭 {head!r})")
+        raise ValueError(
+            tr("{name}: Bruker .raw ではありません(先頭 {head!r})", name=p.name, head=head)
+        )
     if not scans:
-        raise ValueError(f"{p.name}: 読めるスキャンがありません")
+        raise ValueError(tr("{name}: 読めるスキャンがありません", name=p.name))
     if not 1 <= scan <= len(scans):
-        raise ValueError(f"{p.name}: スキャン {scan} はありません(スキャン数 {len(scans)})")
+        raise ValueError(
+            tr(
+                "{name}: スキャン {scan} はありません(スキャン数 {n})",
+                name=p.name,
+                scan=scan,
+                n=len(scans),
+            )
+        )
     s = scans[scan - 1]
     if not (0.0 < abs(s.step) < 10.0):
-        raise ValueError(f"{p.name}: 刻み幅 {s.step} が不正です")
+        raise ValueError(tr("{name}: 刻み幅 {step} が不正です", name=p.name, step=s.step))
     x = s.start + s.step * np.arange(len(s.y), dtype=float)
     y = s.y
     with np.errstate(divide="ignore"):

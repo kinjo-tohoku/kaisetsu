@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from kaisetsu.i18n import tr
+
 if TYPE_CHECKING:
     from kaisetsu.refine.project import Project
 
@@ -115,31 +117,35 @@ def _parameter_issues(project: Project) -> list[Issue]:
     free = {p.name for p in project.params.free()}
     for p in project.params:
         tail = p.name.rsplit(":", 1)[-1]
-        if tail in ADP_TAILS and p.value < NEG_ADP:
-            out.append(Issue("neg_adp", p.name, True, f"{p.name} が負({p.value:.4f} Å²)"))
-        elif tail in ADP_TAILS and p.value > LARGE_ADP:
-            out.append(Issue("large_adp", p.name, True, f"{p.name} が大きすぎる({p.value:.3f} Å²)"))
-        if p.tie is not None and tail == "occ" and not -1e-6 <= p.value <= 1.0 + 1e-6:
-            out.append(Issue("occ_range", p.name, True, f"{p.name} が 0〜1 の外({p.value:.4f})"))
-        if tail == "md_r" and p.name in free and not MD_R_RANGE[0] <= p.value <= MD_R_RANGE[1]:
-            out.append(
-                Issue("md_range", p.name, True, f"{p.name} = {p.value:.3f} は配向として極端")
-            )
-        if p.name not in free:
+        name, value = p.name, p.value
+        if tail in ADP_TAILS and value < NEG_ADP:
+            msg = tr("{name} が負({value:.4f} Å²)", name=name, value=value)
+            out.append(Issue("neg_adp", name, True, msg))
+        elif tail in ADP_TAILS and value > LARGE_ADP:
+            msg = tr("{name} が大きすぎる({value:.3f} Å²)", name=name, value=value)
+            out.append(Issue("large_adp", name, True, msg))
+        if p.tie is not None and tail == "occ" and not -1e-6 <= value <= 1.0 + 1e-6:
+            msg = tr("{name} が 0〜1 の外({value:.4f})", name=name, value=value)
+            out.append(Issue("occ_range", name, True, msg))
+        if tail == "md_r" and name in free and not MD_R_RANGE[0] <= value <= MD_R_RANGE[1]:
+            msg = tr("{name} = {value:.3f} は配向として極端", name=name, value=value)
+            out.append(Issue("md_range", name, True, msg))
+        if name not in free:
             continue
-        if math.isfinite(p.min) and abs(p.value - p.min) <= 1e-9 * max(1.0, abs(p.min)):
-            out.append(Issue("at_bound", p.name, True, f"{p.name} が下限 {p.min:g} に張り付いた"))
-        elif math.isfinite(p.max) and abs(p.value - p.max) <= 1e-9 * max(1.0, abs(p.max)):
-            out.append(Issue("at_bound", p.name, True, f"{p.name} が上限 {p.max:g} に張り付いた"))
-        elif p.esd is not None and p.esd > max(abs(p.value), 10 * p.step):
-            out.append(
-                Issue(
-                    "undetermined",
-                    p.name,
-                    True,
-                    f"{p.name} が決まらない(esd {p.esd:.3g} > 値 {p.value:.3g})",
-                )
+        if math.isfinite(p.min) and abs(value - p.min) <= 1e-9 * max(1.0, abs(p.min)):
+            msg = tr("{name} が下限 {lower:g} に張り付いた", name=name, lower=p.min)
+            out.append(Issue("at_bound", name, True, msg))
+        elif math.isfinite(p.max) and abs(value - p.max) <= 1e-9 * max(1.0, abs(p.max)):
+            msg = tr("{name} が上限 {upper:g} に張り付いた", name=name, upper=p.max)
+            out.append(Issue("at_bound", name, True, msg))
+        elif p.esd is not None and p.esd > max(abs(value), 10 * p.step):
+            msg = tr(
+                "{name} が決まらない(esd {esd:.3g} > 値 {value:.3g})",
+                name=name,
+                esd=p.esd,
+                value=value,
             )
+            out.append(Issue("undetermined", name, True, msg))
     return out
 
 
@@ -151,25 +157,24 @@ def _fit_issues(project: Project) -> list[Issue]:
         return []
     out: list[Issue] = []
     if fit.hit_evaluation_limit:
-        out.append(Issue("unconverged", "fit", True, "最小二乗が評価回数の上限で止まった"))
+        out.append(Issue("unconverged", "fit", True, tr("最小二乗が評価回数の上限で止まった")))
     free = {p.name for p in project.params.free()}
     for name in fit.insensitive:
         if name in free:
-            out.append(Issue("insensitive", name, True, f"{name} はデータに感度が無い"))
+            msg = tr("{name} はデータに感度が無い", name=name)
+            out.append(Issue("insensitive", name, True, msg))
     for group in fit.degenerate:
         if all(n in free for n in group):
-            out.append(
-                Issue(
-                    "degenerate",
-                    ",".join(group),
-                    True,
-                    f"{', '.join(group)} は組み合わせでしか決まらない",
-                )
-            )
+            msg = tr("{names} は組み合わせでしか決まらない", names=", ".join(group))
+            out.append(Issue("degenerate", ",".join(group), True, msg))
     for z, d, c in position_correlations(fit):
-        out.append(
-            Issue("position_corr", f"{z},{d}", True, f"{z} と {d} の相関が {c:+.3f}(区別できない)")
+        msg = tr(
+            "{zero} と {displacement} の相関が {rho:+.3f}(区別できない)",
+            zero=z,
+            displacement=d,
+            rho=c,
         )
+        out.append(Issue("position_corr", f"{z},{d}", True, msg))
     return out
 
 
@@ -178,7 +183,8 @@ def _width_issues(project: Project) -> list[Issue]:
 
     out: list[Issue] = []
     for v in width_violations(project):
-        out.append(Issue("width", f"h{v.hist}:{v.kind}", True, v.message().split("。", 1)[0]))
+        # 注意文の最初の 1 文(以前は日本語の「。」で切っていた。訳した文でも同じになるように)
+        out.append(Issue("width", f"h{v.hist}:{v.kind}", True, v.headline()))
     return out
 
 
@@ -197,31 +203,38 @@ def _residual_issues(project: Project) -> list[Issue]:
         except (ValueError, IndexError):  # 評価なので失敗しても止めない
             continue
         for hm in feats.humps[:HUMP_MAX_PER_HISTOGRAM]:
+            msg = tr(
+                "h{hist}: {center:.1f}{unit} に幅 {fwhm:.1f}{unit} のこぶ",
+                hist=i,
+                center=hm.center,
+                unit=feats.unit,
+                fwhm=hm.fwhm,
+            )
             out.append(
                 Issue(
                     "hump",
                     f"h{i}:{hm.center:.1f}",
                     False,
-                    f"h{i}: {hm.center:.1f}{feats.unit} に幅 {hm.fwhm:.1f}{feats.unit} のこぶ",
+                    msg,
                     (float(i), hm.center, hm.fwhm, hm.height, HUMP_MIN_WIDTH_FACTOR * feats.fwhm),
                 )
             )
         for pk in feats.unindexed[:3]:
-            out.append(
-                Issue(
-                    "unindexed_peak",
-                    f"h{i}:{pk.position:.2f}",
-                    False,
-                    f"h{i}: {pk.position:.2f}{feats.unit}(d = {pk.d:.3f} Å)に説明できないピーク",
-                )
+            msg = tr(
+                "h{hist}: {position:.2f}{unit}(d = {d:.3f} Å)に説明できないピーク",
+                hist=i,
+                position=pk.position,
+                unit=feats.unit,
+                d=pk.d,
             )
+            out.append(Issue("unindexed_peak", f"h{i}:{pk.position:.2f}", False, msg))
     return out
 
 
 def assess(project: Project) -> Assessment:
     """今の状態(計算パターンと直近の精密化)を評価する。"""
     if not project.histograms:
-        raise ValueError("自動探索は粉末回折のヒストグラムがあるプロジェクトで使えます")
+        raise ValueError(tr("自動探索は粉末回折のヒストグラムがあるプロジェクトで使えます"))
     ssq, n, dw = _residual_stats(project)
     issues = _fit_issues(project) + _parameter_issues(project) + _width_issues(project)
     if project.phases:

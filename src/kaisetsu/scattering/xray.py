@@ -18,6 +18,7 @@ import numpy as np
 import numpy.typing as npt
 
 from kaisetsu.crystal.atoms import normalize_species, split_species
+from kaisetsu.i18n import tr
 from kaisetsu.scattering.radiation import HC_EV_ANGSTROM
 from kaisetsu.scattering.tables import IT1992, WK1995
 
@@ -47,7 +48,7 @@ class XrayScatteringFactors:
         elif table == "wk1995":
             self._table = WK1995
         else:
-            raise ValueError(f"未知のテーブル: {table!r}('it1992' か 'wk1995')")
+            raise ValueError(tr("未知のテーブル: {table!r}('it1992' か 'wk1995')", table=table))
         self.table_name: TableName = table
 
     # ------------------------------------------------------------------
@@ -75,7 +76,13 @@ class XrayScatteringFactors:
                 el,
             )
             return el
-        raise KeyError(f"散乱因子テーブル {self.table_name} に {species!r} がありません")
+        raise KeyError(
+            tr(
+                "散乱因子テーブル {table} に {species!r} がありません",
+                table=self.table_name,
+                species=species,
+            )
+        )
 
     def coefficients(self, species: str) -> tuple[FloatArray, FloatArray, float]:
         key = self.resolve(species)
@@ -90,7 +97,7 @@ class XrayScatteringFactors:
         el = split_species(species)[0]
         z = gemmi.Element(el).atomic_number
         if z == 0:
-            raise ValueError(f"元素記号を解釈できません: {species!r}")
+            raise ValueError(tr("元素記号を解釈できません: {species!r}", species=species))
         return int(z)
 
     # ------------------------------------------------------------------

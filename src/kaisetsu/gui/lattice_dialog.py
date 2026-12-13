@@ -52,24 +52,42 @@ from kaisetsu.refine.lattice import (
 from kaisetsu.refine.project import Project
 from kaisetsu.scattering.radiation import Radiation
 
-DATA_FILTER = (
-    "回折データ (*.xy *.xye *.chi *.dat *.txt *.csv *.asc *.ras *.rasx *.xrdml "
-    "*.gsa *.gsas *.fxye *.raw *.xra *.cwn *.cif);;すべて (*)"
+#: 回折データのファイルダイアログに出す拡張子
+DATA_PATTERNS = (
+    "*.xy *.xye *.chi *.dat *.txt *.csv *.asc *.ras *.rasx *.xrdml "
+    "*.gsa *.gsas *.fxye *.raw *.xra *.cwn *.cif"
 )
-CIF_FILTER = "CIF (*.cif);;すべて (*)"
+#: 装置のプリセットの既定(PRESETS のキー)
+DEFAULT_PRESET = "放射光 X 線 (キャピラリ, Debye-Scherrer)"
 
-POSITION_CHOICES: list[tuple[str, PositionMode]] = [
-    ("動かさない(校正済みのテンプレートを使う)", "none"),
-    ("ゼロ点(2θ の定数ずれ)", "zero"),
-    ("試料–検出器距離(ビーム方向の試料位置のずれ)", "distance"),
-    ("ゼロ点と距離の両方", "both"),
-    ("自動(ゼロ点 / 距離 / 両方を試して χ² で選ぶ)", "auto"),
-]
-WIDTH_CHOICES: list[tuple[str, WidthMode]] = [
-    ("試料の広がりだけ(ローレンツ成分 X, Y。装置の幅は固定)", "sample"),
-    ("装置の幅も動かす(U, V, W, X, Y。校正していない装置)", "instrument"),
-    ("動かさない", "none"),
-]
+
+def _data_filter() -> str:
+    """回折データのファイルダイアログのフィルタ(表示の言語で、開くときに作る)。"""
+    return tr("回折データ ({patterns});;すべて (*)", patterns=DATA_PATTERNS)
+
+
+def _cif_filter() -> str:
+    return tr("CIF (*.cif);;すべて (*)")
+
+
+def _position_choices() -> list[tuple[str, PositionMode]]:
+    """「位置の補正」の選択肢(表示名、モード)。モードはコンボの itemData に持たせる。"""
+    return [
+        (tr("動かさない(校正済みのテンプレートを使う)"), "none"),
+        (tr("ゼロ点(2θ の定数ずれ)"), "zero"),
+        (tr("試料–検出器距離(ビーム方向の試料位置のずれ)"), "distance"),
+        (tr("ゼロ点と距離の両方"), "both"),
+        (tr("自動(ゼロ点 / 距離 / 両方を試して χ² で選ぶ)"), "auto"),
+    ]
+
+
+def _width_choices() -> list[tuple[str, WidthMode]]:
+    """「ピーク幅」の選択肢(表示名、モード)。"""
+    return [
+        (tr("試料の広がりだけ(ローレンツ成分 X, Y。装置の幅は固定)"), "sample"),
+        (tr("装置の幅も動かす(U, V, W, X, Y。校正していない装置)"), "instrument"),
+        (tr("動かさない"), "none"),
+    ]
 
 
 class _LatticeWorker(QObject):
@@ -109,9 +127,14 @@ class _LatticeWorker(QObject):
                 **self.options,
             )
             n_ok = sum(1 for r in batch.results if r.ok)
-            self.finished.emit(True, f"{n_ok} / {len(batch.results)} 件が終わりました", batch)
+            self.finished.emit(
+                True,
+                tr("{ok} / {total} 件が終わりました", ok=n_ok, total=len(batch.results)),
+                batch,
+            )
         except Exception as exc:
-            self.finished.emit(False, f"エラー: {exc}\n{traceback.format_exc(limit=3)}", None)
+            message = tr("エラー: {error}", error=exc) + "\n" + traceback.format_exc(limit=3)
+            self.finished.emit(False, message, None)
 
 
 class LatticeDialog(QDialog):
@@ -135,34 +158,37 @@ class LatticeDialog(QDialog):
         self.resize(1000, 720)
         layout = QVBoxLayout(self)
         intro = QLabel(
-            "構造を使わない Le Bail 法で、データと CIF から格子定数(と esd)、ピーク幅、背景を自動で決めます。"
-            "CIF からは空間群と格子定数の初期値だけを使うので、原子座標が無くても、構造が合っているか"
-            "分からなくても使えます。相同定のあとの格子定数チェック、Rietveld の前の下準備、"
-            "μm ビームで結晶粒が少なく強度が当てにならない放射光マイクロ XRD(マッピング)に。\n"
-            "放射光の 2 次元検出器では試料–検出器距離と波長の誤差が格子定数とほぼ完全に相関するので、"
-            "標準試料で校正した装置テンプレートを使い、位置の補正は動かさないのが基本です。"
+            tr(
+                "構造を使わない Le Bail 法で、データと CIF から格子定数(と esd)、ピーク幅、背景を自動で決めます。"
+                "CIF からは空間群と格子定数の初期値だけを使うので、原子座標が無くても、構造が合っているか"
+                "分からなくても使えます。相同定のあとの格子定数チェック、Rietveld の前の下準備、"
+                "μm ビームで結晶粒が少なく強度が当てにならない放射光マイクロ XRD(マッピング)に。\n"
+                "放射光の 2 次元検出器では試料–検出器距離と波長の誤差が格子定数とほぼ完全に相関するので、"
+                "標準試料で校正した装置テンプレートを使い、位置の補正は動かさないのが基本です。"
+            )
         )
         intro.setWordWrap(True)
         layout.addWidget(intro)
 
         lists = QHBoxLayout()
-        lists.addWidget(self._list_box("回折データ(複数可)", "data"), 1)
-        lists.addWidget(self._list_box("相の CIF(複数相なら複数)", "cif"), 1)
+        lists.addWidget(self._list_box(tr("回折データ(複数可)"), "data"), 1)
+        lists.addWidget(self._list_box(tr("相の CIF(複数相なら複数)"), "cif"), 1)
         layout.addLayout(lists)
 
-        g_inst = QGroupBox("装置と試料")
+        g_inst = QGroupBox(tr("装置と試料"))
         v_inst = QVBoxLayout(g_inst)
-        self.rb_main = QRadioButton("メインウィンドウの装置と試料(1 つ目のヒストグラム)")
-        self.rb_template = QRadioButton("装置テンプレートファイル:")
-        self.rb_preset = QRadioButton("プリセット:")
+        self.rb_main = QRadioButton(tr("メインウィンドウの装置と試料(1 つ目のヒストグラム)"))
+        self.rb_template = QRadioButton(tr("装置テンプレートファイル:"))
+        self.rb_preset = QRadioButton(tr("プリセット:"))
         self.template_path = QLineEdit()
-        self.template_path.setPlaceholderText("標準試料で校正して保存した *.kaisetsu-inst.json")
-        b_tpl = QPushButton("参照…")
+        self.template_path.setPlaceholderText(tr("標準試料で校正して保存した *.kaisetsu-inst.json"))
+        b_tpl = QPushButton(tr("参照…"))
         b_tpl.clicked.connect(self._browse_template)
+        # 表示名は訳し、プリセットの名前(PRESETS のキー)は itemData に持たせる
         self.preset = QComboBox()
         for name in PRESETS:
-            self.preset.addItem(name)
-        idx = self.preset.findText("放射光 X 線 (キャピラリ, Debye-Scherrer)")
+            self.preset.addItem(tr(name), name)
+        idx = self.preset.findData(DEFAULT_PRESET)
         if idx >= 0:
             self.preset.setCurrentIndex(idx)
         v_inst.addWidget(self.rb_main)
@@ -178,11 +204,13 @@ class LatticeDialog(QDialog):
         # 波長の上書き(放射光はビームタイムごとに波長が違うのに、プリセットは仮の 0.5 Å で
         # 変える欄が無かった)。チェックしないときは選んだ装置の波長を表示するだけ
         row_w = QHBoxLayout()
-        self.use_wavelength = QCheckBox("波長を変える:")
+        self.use_wavelength = QCheckBox(tr("波長を変える:"))
         self.use_wavelength.setToolTip(
-            "放射光など、プリセット(仮の 0.5 Å)やテンプレートと波長が違うときにチェックして、"
-            "ビームラインの校正値 [Å] を入れます。単一波長(Kα2 なし)として扱います。"
-            "中性子の装置なら中性子のまま。TOF には波長がありません"
+            tr(
+                "放射光など、プリセット(仮の 0.5 Å)やテンプレートと波長が違うときにチェックして、"
+                "ビームラインの校正値 [Å] を入れます。単一波長(Kα2 なし)として扱います。"
+                "中性子の装置なら中性子のまま。TOF には波長がありません"
+            )
         )
         self.wavelength = QDoubleSpinBox()
         self.wavelength.setRange(0.1, 10.0)
@@ -205,10 +233,10 @@ class LatticeDialog(QDialog):
         self.use_wavelength.toggled.connect(self._on_wavelength_toggled)
         layout.addWidget(g_inst)
 
-        g_opt = QGroupBox("精密化の条件")
+        g_opt = QGroupBox(tr("精密化の条件"))
         v_opt = QVBoxLayout(g_opt)
         row1 = QHBoxLayout()
-        self.use_range = QCheckBox("範囲を限る(2θ [deg]、TOF は [μs])")
+        self.use_range = QCheckBox(tr("範囲を限る(2θ [deg]、TOF は [μs])"))
         self.x_min = QDoubleSpinBox()
         self.x_min.setRange(0.0, 1.0e6)  # TOF の μs も入るように(レビュー 2026-10-18 その他)
         self.x_min.setDecimals(3)
@@ -219,10 +247,10 @@ class LatticeDialog(QDialog):
         self.x_max.setValue(40.0)
         row1.addWidget(self.use_range)
         row1.addWidget(self.x_min)
-        row1.addWidget(QLabel("〜"))
+        row1.addWidget(QLabel(tr("〜")))
         row1.addWidget(self.x_max)
         row1.addSpacing(16)
-        row1.addWidget(QLabel("背景の項数"))
+        row1.addWidget(QLabel(tr("背景の項数")))
         self.n_bkg = QSpinBox()
         self.n_bkg.setRange(1, 24)
         self.n_bkg.setValue(6)
@@ -230,23 +258,23 @@ class LatticeDialog(QDialog):
         row1.addStretch(1)
         v_opt.addLayout(row1)
         row2 = QHBoxLayout()
-        row2.addWidget(QLabel("位置の補正"))
+        row2.addWidget(QLabel(tr("位置の補正")))
         self.position = QComboBox()
-        for label, _ in POSITION_CHOICES:
-            self.position.addItem(label)
+        for label, position_mode in _position_choices():
+            self.position.addItem(label, position_mode)
         self.position.setCurrentIndex(0)
         row2.addWidget(self.position, 1)
         v_opt.addLayout(row2)
         row3 = QHBoxLayout()
-        row3.addWidget(QLabel("ピーク幅"))
+        row3.addWidget(QLabel(tr("ピーク幅")))
         self.widths = QComboBox()
-        for label, _ in WIDTH_CHOICES:
-            self.widths.addItem(label)
+        for label, width_mode in _width_choices():
+            self.widths.addItem(label, width_mode)
         row3.addWidget(self.widths, 1)
         v_opt.addLayout(row3)
         layout.addWidget(g_opt)
 
-        self.run_btn = QPushButton("実行")
+        self.run_btn = QPushButton(tr("実行"))
         self.run_btn.clicked.connect(self.run)
         layout.addWidget(self.run_btn)
         self.table = QTableWidget()
@@ -257,13 +285,13 @@ class LatticeDialog(QDialog):
         self.log.setMaximumHeight(140)
         layout.addWidget(self.log)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        self.save_btn = buttons.addButton("CSV に保存…", QDialogButtonBox.ButtonRole.ActionRole)
+        self.save_btn = buttons.addButton(tr("CSV に保存…"), QDialogButtonBox.ButtonRole.ActionRole)
         self.save_btn.setEnabled(False)
         self.save_btn.clicked.connect(self.save_csv)
         self.open_btn = buttons.addButton(
-            "最後の結果をメインウィンドウで開く", QDialogButtonBox.ButtonRole.ActionRole
+            tr("最後の結果をメインウィンドウで開く"), QDialogButtonBox.ButtonRole.ActionRole
         )
-        self.open_btn.setToolTip("図と差のプロットを見たり、続きを手で精密化したりできます")
+        self.open_btn.setToolTip(tr("図と差のプロットを見たり、続きを手で精密化したりできます"))
         self.open_btn.setEnabled(False)
         self.open_btn.clicked.connect(self.open_in_main)
         buttons.rejected.connect(self.reject)
@@ -277,8 +305,8 @@ class LatticeDialog(QDialog):
         lst = QListWidget()
         h.addWidget(lst, 1)
         side = QVBoxLayout()
-        b_add = QPushButton("追加…")
-        b_clear = QPushButton("クリア")
+        b_add = QPushButton(tr("追加…"))
+        b_clear = QPushButton(tr("クリア"))
         side.addWidget(b_add)
         side.addWidget(b_clear)
         side.addStretch(1)
@@ -308,7 +336,7 @@ class LatticeDialog(QDialog):
 
     def add_files(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
-            self, "回折データ(複数選択)", last_dir(), DATA_FILTER
+            self, tr("回折データ(複数選択)"), last_dir(), _data_filter()
         )
         for p in paths:
             self.files.addItem(p)
@@ -317,7 +345,9 @@ class LatticeDialog(QDialog):
             self._note_file_wavelength(paths[0])
 
     def add_cifs(self) -> None:
-        paths, _ = QFileDialog.getOpenFileNames(self, "相の CIF(複数選択)", last_dir(), CIF_FILTER)
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, tr("相の CIF(複数選択)"), last_dir(), _cif_filter()
+        )
         for p in paths:
             self.cifs.addItem(p)
         if paths:
@@ -335,7 +365,7 @@ class LatticeDialog(QDialog):
 
     def _browse_template(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "装置テンプレート", last_dir(), INSTRUMENT_TEMPLATE_FILTER
+            self, tr("装置テンプレート"), last_dir(), tr(INSTRUMENT_TEMPLATE_FILTER)
         )
         if path:
             self.template_path.setText(path)
@@ -351,9 +381,9 @@ class LatticeDialog(QDialog):
         if self.rb_template.isChecked():
             path = self.template_path.text().strip()
             if not path:
-                raise ValueError("装置テンプレートのファイルを選んでください")
+                raise ValueError(tr("装置テンプレートのファイルを選んでください"))
             return load_instrument_template(path)
-        return instrument_from_preset(self.preset.currentText())
+        return instrument_from_preset(str(self.preset.currentData()))
 
     def _source_radiation(self) -> Radiation | None:
         """選んだ装置の放射線。決められない(テンプレート未選択など)か TOF なら None。"""
@@ -375,7 +405,7 @@ class LatticeDialog(QDialog):
         if is_tof:
             self.use_wavelength.setChecked(False)
             self.use_wavelength.setEnabled(False)
-            self.wavelength_note.setText("(TOF には波長の指定はありません)")
+            self.wavelength_note.setText(tr("(TOF には波長の指定はありません)"))
             return
         self.use_wavelength.setEnabled(True)
         if self.use_wavelength.isChecked():
@@ -385,9 +415,16 @@ class LatticeDialog(QDialog):
             return
         with QSignalBlocker(self.wavelength):
             self.wavelength.setValue(rad.wavelength)
-        kind = "中性子" if rad.is_neutron else "X 線"
-        ka2 = "、Kα2 あり" if rad.wavelength2 is not None else ""
-        self.wavelength_note.setText(f"(選んだ装置の波長 {rad.wavelength:.6g} Å、{kind}{ka2})")
+        kind = tr("中性子") if rad.is_neutron else tr("X 線")
+        ka2 = tr("、Kα2 あり") if rad.wavelength2 is not None else ""
+        self.wavelength_note.setText(
+            tr(
+                "(選んだ装置の波長 {wavelength:.6g} Å、{kind}{ka2})",
+                wavelength=rad.wavelength,
+                kind=kind,
+                ka2=ka2,
+            )
+        )
 
     def _on_wavelength_toggled(self, checked: bool) -> None:
         self.wavelength.setEnabled(checked)
@@ -399,7 +436,7 @@ class LatticeDialog(QDialog):
             elif self._file_wavelength is not None and not self._file_wavelength_used:
                 self.wavelength.setValue(self._file_wavelength)
                 self._file_wavelength_used = True
-            self.wavelength_note.setText("(この波長を単一波長として使います)")
+            self.wavelength_note.setText(tr("(この波長を単一波長として使います)"))
         else:
             self._typed_wavelength = self.wavelength.value()
             self._sync_wavelength()
@@ -424,23 +461,27 @@ class LatticeDialog(QDialog):
         self._file_wavelength = float(lam)
         self._file_wavelength_used = False
         self._typed_wavelength = None
-        msg = f"{name} のヘッダの波長: {lam:.6g} Å"
+        msg = tr("{name} のヘッダの波長: {wavelength:.6g} Å", name=name, wavelength=lam)
         rad = self._source_radiation()
         if self.use_wavelength.isChecked():
             if abs(self.wavelength.value() - lam) > 1e-4:
-                msg += f"(「波長を変える」の {self.wavelength.value():.6g} Å と違います)"
+                msg += tr(
+                    "(「波長を変える」の {typed:.6g} Å と違います)", typed=self.wavelength.value()
+                )
         elif rad is not None and abs(rad.wavelength - lam) > 1e-4:
-            msg += (
-                f"。選んだ装置の波長 {rad.wavelength:.6g} Å と違います。"
-                f"「波長を変える」にチェックすると {lam:.6g} Å を使います"
+            msg += tr(
+                "。選んだ装置の波長 {instrument:.6g} Å と違います。"
+                "「波長を変える」にチェックすると {wavelength:.6g} Å を使います",
+                instrument=rad.wavelength,
+                wavelength=lam,
             )
         self.log.appendPlainText(msg)
 
     def options(self) -> dict[str, object]:
         opts: dict[str, object] = {
             "n_background": self.n_bkg.value(),
-            "position": POSITION_CHOICES[self.position.currentIndex()][1],
-            "widths": WIDTH_CHOICES[self.widths.currentIndex()][1],
+            "position": str(self.position.currentData()),
+            "widths": str(self.widths.currentData()),
         }
         if self.use_range.isChecked():
             opts["x_min"] = self.x_min.value()
@@ -454,31 +495,38 @@ class LatticeDialog(QDialog):
         paths = [self.files.item(i).text() for i in range(self.files.count())]
         cifs = [self.cifs.item(i).text() for i in range(self.cifs.count())]
         if not paths or not cifs:
-            self.log.appendPlainText("回折データと CIF を追加してください")
+            self.log.appendPlainText(tr("回折データと CIF を追加してください"))
             return
         if self._thread is not None and self._thread.isRunning():
             return
         try:
             inst, smp = self.instrument_and_sample()
         except Exception as exc:
-            QMessageBox.warning(self, "装置", f"装置を決められませんでした:\n{exc}")
+            QMessageBox.warning(
+                self, tr("装置"), tr("装置を決められませんでした:\n{error}", error=exc)
+            )
             return
         if isinstance(inst, CWInstrument) and smp.kind is GeometryKind.BRAGG_BRENTANO:
             self.log.appendPlainText(
-                "注意: 試料形状が Bragg-Brentano(平板)です。透過(2 次元検出器・キャピラリ)なら"
-                "装置設定で Debye-Scherrer にしてください"
+                tr(
+                    "注意: 試料形状が Bragg-Brentano(平板)です。透過(2 次元検出器・キャピラリ)なら"
+                    "装置設定で Debye-Scherrer にしてください"
+                )
             )
         options = self.options()
         if "wavelength" in options:
             if isinstance(inst, TOFInstrument):
                 QMessageBox.warning(
                     self,
-                    "波長",
-                    "TOF の装置には波長の指定はありません(「波長を変える」を外してください)",
+                    tr("波長"),
+                    tr("TOF の装置には波長の指定はありません(「波長を変える」を外してください)"),
                 )
                 return
             self.log.appendPlainText(
-                f"波長を {options['wavelength']:.6g} Å(単一波長)に変えて計算します"
+                tr(
+                    "波長を {wavelength:.6g} Å(単一波長)に変えて計算します",
+                    wavelength=options["wavelength"],
+                )
             )
         self._worker = _LatticeWorker(paths, cifs, inst, smp, options)
         self._thread = QThread(self)
@@ -490,7 +538,13 @@ class LatticeDialog(QDialog):
         # イベントループを止めているあいだ quit が届かず、× で 60 秒固まった(レビュー 2026-12-12 GD-2)
         self._worker.finished.connect(self._thread.quit, Qt.ConnectionType.DirectConnection)
         self.run_btn.setEnabled(False)
-        self.log.appendPlainText(f"{len(paths)} 件 × {len(cifs)} 相を Le Bail で精密化します…")
+        self.log.appendPlainText(
+            tr(
+                "{n_data} 件 × {n_phases} 相を Le Bail で精密化します…",
+                n_data=len(paths),
+                n_phases=len(cifs),
+            )
+        )
         self._thread.start()
 
     def _done(self, ok: bool, message: str, batch: object) -> None:
@@ -504,14 +558,14 @@ class LatticeDialog(QDialog):
         self.open_btn.setEnabled(any(r.ok and r.project is not None for r in batch.results))
 
     def fill_table(self, batch: LatticeBatch) -> None:
-        headers = ["データ", "相", "a [Å]", "b [Å]", "c [Å]", "α [°]", "β [°]", "γ [°]", "V [Å³]",
-                   "Rwp %", "χ²", "反射", "注意"]  # fmt: skip
+        headers = [tr("データ"), tr("相"), "a [Å]", "b [Å]", "c [Å]", "α [°]", "β [°]", "γ [°]",
+                   "V [Å³]", "Rwp %", "χ²", tr("反射"), tr("注意")]  # fmt: skip
         self.table.setColumnCount(len(headers))
         self.table.setHorizontalHeaderLabels(headers)
         rows: list[list[str]] = []
         for r in batch.results:
             if not r.ok:
-                rows.append([r.name, "(失敗)", *[""] * 9, "", r.message])
+                rows.append([r.name, tr("(失敗)"), *[""] * 9, "", r.message])
                 continue
             for c in r.cells:
                 rows.append(
@@ -535,12 +589,12 @@ class LatticeDialog(QDialog):
     def save_csv(self) -> None:
         if self.batch is None:
             return
-        path, _ = QFileDialog.getSaveFileName(self, "CSV に保存", last_dir(), "CSV (*.csv)")
+        path, _ = QFileDialog.getSaveFileName(self, tr("CSV に保存"), last_dir(), "CSV (*.csv)")
         if not path:
             return
         self.batch.to_csv(path)
         remember_dir(path)
-        self.log.appendPlainText(f"保存しました: {Path(path).name}")
+        self.log.appendPlainText(tr("保存しました: {name}", name=Path(path).name))
 
     def last_project(self) -> Project | None:
         if self.batch is None:
@@ -554,9 +608,11 @@ class LatticeDialog(QDialog):
         proj = self.last_project()
         adopt = getattr(self.main, "adopt_project", None)
         if proj is None or adopt is None:
-            QMessageBox.information(self, "結果", "メインウィンドウで開ける結果がありません")
+            QMessageBox.information(
+                self, tr("結果"), tr("メインウィンドウで開ける結果がありません")
+            )
             return
-        adopt(proj, source=f"Le Bail 格子定数: {proj.name}")
+        adopt(proj, source=tr("Le Bail 格子定数: {name}", name=proj.name))
 
     def _stop(self) -> None:
         if self._thread is not None and self._thread.isRunning():

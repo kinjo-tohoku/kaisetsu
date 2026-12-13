@@ -5,6 +5,7 @@ from __future__ import annotations
 import zipfile
 from pathlib import Path
 
+from kaisetsu.i18n import tr
 from kaisetsu.io.readers.bruker import is_bruker_raw, read_bruker_raw
 from kaisetsu.io.readers.fullprof import detect_fullprof, read_fullprof
 from kaisetsu.io.readers.gsas import gsas_bank_count, is_gsas_file, read_gsas
@@ -56,7 +57,7 @@ def bank_count(path: str | Path) -> int:
 
 
 def too_few_points_message(data: PowderData, name: str) -> str | None:
-    """点数が極端に少ない(MIN_POINTS 未満)ときの日本語の説明。問題なければ None。
+    """点数が極端に少ない(MIN_POINTS 未満)ときの説明(表示の言語)。問題なければ None。
 
     テキスト形式(xy / RIETAN / FullProf)だけを疑う。GSAS や装置メーカーの形式は
     ヘッダで点数が決まるので、小さなファイルでもそのまま通す。
@@ -66,10 +67,12 @@ def too_few_points_message(data: PowderData, name: str) -> str | None:
         return None
     if len(data) >= MIN_POINTS:
         return None
-    return (
-        f"{name}: 読み込めた点数が {len(data)} 点しかありません。ファイルの形式を正しく読めて"
+    return tr(
+        "{name}: 読み込めた点数が {n} 点しかありません。ファイルの形式を正しく読めて"
         "いない可能性があります(ヘッダの書き方、小数点のカンマ、対応していない形式など)。"
-        "2θ と強度を空白かカンマで区切ったテキストで保存し直してください"
+        "2θ と強度を空白かカンマで区切ったテキストで保存し直してください",
+        name=name,
+        n=len(data),
     )
 
 
@@ -93,7 +96,7 @@ def read_powder_data(path: str | Path, **kwargs: object) -> PowderData:
     """
     p = Path(path)
     if not p.exists():
-        raise FileNotFoundError(f"データファイルが見つかりません: {p}")
+        raise FileNotFoundError(tr("データファイルが見つかりません: {path}", path=p))
     suffix = p.suffix.lower()
     if suffix == ".xrdml":
         return read_xrdml(p)
@@ -108,13 +111,19 @@ def read_powder_data(path: str | Path, **kwargs: object) -> PowderData:
         return read_bruker_raw(p, **kw)  # type: ignore[arg-type]
     if zipfile.is_zipfile(p) and suffix == ".brml":
         raise ValueError(
-            f"{p.name}: Bruker DIFFRAC の .brml にはまだ対応していません。DIFFRAC.EVA などで"
-            " .raw か、2θ と強度のテキスト(.xy)に書き出してください"
+            tr(
+                "{name}: Bruker DIFFRAC の .brml にはまだ対応していません。DIFFRAC.EVA などで"
+                " .raw か、2θ と強度のテキスト(.xy)に書き出してください",
+                name=p.name,
+            )
         )
     if zipfile.is_zipfile(p):
         raise ValueError(
-            f"{p.name}: zip 形式のファイルです(Excel の .xlsx をそのまま選んでいませんか?)。"
-            "テキスト(CSV)で保存し直してください"
+            tr(
+                "{name}: zip 形式のファイルです(Excel の .xlsx をそのまま選んでいませんか?)。"
+                "テキスト(CSV)で保存し直してください",
+                name=p.name,
+            )
         )
     head = decode_text(raw_head)
     if suffix == ".ras" or is_ras_text(head):

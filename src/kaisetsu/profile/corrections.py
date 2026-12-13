@@ -24,6 +24,7 @@ import numpy.typing as npt
 
 from kaisetsu.crystal.lattice import Lattice
 from kaisetsu.crystal.spacegroup import SpaceGroup
+from kaisetsu.i18n import tr
 
 FloatArray = npt.NDArray[np.float64]
 
@@ -72,7 +73,7 @@ def march_dollase(
     ax = np.asarray(axis, dtype=np.float64)
     ax_len = math.sqrt(float(ax @ gs @ ax))
     if ax_len == 0.0:
-        raise ValueError("選択配向軸が零ベクトルです")
+        raise ValueError(tr("選択配向軸が零ベクトルです"))
     for i, hh in enumerate(h):
         eq = spacegroup.laue_equivalents(hh).astype(np.float64)
         dots = eq @ gs @ ax
@@ -96,7 +97,7 @@ def axis_cos2(
     ax = np.asarray(axis, dtype=np.float64)
     ax_len = math.sqrt(float(ax @ gs @ ax))
     if ax_len == 0.0:
-        raise ValueError("サイズの軸が零ベクトルです")
+        raise ValueError(tr("サイズの軸が零ベクトルです"))
     out = np.zeros(len(h))
     for i, hh in enumerate(h):
         eq = spacegroup.laue_equivalents(hh).astype(np.float64)

@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from kaisetsu.i18n import tr
 from kaisetsu.pattern.instrument import CWInstrument
 from kaisetsu.pattern.tof import TOFInstrument
 
@@ -283,7 +284,7 @@ def scan_cell(
     """
     params = independent_cell_lengths(project, phase)
     if not project.histograms or not params:
-        return CellScanResult(phase, [], float("nan"), float("nan"), 0.0, 0, message="対象なし")
+        return CellScanResult(phase, [], float("nan"), float("nan"), 0.0, 0, message=tr("対象なし"))
     step, _ = scan_step(project, span)
     n_points = 0
     frozen = _freeze_others(project, phase)
@@ -310,8 +311,12 @@ def scan_cell(
             for p in params:
                 factors_adopted[p.name] = factors_adopted.get(p.name, 1.0) * float(f_iso[k])
             notes.append(
-                f"等方 {100 * (f_iso[k] - 1.0):+.3f}%"
-                f"(Rwp {100 * rwp_now:.1f} → {100 * rwp_iso[k]:.1f}%)"
+                tr(
+                    "等方 {change:+.3f}%(Rwp {before:.1f} → {after:.1f}%)",
+                    change=100 * (f_iso[k] - 1.0),
+                    before=100 * rwp_now,
+                    after=100 * rwp_iso[k],
+                )
             )
             rwp_now = float(rwp_iso[k])
         break  # 谷があった(初期値が底なら何も変えない)、または広げ終わった
@@ -329,8 +334,13 @@ def scan_cell(
                     factors_adopted[p.name] = factors_adopted.get(p.name, 1.0) * float(f_ax[k])
                     tag = p.name.rsplit(":", 1)[-1]
                     notes.append(
-                        f"{tag} {100 * (f_ax[k] - 1.0):+.3f}%"
-                        f"(Rwp {100 * rwp_now:.1f} → {100 * rwp_ax[k]:.1f}%)"
+                        tr(
+                            "{axis} {change:+.3f}%(Rwp {before:.1f} → {after:.1f}%)",
+                            axis=tag,
+                            change=100 * (f_ax[k] - 1.0),
+                            before=100 * rwp_now,
+                            after=100 * rwp_ax[k],
+                        )
                     )
                     rwp_now = float(rwp_ax[k])
                     improved = True
@@ -339,17 +349,26 @@ def scan_cell(
     for h in project.histograms:
         h.result = None
     project.last_fit = None
+    sep = tr("、")  # 列挙の区切り(英語では ", ")
     if factors_adopted:
-        cells = "、".join(f"{p.name.rsplit(':', 1)[-1]} = {p.value:.5f}" for p in params)
-        msg = (
-            f"格子定数の初期値を ±{100 * span_used:.1f}% の範囲で {n_points} 点"
-            f"(刻み {100 * step:.3f}%)振り、" + "、".join(notes) + f" を採りました。{cells}"
+        cells = sep.join(f"{p.name.rsplit(':', 1)[-1]} = {p.value:.5f}" for p in params)
+        msg = tr(
+            "格子定数の初期値を ±{span:.1f}% の範囲で {n_points} 点(刻み {step:.3f}%)振り、"
+            "{changes} を採りました。{cells}",
+            span=100 * span_used,
+            n_points=n_points,
+            step=100 * step,
+            changes=sep.join(notes),
+            cells=cells,
         )
     else:
-        msg = (
-            f"格子定数の初期値を ±{100 * span_used:.1f}% の範囲で {n_points} 点"
-            f"(刻み {100 * step:.3f}%)振りましたが、初期値のままが最良です"
-            f"(Rwp {100 * rwp0:.1f}%)"
+        msg = tr(
+            "格子定数の初期値を ±{span:.1f}% の範囲で {n_points} 点(刻み {step:.3f}%)振りましたが、"
+            "初期値のままが最良です(Rwp {rwp:.1f}%)",
+            span=100 * span_used,
+            n_points=n_points,
+            step=100 * step,
+            rwp=100 * rwp0,
         )
     return CellScanResult(
         phase, [p.name for p in params], rwp0, rwp_now, step, n_points, factors_adopted, msg

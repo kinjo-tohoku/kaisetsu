@@ -11,7 +11,7 @@
       対称等価な像どうしが 0.3 Å 以内に残っている(特殊位置から僅かにずれた座標)ときも警告する。
 
 警告は `logging`(logger 名 `kaisetsu.crystal.cif`)に出し、`read_structure(..., warnings=[])`
-のようにリストを渡せば利用者向けの日本語メッセージとして受け取れる。
+のようにリストを渡せば利用者向けのメッセージ(表示の言語。`kaisetsu.i18n`)として受け取れる。
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from kaisetsu.crystal.atoms import AtomSite, normalize_species
 from kaisetsu.crystal.lattice import Lattice
 from kaisetsu.crystal.spacegroup import SpaceGroup
 from kaisetsu.crystal.structure import Structure
+from kaisetsu.i18n import tr
 
 FloatArray = npt.NDArray[np.float64]
 log = logging.getLogger(__name__)
@@ -62,7 +63,7 @@ class _Notes:
         self.out = out
 
     def warn(self, message: str) -> None:
-        text = f"CIF {self.fname}: {message}"
+        text = tr("CIF {name}: {message}", name=self.fname, message=message)
         log.warning(text)
         if self.out is not None:
             self.out.append(text)
@@ -77,15 +78,15 @@ def read_structure(
         path: CIF ファイル
         block: 読み込むデータブロック名。None なら最初のブロック。
         warnings: 与えると、読み込み中の注意(原点選択の推定、分数座標の解釈、ラベルの付け直し、
-            多重度の不一致、特殊位置のずれ)を日本語の文字列として追加する。logging にも出る。
+            多重度の不一致、特殊位置のずれ)を表示の言語の文字列として追加する。logging にも出る。
     """
     path = Path(path)
     if not path.exists():
-        raise FileNotFoundError(f"CIF ファイルが見つかりません: {path}")
+        raise FileNotFoundError(tr("CIF ファイルが見つかりません: {path}", path=path))
     doc = _read_document(path)
     cif_block = _structure_block(doc) if block is None else doc.find_block(block)
     if cif_block is None:
-        raise ValueError(f"CIF にブロック {block!r} がありません")
+        raise ValueError(tr("CIF にブロック {block!r} がありません", block=block))
     st = gemmi.make_small_structure_from_block(cif_block)
     notes = _Notes(path.name, warnings)
 
@@ -94,21 +95,25 @@ def read_structure(
     missing = [t for t in _CELL_LENGTH_TAGS if not _has_number(cif_block, t)]
     if missing:
         raise ValueError(
-            f"CIF {path.name}: 格子定数 {', '.join(missing)} がありません"
-            f"(ブロック {cif_block.name})"
+            tr(
+                "CIF {name}: 格子定数 {tags} がありません(ブロック {block})",
+                name=path.name,
+                tags=", ".join(missing),
+                block=cif_block.name,
+            )
         )
     no_angle = [t for t in _CELL_ANGLE_TAGS if not _has_number(cif_block, t)]
     if no_angle:
-        notes.warn(f"{', '.join(no_angle)} が無いので 90° とみなしました")
+        notes.warn(tr("{tags} が無いので 90° とみなしました", tags=", ".join(no_angle)))
     cell = st.cell
     if cell.a <= 0 or cell.b <= 0 or cell.c <= 0:
-        raise ValueError(f"CIF {path.name}: 格子定数が読めません")
+        raise ValueError(tr("CIF {name}: 格子定数が読めません", name=path.name))
     lattice = Lattice(cell.a, cell.b, cell.c, cell.alpha, cell.beta, cell.gamma)
 
     raw = _RawSites.from_block(cif_block, len(st.sites))
     sites = _read_sites(st, cif_block, raw, notes, lattice)
     if not sites:
-        raise ValueError(f"CIF {path.name}: 原子サイトがありません")
+        raise ValueError(tr("CIF {name}: 原子サイトがありません", name=path.name))
     _rename_duplicate_labels(sites, notes)
 
     formula_value = cif_block.find_value("_chemical_formula_sum")
@@ -277,20 +282,36 @@ def _read_sites(
         occ_frac = _parse_fraction(row.get("occupancy", ""))
         if occ_frac is not None:
             notes.warn(
-                f"サイト {s.label} の占有率 {row['occupancy']!r} を {occ_frac:.6f} と解釈しました"
+                tr(
+                    "サイト {label} の占有率 {text!r} を {value:.6f} と解釈しました",
+                    label=s.label,
+                    text=row["occupancy"],
+                    value=occ_frac,
+                )
             )
             occ = occ_frac
         else:
             occ = float(s.occ) if math.isfinite(s.occ) else 1.0
         if occ < 0.0:
             raise ValueError(
-                f"CIF {notes.fname}: サイト {s.label} の占有率が負です({occ:g})。"
-                "0 以上 1 以下に直してください"
+                tr(
+                    "CIF {name}: サイト {label} の占有率が負です({occupancy:g})。"
+                    "0 以上 1 以下に直してください",
+                    name=notes.fname,
+                    label=s.label,
+                    occupancy=occ,
+                )
             )
         if occ > 1.0 + 1e-6:
             # 精密化の結果で 1.02 のような値はあり得るので止めずに 1 にするが、黙っては通さない
             # (入力ミスを隠す。レビュー 2026-10-18 その他)
-            notes.warn(f"サイト {s.label} の占有率 {occ:g} が 1 を超えているので 1 にしました")
+            notes.warn(
+                tr(
+                    "サイト {label} の占有率 {occupancy:g} が 1 を超えているので 1 にしました",
+                    label=s.label,
+                    occupancy=occ,
+                )
+            )
         try:
             site = AtomSite(
                 label=s.label,
@@ -301,7 +322,7 @@ def _read_sites(
                 u_aniso=aniso,
             )
         except ValueError as exc:
-            raise ValueError(f"CIF {notes.fname}: {exc}") from exc
+            raise ValueError(tr("CIF {name}: {message}", name=notes.fname, message=exc)) from exc
         sites.append(site)
     return sites
 
@@ -320,11 +341,25 @@ def _coordinate_from_text(text: str | None, label: str, axis: str, notes: _Notes
     if text is not None:
         frac = _parse_fraction(text)
         if frac is not None:
-            notes.warn(f"サイト {label} の座標 {axis} = {shown!r} を {frac:.6f} と解釈しました")
+            notes.warn(
+                tr(
+                    "サイト {label} の座標 {axis} = {text!r} を {value:.6f} と解釈しました",
+                    label=label,
+                    axis=axis,
+                    text=shown,
+                    value=frac,
+                )
+            )
             return frac
     raise ValueError(
-        f"CIF {notes.fname}: サイト {label} の座標 {axis} が {shown!r} で数値になっていません。"
-        "'1/3' や '?' ではなく 0.333333 のように小数で書いてください"
+        tr(
+            "CIF {name}: サイト {label} の座標 {axis} が {text!r} で数値になっていません。"
+            "'1/3' や '?' ではなく 0.333333 のように小数で書いてください",
+            name=notes.fname,
+            label=label,
+            axis=axis,
+            text=shown,
+        )
     )
 
 
@@ -348,7 +383,14 @@ def _rename_duplicate_labels(sites: list[AtomSite], notes: _Notes) -> None:
             taken.add(new)
             s.label = new
             renamed.append(new)
-        notes.warn(f"ラベル {label!r} が {n} 回あるので {', '.join(renamed)} に付け直しました")
+        notes.warn(
+            tr(
+                "ラベル {label!r} が {n} 回あるので {labels} に付け直しました",
+                label=label,
+                n=n,
+                labels=", ".join(renamed),
+            )
+        )
 
 
 _CELL_LENGTH_TAGS = ("_cell_length_a", "_cell_length_b", "_cell_length_c")
@@ -405,11 +447,15 @@ def _read_document(path: Path) -> gemmi.cif.Document:
         return gemmi.cif.read_string(text)
     except (ValueError, RuntimeError) as exc:
         if re.search(r"^\s*data_", text, flags=re.MULTILINE):
-            raise ValueError(f"CIF {path.name} を解釈できません: {exc}") from exc
+            raise ValueError(
+                tr("CIF {name} を解釈できません: {error}", name=path.name, error=exc)
+            ) from exc
         try:
             return gemmi.cif.read_string(f"data_{_safe_name(path.stem)}\n{text}")
         except (ValueError, RuntimeError) as exc2:
-            raise ValueError(f"CIF {path.name} を解釈できません: {exc2}") from exc2
+            raise ValueError(
+                tr("CIF {name} を解釈できません: {error}", name=path.name, error=exc2)
+            ) from exc2
 
 
 #: 散乱因子の表(International Tables)がある元素の原子番号の上限(Cf)
@@ -447,20 +493,34 @@ def _species_of(site: gemmi.SmallStructure.Site, has_type_symbol: bool, notes: _
             el = sym[0]
         if el in ("", "X") or not _known_element(el):
             raise ValueError(
-                f"CIF {fname}: サイト {site.label!r} の type_symbol {sym!r} を元素として"
-                "解釈できません。元素記号(イオンなら 'O2-' のように)に直してください。"
-                "NH4 や H2O のような分子・基は、原子ごとのサイトに分けてください"
+                tr(
+                    "CIF {name}: サイト {label!r} の type_symbol {symbol!r} を元素として"
+                    "解釈できません。元素記号(イオンなら 'O2-' のように)に直してください。"
+                    "NH4 や H2O のような分子・基は、原子ごとのサイトに分けてください",
+                    name=fname,
+                    label=site.label,
+                    symbol=sym,
+                )
             )
         notes.warn(
-            f"サイト {site.label} の type_symbol {sym!r} は元素記号として読めないので"
-            f" {el} とみなしました"
+            tr(
+                "サイト {label} の type_symbol {symbol!r} は元素記号として読めないので"
+                " {element} とみなしました",
+                label=site.label,
+                symbol=sym,
+                element=el,
+            )
         )
         return el
     el = site.element.name
     if el in ("", "X"):
         raise ValueError(
-            f"CIF {fname}: サイト {site.label!r} の元素が判別できません"
-            "(_atom_site_type_symbol を書いてください)"
+            tr(
+                "CIF {name}: サイト {label!r} の元素が判別できません"
+                "(_atom_site_type_symbol を書いてください)",
+                name=fname,
+                label=site.label,
+            )
         )
     return el
 
@@ -500,10 +560,16 @@ def _spacegroup_candidates(st: gemmi.SmallStructure, notes: _Notes) -> list[gemm
             return _origin_settings(sg)
         if not hall and not number:
             raise ValueError(
-                f"CIF {notes.fname}: 空間群記号を解釈できません: {hm!r}。"
-                "例: 'P n m a', 'Fd-3m', 'P 63/m m c', 'R -3 c:H', 'F d -3 m:2'"
+                tr(
+                    "CIF {name}: 空間群記号を解釈できません: {symbol!r}。"
+                    "例: 'P n m a', 'Fd-3m', 'P 63/m m c', 'R -3 c:H', 'F d -3 m:2'",
+                    name=notes.fname,
+                    symbol=hm,
+                )
             )
-        notes.warn(f"空間群記号 {hm!r} を解釈できないので Hall 記号か番号を使います")
+        notes.warn(
+            tr("空間群記号 {symbol!r} を解釈できないので Hall 記号か番号を使います", symbol=hm)
+        )
     # gemmi の型スタブは None を返さないことになっているが、見つからなければ None
     found: gemmi.SpaceGroup | None
     if hall:
@@ -511,7 +577,13 @@ def _spacegroup_candidates(st: gemmi.SmallStructure, notes: _Notes) -> list[gemm
             ops = gemmi.symops_from_hall(hall)
         except (ValueError, RuntimeError) as exc:
             if not number:
-                raise ValueError(f"CIF {notes.fname}: Hall 記号を解釈できません: {hall!r}") from exc
+                raise ValueError(
+                    tr(
+                        "CIF {name}: Hall 記号を解釈できません: {symbol!r}",
+                        name=notes.fname,
+                        symbol=hall,
+                    )
+                ) from exc
         else:
             found = gemmi.find_spacegroup_by_ops(ops)
             if found is not None:
@@ -519,13 +591,24 @@ def _spacegroup_candidates(st: gemmi.SmallStructure, notes: _Notes) -> list[gemm
     if number:
         found = gemmi.find_spacegroup_by_number(number)
         if found is None:
-            raise ValueError(f"CIF {notes.fname}: 空間群番号は 1〜230 で指定してください: {number}")
+            raise ValueError(
+                tr(
+                    "CIF {name}: 空間群番号は 1〜230 で指定してください: {number}",
+                    name=notes.fname,
+                    number=number,
+                )
+            )
         if number in ORIGIN_CHOICE_NUMBERS:
             return _origin_settings(found)
         # 三方晶の R 格子は格子定数から六方軸か菱面体軸かを決める
         by_cell = _find_by_name(found.hm, cell.alpha, cell.gamma)
         return [by_cell if by_cell is not None else found]
-    raise ValueError(f"CIF {notes.fname}: 空間群の情報(対称操作・H-M 記号・番号)がありません")
+    raise ValueError(
+        tr(
+            "CIF {name}: 空間群の情報(対称操作・H-M 記号・番号)がありません",
+            name=notes.fname,
+        )
+    )
 
 
 def _find_by_hm(hm: str, alpha: float, gamma: float) -> tuple[gemmi.SpaceGroup | None, bool]:
@@ -651,8 +734,13 @@ def _choose_origin(
         if scores.count(best) == 1 and best > 0:
             k = scores.index(best)
             notes.warn(
-                f"空間群の原点選択が書かれていないので、CIF のサイト多重度に合う設定 "
-                f"{names[k]!r} を使います({best}/{len(known)} サイトが一致)"
+                tr(
+                    "空間群の原点選択が書かれていないので、CIF のサイト多重度に合う設定 "
+                    "{setting!r} を使います({matched}/{total} サイトが一致)",
+                    setting=names[k],
+                    matched=best,
+                    total=len(known),
+                )
             )
             return groups[k]
     counts = [_cell_counts(sg, lattice, sites) for sg in groups]
@@ -660,8 +748,11 @@ def _choose_origin(
         ok = [i for i, c in enumerate(counts) if _matches_formula(c, formula)]
         if len(ok) == 1:
             notes.warn(
-                f"空間群の原点選択が書かれていないので、組成式に単位胞の原子数が合う設定 "
-                f"{names[ok[0]]!r} を使います"
+                tr(
+                    "空間群の原点選択が書かれていないので、組成式に単位胞の原子数が合う設定 "
+                    "{setting!r} を使います",
+                    setting=names[ok[0]],
+                )
             )
             return groups[ok[0]]
     balance = [_charge_balance(sg, lattice, sites) for sg in groups]
@@ -669,8 +760,11 @@ def _choose_origin(
         ok = [i for i, b in enumerate(balance) if b is not None and abs(b) < 0.01]
         if len(ok) == 1:
             notes.warn(
-                f"空間群の原点選択が書かれていないので、単位胞の電荷が釣り合う設定 "
-                f"{names[ok[0]]!r} を使います"
+                tr(
+                    "空間群の原点選択が書かれていないので、単位胞の電荷が釣り合う設定 "
+                    "{setting!r} を使います",
+                    setting=names[ok[0]],
+                )
             )
             return groups[ok[0]]
     dists = [_shortest_distance(lattice, sg, sites) for sg in groups]
@@ -680,28 +774,40 @@ def _choose_origin(
     fewest = min(range(len(groups)), key=lambda i: totals[i])
     if dists[k1] > 0 and dists[k0] / dists[k1] >= _DISTANCE_DECISION_RATIO:
         k = k0
-        reason = (
-            f"最短原子間距離が {dists[k0]:.2f} Å({names[k1]} では {dists[k1]:.2f} Å)なので"
-            f"設定 {names[k]!r} を使います"
+        reason = tr(
+            "最短原子間距離が {distance:.2f} Å({other} では {other_distance:.2f} Å)なので"
+            "設定 {setting!r} を使います",
+            distance=dists[k0],
+            other=names[k1],
+            other_distance=dists[k1],
+            setting=names[k],
         )
     elif sorted(totals)[0] < sorted(totals)[1] - 1e-6:
         k = fewest
-        reason = (
-            f"単位胞の原子数が少ない(特殊位置に乗る)設定 {names[k]!r} を使います(原子数 "
-            + "、".join(f"{n} で {v:g}" for n, v in zip(names, totals, strict=True))
-            + ")"
+        reason = tr(
+            "単位胞の原子数が少ない(特殊位置に乗る)設定 {setting!r} を使います(原子数 {counts})",
+            setting=names[k],
+            counts=tr("、").join(
+                tr("{setting} で {count:g}", setting=n, count=v)
+                for n, v in zip(names, totals, strict=True)
+            ),
         )
     else:
         k = 0
-        reason = (
-            f"既定の設定 {names[k]!r} を使います(最短原子間距離は "
-            + "、".join(f"{n} で {d:.2f} Å" for n, d in zip(names, dists, strict=True))
-            + ")"
+        reason = tr(
+            "既定の設定 {setting!r} を使います(最短原子間距離は {distances})",
+            setting=names[k],
+            distances=tr("、").join(
+                tr("{setting} で {distance:.2f} Å", setting=n, distance=d)
+                for n, d in zip(names, dists, strict=True)
+            ),
         )
     notes.warn(
-        "空間群の原点選択が書かれていません。"
-        + reason
-        + "。違っていれば記号に ':1' / ':2' を付けるか対称操作を書いてください"
+        tr(
+            "空間群の原点選択が書かれていません。{reason}。"
+            "違っていれば記号に ':1' / ':2' を付けるか対称操作を書いてください",
+            reason=reason,
+        )
     )
     return groups[k]
 
@@ -771,15 +877,28 @@ def _check_multiplicities(
         moved = float(lattice.distance(s.position, xs))
         if moved > 1e-9 and spacegroup.multiplicity(xs, lattice=lattice) == cm:
             notes.warn(
-                f"サイト {s.label} の座標 {_fmt_xyz(s.position)} は特殊位置から {moved:.3f} Å "
-                f"ずれていた(多重度 {m})ので、CIF の多重度 {cm} に合う {_fmt_xyz(xs)} に"
-                "乗せ直しました"
+                tr(
+                    "サイト {label} の座標 {position} は特殊位置から {moved:.3f} Å "
+                    "ずれていた(多重度 {multiplicity})ので、CIF の多重度 {cif_multiplicity} に"
+                    "合う {snapped} に乗せ直しました",
+                    label=s.label,
+                    position=_fmt_xyz(s.position),
+                    moved=moved,
+                    multiplicity=m,
+                    cif_multiplicity=cm,
+                    snapped=_fmt_xyz(xs),
+                )
             )
             s.position[:] = xs
             continue
         notes.warn(
-            f"サイト {s.label} の多重度が CIF の {cm} と合いません(計算では {m})。"
-            "空間群の原点選択・設定か座標を確認してください"
+            tr(
+                "サイト {label} の多重度が CIF の {cif_multiplicity} と合いません"
+                "(計算では {multiplicity})。空間群の原点選択・設定か座標を確認してください",
+                label=s.label,
+                cif_multiplicity=cm,
+                multiplicity=m,
+            )
         )
 
 
@@ -790,9 +909,15 @@ def _check_overlapping_images(structure: Structure, notes: _Notes) -> None:
     for s, d, m in zip(structure.sites, dists, mults, strict=True):
         if d < OVERLAP_WARN_DISTANCE:
             notes.warn(
-                f"サイト {s.label} {_fmt_xyz(s.position)} の対称等価な像どうしが {d:.3f} Å しか"
-                f"離れていません(多重度 {m})。特殊位置から僅かにずれた座標(桁落ち)か、"
-                "空間群・原点の取り違えの可能性があります"
+                tr(
+                    "サイト {label} {position} の対称等価な像どうしが {distance:.3f} Å しか"
+                    "離れていません(多重度 {multiplicity})。特殊位置から僅かにずれた座標"
+                    "(桁落ち)か、空間群・原点の取り違えの可能性があります",
+                    label=s.label,
+                    position=_fmt_xyz(s.position),
+                    distance=d,
+                    multiplicity=m,
+                )
             )
 
 

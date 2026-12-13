@@ -6,6 +6,8 @@ import math
 from dataclasses import dataclass
 from enum import StrEnum
 
+from kaisetsu.i18n import tr
+
 #: h c / e [eV·Å](CODATA 2018)。E[eV] = HC_EV_ANGSTROM / λ[Å]
 HC_EV_ANGSTROM = 12398.419843320026
 
@@ -58,14 +60,26 @@ class Radiation:
 
     def __post_init__(self) -> None:
         if self.wavelength <= 0:
-            raise ValueError(f"波長は正でなければなりません: {self.wavelength}")
+            raise ValueError(
+                tr("波長は正でなければなりません: {wavelength}", wavelength=self.wavelength)
+            )
         if self.wavelength2 is not None and self.wavelength2 <= 0:
-            raise ValueError(f"副波長は正でなければなりません: {self.wavelength2}")
+            raise ValueError(
+                tr("副波長は正でなければなりません: {wavelength}", wavelength=self.wavelength2)
+            )
         if self.wavelength3 is not None and self.wavelength3 <= 0:
-            raise ValueError(f"第 3 の波長は正でなければなりません: {self.wavelength3}")
+            raise ValueError(
+                tr("第 3 の波長は正でなければなりません: {wavelength}", wavelength=self.wavelength3)
+            )
         for label, ratio in (("I(λ2)/I(λ1)", self.ratio2), ("I(λ3)/I(λ1)", self.ratio3)):
             if not math.isfinite(ratio) or ratio < 0:
-                raise ValueError(f"強度比 {label} は 0 以上の有限値でなければなりません: {ratio}")
+                raise ValueError(
+                    tr(
+                        "強度比 {label} は 0 以上の有限値でなければなりません: {ratio}",
+                        label=label,
+                        ratio=ratio,
+                    )
+                )
 
     @classmethod
     def xray(
@@ -97,7 +111,11 @@ class Radiation:
         """特性 X 線(例 'Cu')。kalpha2=False なら Kα1 単色。kbeta=True で Kβ の漏れを含める。"""
         if target not in CHARACTERISTIC_WAVELENGTHS:
             raise ValueError(
-                f"未登録のターゲット: {target!r}。選択肢: {', '.join(CHARACTERISTIC_WAVELENGTHS)}"
+                tr(
+                    "未登録のターゲット: {target!r}。選択肢: {choices}",
+                    target=target,
+                    choices=", ".join(CHARACTERISTIC_WAVELENGTHS),
+                )
             )
         l1, l2 = CHARACTERISTIC_WAVELENGTHS[target]
         l3 = KBETA_WAVELENGTHS.get(target) if kbeta else None

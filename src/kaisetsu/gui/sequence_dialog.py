@@ -72,11 +72,12 @@ class _SeqWorker(QObject):
                 self.project, self.paths, reset_background=self.reset_background,
                 progress=self._progress,
             )  # fmt: skip
-            self.finished.emit(True, f"{len(res.rows)} 件を処理しました", res)
+            self.finished.emit(True, tr("{n} 件を処理しました", n=len(res.rows)), res)
         except _SequenceCancelled:
-            self.finished.emit(False, "中止しました(途中までの結果はログにあります)", None)
+            self.finished.emit(False, tr("中止しました(途中までの結果はログにあります)"), None)
         except Exception as exc:
-            self.finished.emit(False, f"エラー: {exc}\n{traceback.format_exc(limit=3)}", None)
+            message = tr("エラー: {error}", error=exc) + "\n" + traceback.format_exc(limit=3)
+            self.finished.emit(False, message, None)
 
 
 class SequenceDialog(QDialog):
@@ -106,12 +107,12 @@ class SequenceDialog(QDialog):
         self.setWindowTitle(tr("連続データを順に精密化"))
         self.resize(900, 600)
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel(
+        layout.addWidget(QLabel(tr(
             "温度・時間系列など、同じ試料・同じ装置のデータを順に精密化します。\n"
             "現在チェックの入っているパラメータを、前のデータの結果を初期値にして動かします。\n"
             "メインウィンドウのプロジェクトは変わりません(最後のデータの状態を使うには"
             "「結果をメインに反映」)。"
-        ))  # fmt: skip
+        )))  # fmt: skip
         row = QHBoxLayout()
         self.files = QListWidget()
         row.addWidget(self.files, 1)
@@ -132,7 +133,7 @@ class SequenceDialog(QDialog):
         self.run_btn = QPushButton(tr("実行"))
         self.run_btn.clicked.connect(self.run)
         self.cancel_btn = QPushButton(tr("中止"))
-        self.cancel_btn.setToolTip("いま精密化しているデータが終わったところで止めます")
+        self.cancel_btn.setToolTip(tr("いま精密化しているデータが終わったところで止めます"))
         self.cancel_btn.setEnabled(False)
         self.cancel_btn.clicked.connect(self.cancel)
         run_row.addWidget(self.run_btn, 1)
@@ -153,8 +154,10 @@ class SequenceDialog(QDialog):
             tr("結果をメインに反映"), QDialogButtonBox.ButtonRole.ActionRole
         )
         self.apply_btn.setToolTip(
-            "最後のデータとその精密化結果をメインウィンドウのプロジェクトにします"
-            "(メインの今のプロジェクトは閉じます。保存していなければ確認します)"
+            tr(
+                "最後のデータとその精密化結果をメインウィンドウのプロジェクトにします"
+                "(メインの今のプロジェクトは閉じます。保存していなければ確認します)"
+            )
         )
         self.apply_btn.setEnabled(False)
         self.apply_btn.setVisible(apply is not None)
@@ -163,7 +166,7 @@ class SequenceDialog(QDialog):
         layout.addWidget(buttons)
         if not project.params.free():
             self.log.appendPlainText(
-                "精密化するパラメータが選ばれていません(表でチェックしてから開いてください)"
+                tr("精密化するパラメータが選ばれていません(表でチェックしてから開いてください)")
             )
 
     def add_files(self) -> None:
@@ -186,7 +189,7 @@ class SequenceDialog(QDialog):
     def run(self) -> None:
         paths = [self.files.item(i).text() for i in range(self.files.count())]
         if not paths:
-            self.log.appendPlainText("ファイルを追加してください")
+            self.log.appendPlainText(tr("ファイルを追加してください"))
             return
         if self.is_running():
             return
@@ -209,7 +212,9 @@ class SequenceDialog(QDialog):
             return
         if not self._worker.cancelled:
             self._worker.cancel()
-            self.log.appendPlainText("中止を要求しました(いまのデータの精密化が終わると止まります)")
+            self.log.appendPlainText(
+                tr("中止を要求しました(いまのデータの精密化が終わると止まります)")
+            )
         self.cancel_btn.setEnabled(False)
 
     def _done(self, ok: bool, message: str, result: object) -> None:
@@ -226,7 +231,8 @@ class SequenceDialog(QDialog):
         self.table.setHorizontalHeaderLabels([tr("データ"), "Rwp %", "χ²", tr("備考"), *names])
         self.table.setRowCount(len(result.rows))
         for r, row in enumerate(result.rows):
-            self.table.setItem(r, 0, QTableWidgetItem(row.name + ("" if row.ok else " (失敗)")))
+            name = row.name if row.ok else row.name + " " + tr("(失敗)")
+            self.table.setItem(r, 0, QTableWidgetItem(name))
             self.table.setItem(r, 1, QTableWidgetItem(f"{100 * row.rwp:.3f}" if row.ok else ""))
             self.table.setItem(r, 2, QTableWidgetItem(f"{row.chi2:.3f}" if row.ok else ""))
             # 備考: 未収束(評価回数の上限)や格子定数の振り直し、失敗ならその理由
@@ -251,10 +257,10 @@ class SequenceDialog(QDialog):
         # (レビュー 2026-12-12 GD-5)
         if self.apply(clone_project(self.project)) is False:
             self.log.appendPlainText(
-                "メインウィンドウには反映しませんでした(未保存の確認でやめたか、精密化の実行中)"
+                tr("メインウィンドウには反映しませんでした(未保存の確認でやめたか、精密化の実行中)")
             )
             return
-        self.log.appendPlainText("メインウィンドウに反映しました(最後のデータの状態)")
+        self.log.appendPlainText(tr("メインウィンドウに反映しました(最後のデータの状態)"))
 
     def save_csv(self) -> None:
         if self.result is None:
@@ -264,20 +270,20 @@ class SequenceDialog(QDialog):
             return
         self.result.to_csv(path)
         remember_dir(path)
-        self.log.appendPlainText(f"保存しました: {Path(path).name}")
+        self.log.appendPlainText(tr("保存しました: {name}", name=Path(path).name))
 
     def reject(self) -> None:
         """閉じる・Esc・×。実行中なら中止を要求し、ワーカーが終わってから閉じる。"""
         if self.is_running():
             if self._worker is not None and not self._worker.cancelled:
                 ans = QMessageBox.question(
-                    self, self.windowTitle(), "逐次精密化の実行中です。中止して閉じますか?"
+                    self, self.windowTitle(), tr("逐次精密化の実行中です。中止して閉じますか?")
                 )
                 if ans != QMessageBox.StandardButton.Yes:
                     return
                 self.cancel()
             self._close_when_done = True
-            self.log.appendPlainText("中止を待っています…")
+            self.log.appendPlainText(tr("中止を待っています…"))
             return
         super().reject()
 

@@ -24,6 +24,7 @@ import numpy.typing as npt
 
 from kaisetsu.crystal.structure import Structure
 from kaisetsu.errors import PatternSizeError
+from kaisetsu.i18n import tr
 from kaisetsu.pattern.instrument import CWInstrument, GeometryKind, SampleGeometry
 from kaisetsu.profile.corrections import (
     axis_cos2,
@@ -187,7 +188,7 @@ class PhaseContribution:
         size = phase_hist.get("Size", ["isotropic", [1.0, 1.0, 1.0]])
         mus = phase_hist.get("Mustrain", ["isotropic", [1000.0, 1000.0, 1.0]])
         if size[0] not in ("isotropic", "uniaxial") or mus[0] != "isotropic":
-            raise NotImplementedError("GSAS-II の楕円体サイズ・異方的歪みは未対応です")
+            raise NotImplementedError(tr("GSAS-II の楕円体サイズ・異方的歪みは未対応です"))
         pc = cls(
             structure,
             scale=scale,
@@ -263,11 +264,17 @@ def window_size_message(
 ) -> str:
     """ピーク窓が上限を超えたときの説明(`PatternSizeError` の本文)。"""
     med = float(np.median(width)) if len(width) else float("nan")
-    return (
-        f"ピーク窓の点数の合計が {n:.2e} 点になり上限 {limit:.1e} 点を超えました"
-        f"(反射 {n_refl} 本、データ {n_points} 点、幅の中央値 {med:.3g} {unit})。"
+    return tr(
+        "ピーク窓の点数の合計が {n:.2e} 点になり上限 {limit:.1e} 点を超えました"
+        "(反射 {n_refl} 本、データ {n_points} 点、幅の中央値 {median:.3g} {unit})。"
         "ピーク幅(U, V, W, X, Y や試料の幅)が発散している可能性があります。"
-        "幅のパラメータを確かめるか固定してください"
+        "幅のパラメータを確かめるか固定してください",
+        n=n,
+        limit=limit,
+        n_refl=n_refl,
+        n_points=n_points,
+        median=med,
+        unit=unit,
     )
 
 

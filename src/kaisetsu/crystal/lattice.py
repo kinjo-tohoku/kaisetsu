@@ -18,6 +18,7 @@ import numpy as np
 import numpy.typing as npt
 
 from kaisetsu.errors import InvalidLatticeError
+from kaisetsu.i18n import tr
 
 FloatArray = npt.NDArray[np.float64]
 
@@ -54,17 +55,25 @@ class Lattice:
         for name in ("a", "b", "c"):
             if getattr(self, name) <= 0:
                 raise InvalidLatticeError(
-                    f"格子定数 {name} は正でなければなりません: {getattr(self, name)}"
+                    tr(
+                        "格子定数 {name} は正でなければなりません: {value}",
+                        name=name,
+                        value=getattr(self, name),
+                    )
                 )
         for name in ("alpha", "beta", "gamma"):
             v = getattr(self, name)
             if not 0.0 < v < 180.0:
                 raise InvalidLatticeError(
-                    f"軸角 {name} は 0° と 180° の間でなければなりません: {v}"
+                    tr(
+                        "軸角 {name} は 0° と 180° の間でなければなりません: {value}",
+                        name=name,
+                        value=v,
+                    )
                 )
         if self.volume <= 0.0 or not math.isfinite(self.volume):
             raise InvalidLatticeError(
-                "この格子定数の組では実在する単位胞になりません(体積が正になりません)"
+                tr("この格子定数の組では実在する単位胞になりません(体積が正になりません)")
             )
 
     # ------------------------------------------------------------------
@@ -100,7 +109,9 @@ class Lattice:
         """(a, b, c, alpha, beta, gamma) の配列から構築する。"""
         p = np.asarray(params, dtype=float)
         if p.shape != (6,):
-            raise ValueError("格子定数は 6 要素 (a, b, c, alpha, beta, gamma) で指定してください")
+            raise ValueError(
+                tr("格子定数は 6 要素 (a, b, c, alpha, beta, gamma) で指定してください")
+            )
         return cls(*(float(x) for x in p))
 
     @property

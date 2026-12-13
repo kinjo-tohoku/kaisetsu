@@ -16,6 +16,8 @@ from dataclasses import dataclass, field
 import numpy as np
 import numpy.typing as npt
 
+from kaisetsu.i18n import tr
+
 FloatArray = npt.NDArray[np.float64]
 
 EIGHT_PI2 = 8.0 * math.pi**2
@@ -31,15 +33,21 @@ def split_species(species: str) -> tuple[str, int]:
     s = species.strip()
     m = _SPECIES_RE.match(s)
     if not m:
-        raise ValueError(f"散乱種のラベルを解釈できません: {species!r}(例: 'Pb2+', 'O2-', 'Fe')")
+        raise ValueError(_species_error(species))
     el, sign1, digits, sign2 = m.groups()
     sign = sign1 or sign2
     if (sign1 and sign2) or (digits and not sign):
-        raise ValueError(f"散乱種のラベルを解釈できません: {species!r}(例: 'Pb2+', 'O2-', 'Fe')")
+        raise ValueError(_species_error(species))
     if not sign:
         return el, 0
     n = int(digits) if digits else 1
     return el, n if sign == "+" else -n
+
+
+def _species_error(species: str) -> str:
+    return tr(
+        "散乱種のラベルを解釈できません: {species!r}(例: 'Pb2+', 'O2-', 'Fe')", species=species
+    )
 
 
 def normalize_species(species: str) -> str:
@@ -80,25 +88,47 @@ class AtomSite:
         # |F|² が NaN になって精密化の途中で分かりにくく失敗する(レビュー 2026-10-17 物理 #4)
         if not np.all(np.isfinite(self.position)):
             raise ValueError(
-                f"{self.label}: 分率座標が数値になっていません {self._fmt(self.position)}。"
-                "'1/3' や '?' ではなく 0.333333 のように小数で書いてください"
+                tr(
+                    "{label}: 分率座標が数値になっていません {values}。"
+                    "'1/3' や '?' ではなく 0.333333 のように小数で書いてください",
+                    label=self.label,
+                    values=self._fmt(self.position),
+                )
             )
         if not math.isfinite(self.occupancy):
             raise ValueError(
-                f"{self.label}: 占有率が数値になっていません({self.occupancy})。"
-                "0 以上 1 以下の小数で書いてください"
+                tr(
+                    "{label}: 占有率が数値になっていません({occupancy})。"
+                    "0 以上 1 以下の小数で書いてください",
+                    label=self.label,
+                    occupancy=self.occupancy,
+                )
             )
         if not 0.0 <= self.occupancy <= 1.0 + 1e-9:
-            raise ValueError(f"{self.label}: 占有率は 0〜1 で指定してください: {self.occupancy}")
+            raise ValueError(
+                tr(
+                    "{label}: 占有率は 0〜1 で指定してください: {occupancy}",
+                    label=self.label,
+                    occupancy=self.occupancy,
+                )
+            )
         if not math.isfinite(self.u_iso):
             raise ValueError(
-                f"{self.label}: U_iso が数値になっていません({self.u_iso})。"
-                "0.01 のように小数で書いてください"
+                tr(
+                    "{label}: U_iso が数値になっていません({u_iso})。"
+                    "0.01 のように小数で書いてください",
+                    label=self.label,
+                    u_iso=self.u_iso,
+                )
             )
         if self.u_aniso is not None and not np.all(np.isfinite(self.u_aniso)):
             raise ValueError(
-                f"{self.label}: 異方性変位パラメータが数値になっていません "
-                f"{self._fmt(self.u_aniso)}。小数で書いてください"
+                tr(
+                    "{label}: 異方性変位パラメータが数値になっていません "
+                    "{values}。小数で書いてください",
+                    label=self.label,
+                    values=self._fmt(self.u_aniso),
+                )
             )
 
     @staticmethod
@@ -125,7 +155,9 @@ class AtomSite:
     def u_matrix(self) -> FloatArray:
         """U^{ij} を対称 3x3 行列で返す。等方性サイトでは例外(U_iso を使うこと)。"""
         if self.u_aniso is None:
-            raise ValueError(f"{self.label} は等方性サイトです。u_iso を使ってください")
+            raise ValueError(
+                tr("{label} は等方性サイトです。u_iso を使ってください", label=self.label)
+            )
         u11, u22, u33, u12, u13, u23 = (float(v) for v in self.u_aniso)
         return np.array([[u11, u12, u13], [u12, u22, u23], [u13, u23, u33]])
 

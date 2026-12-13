@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from kaisetsu.i18n import catalog, tr
 from kaisetsu.pattern.instrument import CWInstrument, GeometryKind, SampleGeometry
 from kaisetsu.profile.corrections import polarization_from_monochromator
 from kaisetsu.scattering.radiation import Radiation
@@ -52,6 +53,8 @@ def resolve_preset_name(key: str) -> str:
     """プリセットの正式名を返す。
 
     番号(1 始まり)、短い名前(cu, co, synchrotron, neutron)、正式名のどれでも受け付ける。
+    正式名は英語・中国語の表示名でもよい(画面や `kaisetsu presets` は訳した名前を出すので、
+    それを写して指定しても通るように)。
     """
     names = list(PRESETS)
     if key in PRESETS:
@@ -61,9 +64,18 @@ def resolve_preset_name(key: str) -> str:
         return PRESET_ALIASES[k]
     if k.isdigit() and 1 <= int(k) <= len(names):
         return names[int(k) - 1]
+    shown = key.strip()
+    for name in names:
+        if shown in (name, tr(name), catalog("en").get(name), catalog("zh").get(name)):
+            return name
     raise KeyError(
-        f"プリセット '{key}' はありません。番号 1〜{len(names)}、"
-        f"短い名前({', '.join(PRESET_ALIASES)})、または正式名で指定してください"
+        tr(
+            "プリセット '{key}' はありません。番号 1〜{n}、短い名前({aliases})、"
+            "または正式名で指定してください",
+            key=key,
+            n=len(names),
+            aliases=", ".join(PRESET_ALIASES),
+        )
     )
 
 

@@ -12,6 +12,8 @@ import os
 import time
 from pathlib import Path
 
+from kaisetsu.i18n import tr
+
 
 def sample_dir() -> Path | None:
     """サンプルデータのフォルダ(fap/FAP.XRA があるところ)。無ければ None。"""
@@ -60,7 +62,7 @@ def quick_check() -> str:
     )
     rf = proj.rfactors()["total"]
     if not math.isfinite(rf.rwp):
-        raise RuntimeError("Rwp が有限でない")
+        raise RuntimeError(tr("Rwp が有限でない"))
     lines.append(f"sample data: {d}")
     lines.append(f"FAP pattern: Rwp {100 * rf.rwp:.1f}% ({time.perf_counter() - t0:.1f} s)")
     return "\n".join(lines) + "\n"

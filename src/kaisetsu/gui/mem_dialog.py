@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from kaisetsu.gui.dialog_utils import fit_dialog_to_screen
+from kaisetsu.gui.i18n import tr
 from kaisetsu.gui.paths import last_dir, remember_dir
 from kaisetsu.io.project import clone_project
 from kaisetsu.mem.core import MEMResult, run_mem
@@ -74,6 +75,10 @@ class _MEMWorker(QObject):
         if self._cancel:
             raise _MEMCancelled()
 
+    def _emit_iteration(self, i: int, lam: float, c: float) -> None:
+        """MEM の外側反復 1 回分の途中経過。"""
+        self._emit("  " + tr("外側反復 {i}: λ = {lam:.3g}  C = {c:.3f}", i=i, lam=lam, c=c))
+
     def run(self) -> None:
         try:
             proj = self.project
@@ -83,7 +88,8 @@ class _MEMWorker(QObject):
                     progress=self._emit, group_overlaps=self.group_overlaps,
                 )  # fmt: skip
                 mem = res.final
-                self.finished.emit(True, f"MPF 完了: Rwp {100 * res.rwp_history[-1]:.3f}%", mem)
+                done = tr("MPF 完了: Rwp {rwp:.3f}%", rwp=100 * res.rwp_history[-1])
+                self.finished.emit(True, done, mem)
                 return
             if self.source == "pawley":
                 # 異常分散の補正・強度 0 の反射・G 拘束を Rietveld の経路とそろえる(レビュー
@@ -92,25 +98,20 @@ class _MEMWorker(QObject):
                     proj, self.hist, self.phase, self.grid, two_channel=self.two_channel,
                     group_overlaps=self.group_overlaps,
                 )  # fmt: skip
-                mem = run_mem(
-                    inp,
-                    progress=lambda i, lam, c: self._emit(
-                        f"  外側反復 {i}: λ = {lam:.3g}  C = {c:.3f}"
-                    ),
-                )
+                mem = run_mem(inp, progress=self._emit_iteration)
             else:
                 from kaisetsu.mem.mpf import mem_from_project
 
                 mem = mem_from_project(
                     proj, self.hist, self.phase, self.grid, two_channel=self.two_channel,
-                    group_overlaps=self.group_overlaps,
-                    progress=lambda i, lam, c: self._emit(f"  外側反復 {i}: λ = {lam:.3g}  C = {c:.3f}"),
+                    group_overlaps=self.group_overlaps, progress=self._emit_iteration,
                 )  # fmt: skip
             self.finished.emit(True, mem.message, mem)
         except _MEMCancelled:
-            self.finished.emit(False, "中止しました", None)
+            self.finished.emit(False, tr("中止しました"), None)
         except Exception as exc:
-            self.finished.emit(False, f"エラー: {exc}\n{traceback.format_exc(limit=3)}", None)
+            message = tr("エラー: {error}", error=exc) + "\n" + traceback.format_exc(limit=3)
+            self.finished.emit(False, message, None)
 
 
 class DensityView(QWidget):
@@ -122,13 +123,14 @@ class DensityView(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         row = QHBoxLayout()
         self.axis = QComboBox()
-        for i, lab in enumerate(("a 軸に垂直 (bc 面)", "b 軸に垂直 (ac 面)", "c 軸に垂直 (ab 面)")):
+        axis_labels = (tr("a 軸に垂直 (bc 面)"), tr("b 軸に垂直 (ac 面)"), tr("c 軸に垂直 (ab 面)"))
+        for i, lab in enumerate(axis_labels):
             self.axis.addItem(lab, i)
         self.axis.setCurrentIndex(2)
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(0, 100)
         self.pos_label = QLabel("z = 0.00")
-        row.addWidget(QLabel("断面:"))
+        row.addWidget(QLabel(tr("断面:")))
         row.addWidget(self.axis)
         row.addWidget(self.slider, 1)
         row.addWidget(self.pos_label)
@@ -168,59 +170,61 @@ class MEMDialog(QDialog):
         self._thread: QThread | None = None
         self._worker: _MEMWorker | None = None
         self._close_when_done = False
-        self.setWindowTitle("MEM 電子密度 / 核密度")
+        self.setWindowTitle(tr("MEM 電子密度 / 核密度"))
         self.resize(1000, 700)
         root = QHBoxLayout(self)
         left = QVBoxLayout()
         root.addLayout(left, 0)
 
-        cond = QGroupBox("条件")
+        cond = QGroupBox(tr("条件"))
         cf = QFormLayout(cond)
         self.hist = QComboBox()
         for i, h in enumerate(project.histograms):
             self.hist.addItem(f"h{i}: {h.name}", i)
-        cf.addRow("ヒストグラム", self.hist)
+        cf.addRow(tr("ヒストグラム"), self.hist)
         self.phase = QComboBox()
         for n in project.phases:
             self.phase.addItem(n, n)
         self.phase.currentIndexChanged.connect(self._suggest_grid)
-        cf.addRow("相", self.phase)
+        cf.addRow(tr("相"), self.phase)
         self.source = QComboBox()
-        self.source.addItem("Rietveld 分配(位相は構造モデル)", "rietveld")
-        self.source.addItem("Pawley 法の強度(σ と相関込み。相を Pawley にしておく)", "pawley")
-        cf.addRow("観測 |F| の作り方", self.source)
+        self.source.addItem(tr("Rietveld 分配(位相は構造モデル)"), "rietveld")
+        self.source.addItem(tr("Pawley 法の強度(σ と相関込み。相を Pawley にしておく)"), "pawley")
+        cf.addRow(tr("観測 |F| の作り方"), self.source)
         self.spacing = QDoubleSpinBox()
         self.spacing.setRange(0.02, 1.0)
         self.spacing.setDecimals(3)
         self.spacing.setSingleStep(0.01)
         self.spacing.setValue(0.1)
         self.spacing.valueChanged.connect(self._suggest_grid)
-        cf.addRow("格子点の間隔 [Å]", self.spacing)
+        cf.addRow(tr("格子点の間隔 [Å]"), self.spacing)
         self.grid = [QSpinBox() for _ in range(3)]
         row = QHBoxLayout()
         for sb in self.grid:
             sb.setRange(8, 512)
             row.addWidget(sb)
-        cf.addRow("格子点数 (a, b, c)", row)
-        self.two_channel = QCheckBox("2 チャンネル(負の散乱長がある中性子データ)")
+        cf.addRow(tr("格子点数 (a, b, c)"), row)
+        self.two_channel = QCheckBox(tr("2 チャンネル(負の散乱長がある中性子データ)"))
         cf.addRow(self.two_channel)
-        self.group_overlaps = QCheckBox("重なった反射は強度の和だけを拘束する(G 拘束)")
+        self.group_overlaps = QCheckBox(tr("重なった反射は強度の和だけを拘束する(G 拘束)"))
         self.group_overlaps.setToolTip(
-            "位置の差が FWHM の半分以内で連なる反射を群にし、群の強度和だけを拘束します。"
-            "分配の仮定(モデルの強度比)を MEM に持ち込まないための選択肢"
+            tr(
+                "位置の差が FWHM の半分以内で連なる反射を群にし、群の強度和だけを拘束します。"
+                "分配の仮定(モデルの強度比)を MEM に持ち込まないための選択肢"
+            )
         )
         cf.addRow(self.group_overlaps)
         self.mpf = QSpinBox()
         self.mpf.setRange(0, 20)
         self.mpf.setValue(0)
-        self.mpf.setToolTip("0 なら MEM のみ。1 以上で MEM ↔ パターンフィッティングを往復(MPF)")
-        cf.addRow("MPF のサイクル数", self.mpf)
+        self.mpf.setToolTip(tr("0 なら MEM のみ。1 以上で MEM ↔ パターンフィッティングを往復(MPF)"))
+        cf.addRow(tr("MPF のサイクル数"), self.mpf)
         left.addWidget(cond)
         run_row = QHBoxLayout()
-        self.run_btn = QPushButton("MEM を実行")
+        self.run_btn = QPushButton(tr("MEM を実行"))
         self.run_btn.clicked.connect(self.run)
-        self.cancel_btn = QPushButton("中止")
-        self.cancel_btn.setToolTip("外側反復(MPF ならサイクル)の区切りで止めます")
+        self.cancel_btn = QPushButton(tr("中止"))
+        self.cancel_btn.setToolTip(tr("外側反復(MPF ならサイクル)の区切りで止めます"))
         self.cancel_btn.setEnabled(False)
         self.cancel_btn.clicked.connect(self.cancel)
         run_row.addWidget(self.run_btn, 1)
@@ -232,9 +236,9 @@ class MEMDialog(QDialog):
         left.addWidget(self.log, 1)
         # CCP4 は VESTA では開けない(Coot・ChimeraX・PyMOL 用)。VESTA には XPLOR か .grd
         # (レビュー 2026-12-12 PM-7)
-        exp = QGroupBox("書き出し(VESTA で開けるのは XPLOR と .grd)")
+        exp = QGroupBox(tr("書き出し(VESTA で開けるのは XPLOR と .grd)"))
         ef = QVBoxLayout(exp)
-        self.btn_ccp4 = QPushButton("CCP4 (.ccp4、Coot・ChimeraX 用)…")
+        self.btn_ccp4 = QPushButton(tr("CCP4 (.ccp4、Coot・ChimeraX 用)…"))
         self.btn_xplor = QPushButton("XPLOR (.xplor)…")
         self.btn_grd = QPushButton("VESTA grd (.grd)…")
         for b, kind in ((self.btn_ccp4, "ccp4"), (self.btn_xplor, "xplor"), (self.btn_grd, "grd")):
@@ -258,7 +262,7 @@ class MEMDialog(QDialog):
         if not project.histograms or not project.phases:
             self.run_btn.setEnabled(False)
             self.log.appendPlainText(
-                "先に粉末データと相を読み込み、Rietveld 精密化を行ってください"
+                tr("先に粉末データと相を読み込み、Rietveld 精密化を行ってください")
             )
         fit_dialog_to_screen(self, buttons)
 
@@ -300,7 +304,7 @@ class MEMDialog(QDialog):
         self._worker.finished.connect(self._thread.quit, Qt.ConnectionType.DirectConnection)
         self.run_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
-        self.log.appendPlainText(f"MEM 開始: 格子 {grid}")
+        self.log.appendPlainText(tr("MEM 開始: 格子 {grid}", grid=grid))
         self._thread.start()
 
     def cancel(self) -> None:
@@ -309,7 +313,7 @@ class MEMDialog(QDialog):
             return
         if not self._worker.cancelled:
             self._worker.cancel()
-            self.log.appendPlainText("中止を要求しました(次の反復の区切りで止まります)")
+            self.log.appendPlainText(tr("中止を要求しました(次の反復の区切りで止まります)"))
         self.cancel_btn.setEnabled(False)
 
     def _done(self, ok: bool, message: str, result: object) -> None:
@@ -323,9 +327,15 @@ class MEMDialog(QDialog):
         self.result = result
         mem = result
         lines = [
-            f"C = {mem.chi2:.3f}, R_F = {100 * mem.r_factor():.2f}%, 反射 {len(mem.hkl)} 本, "
-            f"格子 {mem.grid}, {mem.elapsed:.0f} 秒",
-            "密度の極大(分率座標、値):",
+            tr(
+                "C = {chi2:.3f}, R_F = {r_f:.2f}%, 反射 {n_refl} 本, 格子 {grid}, {elapsed:.0f} 秒",
+                chi2=mem.chi2,
+                r_f=100 * mem.r_factor(),
+                n_refl=len(mem.hkl),
+                grid=mem.grid,
+                elapsed=mem.elapsed,
+            ),
+            tr("密度の極大(分率座標、値):"),
         ]
         for x, v in mem.maxima(8, 0.7):
             lines.append(f"  ({x[0]:.3f}, {x[1]:.3f}, {x[2]:.3f})  {v:.1f}")
@@ -333,7 +343,7 @@ class MEMDialog(QDialog):
             # 2 チャンネル(負の散乱長)では負の原子(Ti、Mn、Li、H など)が極小に出る(PM-8)
             minima = mem.maxima(8, 0.7, negative=True)
             if minima:
-                lines.append("密度の負の極小(負の散乱長の原子):")
+                lines.append(tr("密度の負の極小(負の散乱長の原子):"))
                 lines.extend(f"  ({x[0]:.3f}, {x[1]:.3f}, {x[2]:.3f})  {v:.1f}" for x, v in minima)
         self.summary.setText("\n".join(lines))
         self.view.set_density(mem.density)
@@ -346,7 +356,7 @@ class MEMDialog(QDialog):
         filt = {"ccp4": "CCP4 (*.ccp4)", "xplor": "XPLOR (*.xplor)", "grd": "VESTA grd (*.grd)"}[
             kind
         ]
-        path, _ = QFileDialog.getSaveFileName(self, "密度を書き出す", last_dir(), filt)
+        path, _ = QFileDialog.getSaveFileName(self, tr("密度を書き出す"), last_dir(), filt)
         if not path:
             return
         if not path.lower().endswith("." + kind):
@@ -359,7 +369,7 @@ class MEMDialog(QDialog):
         else:
             write_grd(mem.density, mem.lattice, path)
         remember_dir(path)
-        self.log.appendPlainText(f"書き出しました: {Path(path).name}")
+        self.log.appendPlainText(tr("書き出しました: {name}", name=Path(path).name))
 
     def reject(self) -> None:
         """閉じる・Esc・×。実行中なら中止を要求し、ワーカーが終わってから閉じる。
@@ -371,13 +381,13 @@ class MEMDialog(QDialog):
         if self.is_running():
             if self._worker is not None and not self._worker.cancelled:
                 ans = QMessageBox.question(
-                    self, self.windowTitle(), "MEM の実行中です。中止して閉じますか?"
+                    self, self.windowTitle(), tr("MEM の実行中です。中止して閉じますか?")
                 )
                 if ans != QMessageBox.StandardButton.Yes:
                     return
                 self.cancel()
             self._close_when_done = True
-            self.log.appendPlainText("中止を待っています…")
+            self.log.appendPlainText(tr("中止を待っています…"))
             return
         super().reject()
 

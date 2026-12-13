@@ -37,6 +37,7 @@ from kaisetsu.crystal.atoms import AtomSite
 from kaisetsu.crystal.lattice import Lattice
 from kaisetsu.crystal.spacegroup import SpaceGroup
 from kaisetsu.crystal.structure import Structure
+from kaisetsu.i18n import tr
 from kaisetsu.pattern.calculator import PhaseContribution
 from kaisetsu.pattern.histogram import PowderData
 from kaisetsu.pattern.instrument import CWInstrument, GeometryKind, SampleGeometry
@@ -348,8 +349,11 @@ def project_to_dict(proj: Project) -> dict[str, Any]:
 def project_from_dict(d: dict[str, Any]) -> Project:
     if d.get("schema_version", 1) > SCHEMA_VERSION:
         raise ValueError(
-            f"このプロジェクトファイルは新しい形式(schema {d['schema_version']})です。"
-            "kaisetsu を更新してください"
+            tr(
+                "このプロジェクトファイルは新しい形式(schema {schema})です。"
+                "kaisetsu を更新してください",
+                schema=d["schema_version"],
+            )
         )
     proj = Project(d.get("name", ""))
     for phd in d["phases"]:
@@ -605,7 +609,7 @@ def _internalize(d: dict[str, Any], npz: Path | None) -> None:
                     if loaded is None:
                         if npz is None or not npz.exists():
                             raise FileNotFoundError(
-                                f"プロジェクトの配列ファイル {npz} が見つかりません"
+                                tr("プロジェクトの配列ファイル {path} が見つかりません", path=npz)
                             )
                         loaded = np.load(npz)
                     data[key] = loaded[v["$npz"]].tolist()
@@ -673,10 +677,16 @@ def compatibility_notes(d: dict[str, Any], proj: Project) -> list[str]:
         )
         if textured:
             notes.append(
-                f"このプロジェクトは kaisetsu {saved} で保存されています。球面調和関数の集合組織"
-                f"({', '.join(textured)})は、v{TEXTURE_BASIS_FIX_VERSION} で基底の決め方を変えた"
-                "(以前は PC によって基底が入れ替わることがあった)ので、保存された係数は今の基底では"
-                "別の形を表します。係数を 0 に戻して精密化し直してください"
+                tr(
+                    "このプロジェクトは kaisetsu {saved} で保存されています。"
+                    "球面調和関数の集合組織({names})は、v{version} で基底の決め方を変えた"
+                    "(以前は PC によって基底が入れ替わることがあった)ので、"
+                    "保存された係数は今の基底では別の形を表します。"
+                    "係数を 0 に戻して精密化し直してください",
+                    saved=saved,
+                    names=", ".join(textured),
+                    version=TEXTURE_BASIS_FIX_VERSION,
+                )
             )
     if not saved or not is_newer(COORDINATE_FIX_VERSION, saved):
         return notes
@@ -693,10 +703,15 @@ def compatibility_notes(d: dict[str, Any], proj: Project) -> list[str]:
         return notes
     return [
         *notes,
-        f"このプロジェクトは kaisetsu {saved} で保存されています。その版では、特殊位置の並進付き"
-        f"拘束を持つサイト({', '.join(sites)})の座標が精密化のたびにずれていました"
-        f"(v{COORDINATE_FIX_VERSION} で修正)。該当する相は CIF から読み直してください"
-        "(パラメータ表の座標が CIF と違っていれば壊れています)",
+        tr(
+            "このプロジェクトは kaisetsu {saved} で保存されています。その版では、特殊位置の並進付き"
+            "拘束を持つサイト({sites})の座標が精密化のたびにずれていました"
+            "(v{version} で修正)。該当する相は CIF から読み直してください"
+            "(パラメータ表の座標が CIF と違っていれば壊れています)",
+            saved=saved,
+            sites=", ".join(sites),
+            version=COORDINATE_FIX_VERSION,
+        ),
     ]
 
 
@@ -704,18 +719,18 @@ def load_project_with_notes(path: str | Path) -> tuple[Project, list[str]]:
     """プロジェクトを読み込み、古い版についての注意(あれば)も返す。"""
     p = Path(path)
     if not p.exists():
-        raise FileNotFoundError(f"プロジェクトファイルが見つかりません: {p}")
+        raise FileNotFoundError(tr("プロジェクトファイルが見つかりません: {path}", path=p))
     with p.open(encoding="utf-8") as f:
         d = json.load(f)
     if not isinstance(d, dict) or "histograms" not in d:
         # JSON の配列や別のソフトの JSON を開いた(以前は AttributeError。レビュー 2026-12-12 RA-10)
-        raise ValueError(f"{p.name}: kaisetsu のプロジェクトファイルではありません")
+        raise ValueError(tr("{name}: kaisetsu のプロジェクトファイルではありません", name=p.name))
     _internalize(d, _arrays_path(p, d))
     proj = project_from_dict(d)
     notes = compatibility_notes(d, proj)
     for note in notes:
         log.warning("%s: %s", p.name, note)
-        proj.log.append("注意: " + note)
+        proj.log.append(tr("注意: {note}", note=note))
     return proj, notes
 
 
@@ -738,6 +753,8 @@ def clone_project(proj: Project) -> Project:
 # 装置テンプレート(標準試料で校正した装置と試料形状を使い回す)
 # ----------------------------------------------------------------------
 INSTRUMENT_TEMPLATE_SUFFIX = ".kaisetsu-inst.json"
+#: ファイルダイアログのフィルタ。表示するときは tr(INSTRUMENT_TEMPLATE_FILTER) で今の言語にする
+#: (訳は locales の core_other。括弧と拡張子は Qt が読むので半角のまま)
 INSTRUMENT_TEMPLATE_FILTER = "装置テンプレート (*.kaisetsu-inst.json *.json);;すべて (*)"
 
 
@@ -774,11 +791,13 @@ def load_instrument_template(
 ) -> tuple[CWInstrument | TOFInstrument, SampleGeometry]:
     p = Path(path)
     if not p.exists():
-        raise FileNotFoundError(f"装置テンプレートが見つかりません: {p}")
+        raise FileNotFoundError(tr("装置テンプレートが見つかりません: {path}", path=p))
     with p.open(encoding="utf-8") as f:
         d = json.load(f)
     if not isinstance(d, dict) or "instrument" not in d:
-        raise ValueError(f"{p.name} は装置テンプレートではありません(instrument がありません)")
+        raise ValueError(
+            tr("{name} は装置テンプレートではありません(instrument がありません)", name=p.name)
+        )
     inst = _instrument_from_dict(d["instrument"])
     sample = _sample_from_dict(d.get("sample") or {})
     return inst, sample

@@ -16,6 +16,8 @@ from pathlib import Path
 import numpy as np
 import numpy.typing as npt
 
+from kaisetsu.i18n import tr
+
 FloatArray = npt.NDArray[np.float64]
 BoolArray = npt.NDArray[np.bool_]
 
@@ -46,15 +48,15 @@ class PDFData:
         self.r = np.asarray(self.r, dtype=np.float64).ravel()
         self.g = np.asarray(self.g, dtype=np.float64).ravel()
         if self.r.shape != self.g.shape:
-            raise ValueError("r と G(r) の長さが一致しません")
+            raise ValueError(tr("r と G(r) の長さが一致しません"))
         if len(self.r) < 4:
-            raise ValueError("PDF のデータ点が少なすぎます")
+            raise ValueError(tr("PDF のデータ点が少なすぎます"))
         if np.any(np.diff(self.r) <= 0):
-            raise ValueError("r は単調増加でなければなりません")
+            raise ValueError(tr("r は単調増加でなければなりません"))
         if self.dg is not None:
             self.dg = np.asarray(self.dg, dtype=np.float64).ravel()
             if self.dg.shape != self.r.shape:
-                raise ValueError("dG の長さが r と一致しません")
+                raise ValueError(tr("dG の長さが r と一致しません"))
             if not np.any(self.dg > 0):
                 self.dg = None
 
@@ -131,7 +133,7 @@ def read_pdf_data(path: str | Path) -> PDFData:
     """G(r) ファイルを読む。"""
     p = Path(path)
     if not p.exists():
-        raise FileNotFoundError(f"PDF データファイルが見つかりません: {p}")
+        raise FileNotFoundError(tr("PDF データファイルが見つかりません: {path}", path=p))
     from kaisetsu.io.readers.xy import decode_text
 
     # BOM 付き・UTF-16 も読む(以前は BOM で 1 点目が落ちた。レビュー 2026-12-12 IO-9)
@@ -173,7 +175,7 @@ def read_pdf_data(path: str | Path) -> PDFData:
     # ``#### start data`` があればその後だけ。無ければ r が続くブロックをつないだ最長のもの
     rows = after_marker if after_marker else _join_blocks([b for b in blocks if b])
     if len(rows) < 4:
-        raise ValueError(f"{p.name}: PDF の数値データが読めませんでした")
+        raise ValueError(tr("{name}: PDF の数値データが読めませんでした", name=p.name))
     ncol = min(len(r) for r in rows)
     arr = np.array([r[:ncol] for r in rows], dtype=np.float64)
     r = arr[:, 0]

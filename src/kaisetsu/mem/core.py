@@ -51,6 +51,7 @@ from scipy.optimize import minimize
 
 from kaisetsu.crystal.lattice import Lattice
 from kaisetsu.crystal.spacegroup import SpaceGroup
+from kaisetsu.i18n import tr
 
 FloatArray = npt.NDArray[np.float64]
 IntArray = npt.NDArray[np.int64]
@@ -93,9 +94,9 @@ class MEMInput:
         self.f_obs = np.asarray(self.f_obs, dtype=np.complex128).ravel()
         self.sigma = np.asarray(self.sigma, dtype=np.float64).ravel()
         if not (len(self.hkl) == len(self.f_obs) == len(self.sigma)):
-            raise ValueError("hkl, f_obs, sigma の長さが一致しません")
+            raise ValueError(tr("hkl, f_obs, sigma の長さが一致しません"))
         if np.any(self.sigma <= 0) or np.any(np.isnan(self.sigma)):
-            raise ValueError("σ は正でなければなりません")
+            raise ValueError(tr("σ は正でなければなりません"))
         if self.two_channel is None:
             self.two_channel = self.f000_negative > 0
         # 格子は全等価反射(h R)を折り返さずに置ける大きさが必要。独立反射の |h| だけでは、
@@ -108,7 +109,12 @@ class MEMInput:
         for k in range(3):
             if self.grid[k] < 2 * int(hmax[k]) + 1:
                 raise ValueError(
-                    f"格子点数 {self.grid} が粗すぎます(軸 {k}: 2×{int(hmax[k])}+1 以上が必要)"
+                    tr(
+                        "格子点数 {grid} が粗すぎます(軸 {axis}: 2×{hmax}+1 以上が必要)",
+                        grid=self.grid,
+                        axis=k,
+                        hmax=int(hmax[k]),
+                    )
                 )
 
 
@@ -231,8 +237,14 @@ def expand_reflections(
                 seen[key] = complex(ff)
             elif abs(prev - ff) > tol * max(abs(ff), 1.0):
                 raise ValueError(
-                    f"反射 {tuple(int(v) for v in h)} の位相が対称性と矛盾しています"
-                    f"({key}: {prev:.3g} と {ff:.3g})"
+                    tr(
+                        "反射 {hkl} の位相が対称性と矛盾しています"
+                        "({key}: {previous:.3g} と {value:.3g})",
+                        hkl=tuple(int(v) for v in h),
+                        key=key,
+                        previous=prev,
+                        value=ff,
+                    )
                 )
         for (a, b, c), ff in seen.items():
             idx_list.append(((a % n1) * n2 + (b % n2)) * n3 + (c % n3))
@@ -262,7 +274,10 @@ class _Model:
         idx, vals, owner = expand_reflections(inp.spacegroup, hkl, f, inp.grid)
         if len(np.unique(idx)) != len(idx):
             raise ValueError(
-                f"格子点数 {inp.grid} が粗すぎます(等価反射が同じ格子点に折り返されます)"
+                tr(
+                    "格子点数 {grid} が粗すぎます(等価反射が同じ格子点に折り返されます)",
+                    grid=inp.grid,
+                )
             )
         counts = np.bincount(owner, minlength=len(hkl)).astype(np.float64)
         self.idx = idx
@@ -412,22 +427,24 @@ def run_mem(
         # ZSPA の更新は F 拘束の勾配だけを使うので、G 拘束(重なった反射の強度の和)は目的関数に
         # 入るだけで密度を動かさない(レビュー 2026-12-12 C-12)。G 拘束があれば L-BFGS で解く
         method = "lbfgs"
-        note = "(ZSPA は G 拘束に対応していないので L-BFGS で解きました)"
+        note = tr("(ZSPA は G 拘束に対応していないので L-BFGS で解きました)")
     model = _Model(inp)
     n = model.n
     two = inp.two_channel
     f_pos = inp.f000 + inp.f000_negative if two else inp.f000
     if f_pos <= 0:
         raise ValueError(
-            "F000(正の散乱の合計)が 0 以下です。散乱長がすべて負の元素だけの相(Ti、Mn、V など"
-            "の中性子)は、正の密度が無いので MEM で扱えません"
+            tr(
+                "F000(正の散乱の合計)が 0 以下です。散乱長がすべて負の元素だけの相(Ti、Mn、V など"
+                "の中性子)は、正の密度が無いので MEM で扱えません"
+            )
         )
     if prior is None:
         tau_pos = np.full(n, f_pos / n)
     else:
         p = np.asarray(prior, dtype=np.float64).ravel()
         if p.shape != (n,):
-            raise ValueError("prior の形が格子と一致しません")
+            raise ValueError(tr("prior の形が格子と一致しません"))
         tau_pos = np.maximum(p, 1e-12) * (f_pos / float(np.sum(np.maximum(p, 1e-12))))
     tau_neg = np.full(n, max(inp.f000_negative, 1e-12) / n) if two else None
 
@@ -438,7 +455,7 @@ def run_mem(
     if method == "zspa":
         if two:
             raise ValueError(
-                "zspa 法は 1 チャンネルのみです(2 チャンネルは lbfgs を使ってください)"
+                tr("zspa 法は 1 チャンネルのみです(2 チャンネルは lbfgs を使ってください)")
             )
         m, chi2, n_iter, msg = _run_zspa(
             model, tau_pos, zspa_lambda, zspa_max_iter, target_chi2, history, progress
@@ -462,10 +479,10 @@ def run_mem(
             message=msg,
         )
     if method != "lbfgs":
-        raise ValueError("method は 'lbfgs' か 'zspa' です")
+        raise ValueError(tr("method は 'lbfgs' か 'zspa' です"))
 
     if parametrization not in ("sqrt", "bounded", "log"):
-        raise ValueError("parametrization は 'sqrt', 'bounded', 'log' のいずれかです")
+        raise ValueError(tr("parametrization は 'sqrt', 'bounded', 'log' のいずれかです"))
     use_log = parametrization == "log" and not two
     use_sqrt = parametrization == "sqrt" and not two
 
@@ -575,15 +592,22 @@ def run_mem(
         if progress is not None:
             progress(outer + 1, lam, chi2)
         if converged and abs(chi2 - target_chi2) <= chi2_tol * target_chi2:
-            msg = f"収束: C = {chi2:.4f}(λ = {lam:.3g}、外側反復 {outer + 1} 回)"
+            msg = tr(
+                "収束: C = {chi2:.4f}(λ = {lam:.3g}、外側反復 {n} 回)",
+                chi2=chi2,
+                lam=lam,
+                n=outer + 1,
+            )
             break
         if not near_target and chi2 > 3.0 * target_chi2 and _plateau(history):
             # λ を上げても C が下がらない: 目標には届かない。C が最小の解を返す
             chi2, lam, x = best_low
-            msg = (
-                f"λ を大きくしても C が {chi2:.3g} から下がらないので探索を止めました(目標 "
-                f"{target_chi2})。正の密度と矛盾する F_obs が混じっています(粗いモデルの位相、"
-                "重なった反射の分け方、粗い格子など)。C が最小の解を返します"
+            msg = tr(
+                "λ を大きくしても C が {chi2:.3g} から下がらないので探索を止めました(目標 "
+                "{target})。正の密度と矛盾する F_obs が混じっています(粗いモデルの位相、"
+                "重なった反射の分け方、粗い格子など)。C が最小の解を返します",
+                chi2=chi2,
+                target=target_chi2,
             )
             break
         near_target = near_target or dist < math.log(3.0)
@@ -608,9 +632,12 @@ def run_mem(
         best = best_conv if best_conv is not None else best_any
         assert best is not None
         _, lam, chi2, x = best
-        msg = (
-            f"λ の探索が上限に達しました。目標 {target_chi2} に最も近い C = {chi2:.4f}"
-            f"(λ = {lam:.3g})の解を返します"
+        msg = tr(
+            "λ の探索が上限に達しました。目標 {target} に最も近い C = {chi2:.4f}"
+            "(λ = {lam:.3g})の解を返します",
+            target=target_chi2,
+            chi2=chi2,
+            lam=lam,
         )
     density_negative: FloatArray | None = None
     if two:
@@ -823,12 +850,12 @@ def _run_zspa(
         if chi2_new > chi2:
             lam *= 0.5  # 行き過ぎたら刻みを半分に
             if lam < 1e-8:
-                return m, chi2, it, "刻みが小さくなりすぎました"
+                return m, chi2, it, tr("刻みが小さくなりすぎました")
             continue
         m, fc, chi2 = m_new, fc_new, chi2_new
         history.append((lam, chi2))
         if progress is not None and it % 50 == 0:
             progress(it, lam, chi2)
         if chi2 <= target:
-            return m, chi2, it, f"収束: C = {chi2:.4f}(反復 {it} 回)"
-    return m, chi2, max_iter, f"反復上限: C = {chi2:.4f}"
+            return m, chi2, it, tr("収束: C = {chi2:.4f}(反復 {n} 回)", chi2=chi2, n=it)
+    return m, chi2, max_iter, tr("反復上限: C = {chi2:.4f}", chi2=chi2)

@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 from kaisetsu import __version__
+from kaisetsu.i18n import tr
 
 log = logging.getLogger(__name__)
 
@@ -176,7 +177,7 @@ def fetch_latest(timeout: float = 10.0) -> ReleaseInfo:
         final = str(r.geturl())
     m = re.search(r"/releases/tag/([^/?#]+)", final)
     if not m:
-        raise RuntimeError(f"最新版のタグが分かりませんでした: {final}")
+        raise RuntimeError(tr("最新版のタグが分かりませんでした: {url}", url=final))
     tag = m.group(1)
     return ReleaseInfo(
         version=tag[1:] if tag.startswith("v") else tag,
@@ -224,14 +225,24 @@ def verify_download(
     if sha256:
         if actual_sha256.lower() != sha256.lower():
             raise DownloadIntegrityError(
-                f"ダウンロードした {name} の SHA-256 が Release の記載と一致しません"
-                "(途中で壊れたか、改ざんの可能性があります)。ファイルは削除しました。\n"
-                f"  Release の記載: {sha256}\n  ダウンロード結果: {actual_sha256}"
+                tr(
+                    "ダウンロードした {name} の SHA-256 が Release の記載と一致しません"
+                    "(途中で壊れたか、改ざんの可能性があります)。ファイルは削除しました。\n"
+                    "  Release の記載: {expected}\n  ダウンロード結果: {actual}",
+                    name=name,
+                    expected=sha256,
+                    actual=actual_sha256,
+                )
             )
         if expected_size and size != expected_size:
             raise DownloadIntegrityError(
-                f"ダウンロードした {name} の大きさが Release の記載と違います"
-                f"({size} / {expected_size} バイト)。ファイルは削除しました。"
+                tr(
+                    "ダウンロードした {name} の大きさが Release の記載と違います"
+                    "({size} / {expected} バイト)。ファイルは削除しました。",
+                    name=name,
+                    size=size,
+                    expected=expected_size,
+                )
             )
         message = f"{name} の SHA-256 を Release の記載と照合しました({size} バイト)"
         log.info(message)
@@ -239,8 +250,13 @@ def verify_download(
     if expected_size:
         if size != expected_size:
             raise DownloadIntegrityError(
-                f"ダウンロードした {name} の大きさが Release の記載と違います"
-                f"({size} / {expected_size} バイト)。ファイルは削除しました。"
+                tr(
+                    "ダウンロードした {name} の大きさが Release の記載と違います"
+                    "({size} / {expected} バイト)。ファイルは削除しました。",
+                    name=name,
+                    size=size,
+                    expected=expected_size,
+                )
             )
         message = (
             f"ハッシュ未確認: Release に digest が無いので、{name} は大きさ({size} バイト)だけ"
@@ -296,16 +312,25 @@ def download_file(
                 if progress is not None:
                     progress(done, total)
         if total and done != total:
-            raise OSError(f"ダウンロードが途中で切れました({done} / {total} バイト)")
+            raise OSError(
+                tr(
+                    "ダウンロードが途中で切れました({done} / {total} バイト)",
+                    done=done,
+                    total=total,
+                )
+            )
         # digest も大きさも分からないとき、0 バイトや HTML のエラーページまで受け付けていた
         # (レビュー 2026-12-12 IO-12)。そのときは空でないことと、実行ファイルなら先頭が "MZ" を見る
         unverifiable = not sha256 and not expected_size
         if unverifiable and done == 0:
-            raise DownloadIntegrityError(f"ダウンロードした {dest.name} が空です")
+            raise DownloadIntegrityError(tr("ダウンロードした {name} が空です", name=dest.name))
         if unverifiable and dest.suffix.lower() == ".exe" and head != b"MZ":
             raise DownloadIntegrityError(
-                f"ダウンロードした {dest.name} が実行ファイルではありません"
-                "(サーバーのエラーページなど)。ファイルは削除しました"
+                tr(
+                    "ダウンロードした {name} が実行ファイルではありません"
+                    "(サーバーのエラーページなど)。ファイルは削除しました",
+                    name=dest.name,
+                )
             )
         verify_download(
             done, digest.hexdigest(), expected_size=expected_size, sha256=sha256, name=dest.name
@@ -356,9 +381,9 @@ def launch_installer(path: Path) -> None:
     照合(SHA-256 か大きさ)は `download_file` / `download_installer` で済ませておくこと。
     """
     if os.name != "nt":
-        raise OSError("インストーラは Windows 用です")
+        raise OSError(tr("インストーラは Windows 用です"))
     if not path.is_file():
-        raise FileNotFoundError(f"インストーラがありません: {path}")
+        raise FileNotFoundError(tr("インストーラがありません: {path}", path=path))
     flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
         subprocess, "CREATE_NEW_PROCESS_GROUP", 0
     )

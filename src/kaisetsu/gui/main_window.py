@@ -74,10 +74,25 @@ from kaisetsu.userdocs import user_guide_dir
 
 log = logging.getLogger(__name__)
 
-PDF_FILTER = "PDF G(r) (*.gr *.dat *.txt *.csv);;すべて (*)"
-CIF_FILTER = "CIF (*.cif);;すべて (*)"
-PROJECT_FILTER = "kaisetsu プロジェクト (*.kaisetsu.json *.json);;すべて (*)"
-IMAGE_FILTER = "PNG 画像 (*.png);;SVG 画像 (*.svg)"
+# ファイルダイアログのフィルタ。表示の言語で作るので、使うときに呼ぶ(括弧の中のパターンは
+# 訳でも同じ。訳すのは説明の部分だけ)
+
+
+def _pdf_filter() -> str:
+    return tr("PDF G(r) (*.gr *.dat *.txt *.csv);;すべて (*)")
+
+
+def _cif_filter() -> str:
+    return tr("CIF (*.cif);;すべて (*)")
+
+
+def _project_filter() -> str:
+    return tr("kaisetsu プロジェクト (*.kaisetsu.json *.json);;すべて (*)")
+
+
+def _image_filter() -> str:
+    return tr("PNG 画像 (*.png);;SVG 画像 (*.svg)")
+
 
 # 窓の大きさとドックの配置(幅・表示/非表示)を次回の起動に引き継ぐ
 SETTING_GEOMETRY = "mainwindow/geometry"
@@ -90,11 +105,13 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         # [*] は未保存の変更があるとき * になる(setWindowModified)
-        self.setWindowTitle(f"kaisetsu {__version__} — 粉末回折 Rietveld / PDF / MEM 解析[*]")
+        self.setWindowTitle(
+            tr("kaisetsu {version} — 粉末回折 Rietveld / PDF / MEM 解析[*]", version=__version__)
+        )
         # ノート PC(1366×768、拡大率 150% なら論理 911×512)でも画面からはみ出さない大きさにする
         avail = self.screen().availableGeometry()
         self.resize(min(1400, avail.width() - 40), min(850, avail.height() - 60))
-        self.project = Project("新規プロジェクト")
+        self.project = Project(tr("新規プロジェクト"))
         self.project_path: Path | None = None
         self.current_hist = 0
         self.current_pdf = 0
@@ -133,7 +150,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     def _build_ui(self) -> None:
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["プロジェクト"])
+        self.tree.setHeaderLabels([tr("プロジェクト")])
         self.tree.itemClicked.connect(self._on_tree_clicked)
         self.tree.setMinimumWidth(160)
 
@@ -168,12 +185,14 @@ class MainWindow(QMainWindow):
         v.setContentsMargins(4, 4, 4, 4)
         filt = QHBoxLayout()
         self.filter_edit = QLineEdit()
-        self.filter_edit.setPlaceholderText("絞り込み(例: *cell*, h0:inst:*, Pb)")
+        self.filter_edit.setPlaceholderText(tr("絞り込み(例: *cell*, h0:inst:*, Pb)"))
         self.only_free = QCheckBox(tr("精密化中のみ"))
         self.show_advanced = QCheckBox(tr("詳細も表示"))
         self.show_advanced.setToolTip(
-            "普段は使わない量(装置の P と Z、表面粗さ b など)も表に出します。"
-            "動かしている量は常に表示されます"
+            tr(
+                "普段は使わない量(装置の P と Z、表面粗さ b など)も表に出します。"
+                "動かしている量は常に表示されます"
+            )
         )
         filt.addWidget(self.filter_edit, 1)
         filt.addWidget(self.only_free)
@@ -217,9 +236,11 @@ class MainWindow(QMainWindow):
             )
         self.table.horizontalHeader().setSectionResizeMode(COL_DESC, QHeaderView.ResizeMode.Stretch)
         hint = QLabel(
-            "「精密化」列にチェックを付けた量が、精密化(F9)で動きます。"
-            "赤字 = 動かす、灰色 = 対称性で固定または他の量に拘束。"
-            "値はダブルクリックで書き換えられます(F5 で再計算)。"
+            tr(
+                "「精密化」列にチェックを付けた量が、精密化(F9)で動きます。"
+                "赤字 = 動かす、灰色 = 対称性で固定または他の量に拘束。"
+                "値はダブルクリックで書き換えられます(F5 で再計算)。"
+            )
         )
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #444;")
@@ -228,16 +249,18 @@ class MainWindow(QMainWindow):
         btns = FlowLayout()
         self.btn_vary_shown = QPushButton(tr("表示中の項目に全部チェック"))
         self.btn_vary_shown.setToolTip(
-            "いま表に表示されている(絞り込み後の)パラメータの「精密化」をまとめてオンにします"
+            tr("いま表に表示されている(絞り込み後の)パラメータの「精密化」をまとめてオンにします")
         )
         self.btn_fix_shown = QPushButton(tr("表示中のチェックを全部外す"))
         self.btn_fix_shown.setToolTip(
-            "いま表に表示されているパラメータの「精密化」をまとめてオフにします"
+            tr("いま表に表示されているパラメータの「精密化」をまとめてオフにします")
         )
         self.btn_reset_shown = QPushButton(tr("表示中の値を初期値に戻す"))
         self.btn_reset_shown.setToolTip(
-            "いま表に表示されているパラメータの値を、読み込んだとき(または設定し直したとき)の"
-            "値に戻します。全部戻すには「精密化」→「すべて初期値に戻す」。Ctrl+Z で戻す前に戻せます"
+            tr(
+                "いま表に表示されているパラメータの値を、読み込んだとき(または設定し直したとき)の"
+                "値に戻します。全部戻すには「精密化」→「すべて初期値に戻す」。Ctrl+Z で戻す前に戻せます"
+            )
         )
         self.btn_vary_shown.clicked.connect(lambda: self._set_vary_shown(True))
         self.btn_fix_shown.clicked.connect(lambda: self._set_vary_shown(False))
@@ -339,16 +362,20 @@ class MainWindow(QMainWindow):
             self.edit_phase,
         )
         self.act_phase.setToolTip(
-            "相ごとに強度の扱い(構造モデルから計算する Rietveld、構造を使わない Le Bail / Pawley)、"
-            "選択配向の軸、異方性変位パラメータを設定します"
+            tr(
+                "相ごとに強度の扱い(構造モデルから計算する Rietveld、構造を使わない Le Bail / Pawley)、"
+                "選択配向の軸、異方性変位パラメータを設定します"
+            )
         )
         self.act_lattice = self._add_action(
             m_data, tr("Le Bail で自動解析(格子定数とプロファイルだけ)…"), self.open_lattice_dialog
         )
         self.act_lattice.setToolTip(
-            "データと CIF を入れるだけで、構造を使わない Le Bail 法で格子定数と esd、ピーク幅を出します。"
-            "原子座標が無い CIF でも使えます。複数ファイルの一括処理と CSV 保存もできます"
-            "(放射光マイクロ XRD のマッピングにも)"
+            tr(
+                "データと CIF を入れるだけで、構造を使わない Le Bail 法で格子定数と esd、ピーク幅を出します。"
+                "原子座標が無い CIF でも使えます。複数ファイルの一括処理と CSV 保存もできます"
+                "(放射光マイクロ XRD のマッピングにも)"
+            )
         )
         m_data.addSeparator()
         self.act_load_pdf = self._add_action(
@@ -383,32 +410,40 @@ class MainWindow(QMainWindow):
         )
         self.act_undo.setEnabled(False)
         self.act_undo.setToolTip(
-            "直前の精密化(または「初期値に戻す」)の前の値に全パラメータを戻します。"
-            "もう一度選ぶと戻す前の値に戻ります"
+            tr(
+                "直前の精密化(または「初期値に戻す」)の前の値に全パラメータを戻します。"
+                "もう一度選ぶと戻す前の値に戻ります"
+            )
         )
         self.act_reset = self._add_action(
             m_ref, tr("すべて初期値に戻す(&I)"), self.reset_to_initial
         )
         self.act_reset.setToolTip(
-            "データ・CIF を読み込んだとき(装置や背景を設定し直したときはその値)に全パラメータを"
-            "戻します。精密化の結果は失われますが、Ctrl+Z で戻す前の値に戻せます"
+            tr(
+                "データ・CIF を読み込んだとき(装置や背景を設定し直したときはその値)に全パラメータを"
+                "戻します。精密化の結果は失われますが、Ctrl+Z で戻す前の値に戻せます"
+            )
         )
         self.act_summary = self._add_action(m_ref, tr("結果の要約を表示(&U)"), self.show_summary)
         self.act_residual = self._add_action(
             m_ref, tr("残差の点検(未同定ピーク・こぶ)…"), self.open_residual_dialog
         )
         self.act_residual.setToolTip(
-            "差のプロットに残った、相の反射で説明できないピークと広いこぶの候補を示します。"
-            "選んだものを除外領域や背景のハンプにできます(自動では除外しません)"
+            tr(
+                "差のプロットに残った、相の反射で説明できないピークと広いこぶの候補を示します。"
+                "選んだものを除外領域や背景のハンプにできます(自動では除外しません)"
+            )
         )
         self.act_width_penalty = self._add_action(
             m_ref, tr("ピーク幅が負にならないよう拘束する(罰則)"), self._toggle_width_penalty
         )
         self.act_width_penalty.setCheckable(True)
         self.act_width_penalty.setToolTip(
-            "U, V, W(X, Y, Z、TOF の σ²)の組み合わせがデータ範囲で負にならないように精密化します。\n"
-            "既定では GSAS-II と同じく負の範囲はその成分を 0 として計算し、結果の要約で知らせます。\n"
-            "拘束すると Rwp が悪くなることがあります(装置の特性として意味のある U, V, W が要るとき用)"
+            tr(
+                "U, V, W(X, Y, Z、TOF の σ²)の組み合わせがデータ範囲で負にならないように精密化します。\n"
+                "既定では GSAS-II と同じく負の範囲はその成分を 0 として計算し、結果の要約で知らせます。\n"
+                "拘束すると Rwp が悪くなることがあります(装置の特性として意味のある U, V, W が要るとき用)"
+            )
         )
         m_ref.addSeparator()
         self.act_mem = self._add_action(m_ref, tr("MEM 電子密度 / 核密度(&M)…"), self.run_mem)
@@ -480,7 +515,7 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, "kaisetsu", msg)
 
     def _build_toolbar(self) -> None:
-        tb = QToolBar("メイン")
+        tb = QToolBar(tr("メイン"))
         tb.setObjectName("mainToolbar")
         tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
         self.addToolBar(tb)
@@ -538,8 +573,20 @@ class MainWindow(QMainWindow):
         root.addChild(phases)
         for ph in self.project.phases.values():
             st = ph.structure
-            mode = "、Pawley" if ph.pawley else ("、Le Bail" if ph.le_bail else "")
-            item = QTreeWidgetItem([f"{ph.name}  ({st.spacegroup.hm}, {st.n_sites} サイト{mode})"])
+            mode = "Pawley" if ph.pawley else ("Le Bail" if ph.le_bail else "")
+            if mode:
+                text = tr(
+                    "{name}  ({sg}, {n} サイト、{mode})",
+                    name=ph.name,
+                    sg=st.spacegroup.hm,
+                    n=st.n_sites,
+                    mode=mode,
+                )
+            else:
+                text = tr(
+                    "{name}  ({sg}, {n} サイト)", name=ph.name, sg=st.spacegroup.hm, n=st.n_sites
+                )
+            item = QTreeWidgetItem([text])
             item.setData(0, Qt.ItemDataRole.UserRole, ("phase", ph.name))
             item.setToolTip(0, repr(st.lattice))
             phases.addChild(item)
@@ -547,19 +594,29 @@ class MainWindow(QMainWindow):
         root.addChild(hists)
         for i, h in enumerate(self.project.histograms):
             if isinstance(h.instrument, TOFInstrument):
-                label = (
-                    f"h{i}: {h.name}  (TOF 中性子 DIFC={h.instrument.difc:.0f}, {len(h.data)} 点)"
+                label = tr(
+                    "h{i}: {name}  (TOF 中性子 DIFC={difc:.0f}, {n} 点)",
+                    i=i,
+                    name=h.name,
+                    difc=h.instrument.difc,
+                    n=len(h.data),
                 )
             else:
                 rad = h.instrument.radiation
-                kind = "中性子" if rad.is_neutron else "X 線"
+                kind = tr("中性子") if rad.is_neutron else tr("X 線")
                 extra = ""
                 if rad.wavelength2 is not None and rad.ratio2 > 0:
                     extra += " + Kα2"
                 if rad.wavelength3 is not None and rad.ratio3 > 0:
                     extra += " + Kβ"
-                label = (
-                    f"h{i}: {h.name}  ({kind} λ={rad.wavelength:.4f} Å{extra}, {len(h.data)} 点)"
+                label = tr(
+                    "h{i}: {name}  ({kind} λ={wl:.4f} Å{extra}, {n} 点)",
+                    i=i,
+                    name=h.name,
+                    kind=kind,
+                    wl=rad.wavelength,
+                    extra=extra,
+                    n=len(h.data),
                 )
             item = QTreeWidgetItem([label])
             item.setData(0, Qt.ItemDataRole.UserRole, ("hist", i))
@@ -568,10 +625,18 @@ class MainWindow(QMainWindow):
             pdfs = QTreeWidgetItem([tr("PDF データ")])
             root.addChild(pdfs)
             for i, g in enumerate(self.project.pdf_datasets):
-                kind = "中性子" if g.radiation == "neutron" else "X 線"
+                kind = tr("中性子") if g.radiation == "neutron" else tr("X 線")
                 item = QTreeWidgetItem(
                     [
-                        f"g{i}: {g.name}  ({kind}, Q_max={g.qmax:g}, r={g.r_min:.1f}〜{g.r_max:.1f} Å)"
+                        tr(
+                            "g{i}: {name}  ({kind}, Q_max={qmax:g}, r={rmin:.1f}〜{rmax:.1f} Å)",
+                            i=i,
+                            name=g.name,
+                            kind=kind,
+                            qmax=g.qmax,
+                            rmin=g.r_min,
+                            rmax=g.r_max,
+                        )
                     ]
                 )
                 item.setData(0, Qt.ItemDataRole.UserRole, ("pdf", i))
@@ -597,7 +662,7 @@ class MainWindow(QMainWindow):
                 try:
                     res = self.project.calculate_pdf(i)
                 except Exception as exc:
-                    self.log(f"PDF の計算に失敗しました: {exc}")
+                    self.log(tr("PDF の計算に失敗しました: {error}", error=exc))
                     return
                 self.pdf_plot.set_result(res, g.mask())
                 rf = self.project.rfactors()
@@ -624,7 +689,7 @@ class MainWindow(QMainWindow):
             try:
                 res = self.project.calculate(i)
             except Exception as exc:
-                self.log(f"計算に失敗しました: {exc}")
+                self.log(tr("計算に失敗しました: {error}", error=exc))
                 return
             tables = {name: res.peaks[k] for k, name in enumerate(h.contributions)}
             ticks = {name: t.two_theta for name, t in tables.items()}
@@ -644,7 +709,7 @@ class MainWindow(QMainWindow):
         if not self._running:
             ph.sync()
         self.structure_view.set_structure(ph.structure)
-        self.structure_dock.setWindowTitle(f"構造: {name}")
+        self.structure_dock.setWindowTitle(tr("構造: {name}", name=name))
 
     def _refresh_all(self) -> None:
         self.act_width_penalty.setChecked(bool(self.project.penalize_negative_widths))
@@ -834,14 +899,16 @@ class MainWindow(QMainWindow):
             return False
         if confirm and not self._confirm_discard():
             return False
-        self._install_project(Project("新規プロジェクト"), path=None, dirty=False, clear_log=True)
+        self._install_project(
+            Project(tr("新規プロジェクト")), path=None, dirty=False, clear_log=True
+        )
         return True
 
     def open_project(self) -> None:
         if not self._confirm_discard():
             return
         path, _ = QFileDialog.getOpenFileName(
-            self, "プロジェクトを開く", self._last_dir(), PROJECT_FILTER
+            self, tr("プロジェクトを開く"), self._last_dir(), _project_filter()
         )
         if path:
             self.open_project_file(path)
@@ -853,16 +920,18 @@ class MainWindow(QMainWindow):
             project, notes = load_project_with_notes(path)
         except Exception as exc:
             QMessageBox.critical(
-                self, "読み込みエラー", f"プロジェクトを読み込めませんでした:\n{exc}"
+                self,
+                tr("読み込みエラー"),
+                tr("プロジェクトを読み込めませんでした:\n{error}", error=exc),
             )
             return False
         self._remember_dir(path)
         self._install_project(project, path=Path(path), dirty=False, clear_log=False)
-        self.log(f"プロジェクトを開きました: {path}")
+        self.log(tr("プロジェクトを開きました: {path}", path=path))
         for line in self.project.log[-20:]:
             self.log("  " + line)
         if notes:
-            QMessageBox.information(self, "古い版で保存されたプロジェクト", "\n\n".join(notes))
+            QMessageBox.information(self, tr("古い版で保存されたプロジェクト"), "\n\n".join(notes))
         return True
 
     def save_project(self) -> bool:
@@ -877,18 +946,22 @@ class MainWindow(QMainWindow):
             log.exception("プロジェクトを保存できませんでした: %s", self.project_path)
             QMessageBox.critical(
                 self,
-                "保存エラー",
-                f"プロジェクトを保存できませんでした:\n{self.project_path}\n\n{exc}\n\n"
-                "別の場所に「名前を付けて保存」してください。",
+                tr("保存エラー"),
+                tr(
+                    "プロジェクトを保存できませんでした:\n{path}\n\n{error}\n\n"
+                    "別の場所に「名前を付けて保存」してください。",
+                    path=self.project_path,
+                    error=exc,
+                ),
             )
             return False
         self._set_dirty(False)
-        self.log(f"保存しました: {self.project_path}")
+        self.log(tr("保存しました: {path}", path=self.project_path))
         return True
 
     def save_project_as(self) -> bool:
         path, _ = QFileDialog.getSaveFileName(
-            self, "名前を付けて保存", self._last_dir(), PROJECT_FILTER
+            self, tr("名前を付けて保存"), self._last_dir(), _project_filter()
         )
         if not path:
             return False
@@ -909,48 +982,50 @@ class MainWindow(QMainWindow):
         if not self.project.histograms:
             return
         path, _ = QFileDialog.getSaveFileName(
-            self, "計算パターンを書き出す", self._last_dir(), "CSV (*.csv)"
+            self, tr("計算パターンを書き出す"), self._last_dir(), "CSV (*.csv)"
         )
         if not path:
             return
         write_pattern_csv(self.project, self.current_hist, path)
-        self.log(f"計算パターンを書き出しました: {path}")
+        self.log(tr("計算パターンを書き出しました: {path}", path=path))
 
     def _export_pdf_csv(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
-            self, "計算 G(r) を書き出す", self._last_dir(), "CSV (*.csv)"
+            self, tr("計算 G(r) を書き出す"), self._last_dir(), "CSV (*.csv)"
         )
         if not path:
             return
         write_pdf_csv(self.project, self.current_pdf, path)
-        self.log(f"計算 G(r) を書き出しました: {path}")
+        self.log(tr("計算 G(r) を書き出しました: {path}", path=path))
 
     def export_reflections_csv(self) -> None:
         if not (self.project.histograms and self.project.phases):
             return
         path, _ = QFileDialog.getSaveFileName(
-            self, "反射リストを書き出す", self._last_dir(), "CSV (*.csv)"
+            self, tr("反射リストを書き出す"), self._last_dir(), "CSV (*.csv)"
         )
         if not path:
             return
         write_reflections_csv(self.project, self.current_hist, path)
-        self.log(f"反射リストを書き出しました: {path}")
+        self.log(tr("反射リストを書き出しました: {path}", path=path))
 
     def export_cif(self) -> None:
         if not self.project.phases:
             return
         name = self.current_phase or next(iter(self.project.phases))
-        path, _ = QFileDialog.getSaveFileName(self, "CIF に書き出す", self._last_dir(), CIF_FILTER)
+        path, _ = QFileDialog.getSaveFileName(
+            self, tr("CIF に書き出す"), self._last_dir(), _cif_filter()
+        )
         if not path:
             return
         ph = self.project.phases[name]
         ph.sync()
         write_structure(ph.structure, path)
-        self.log(f"CIF を書き出しました: {path}")
+        self.log(tr("CIF を書き出しました: {path}", path=path))
 
     def export_plot_image(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
-            self, "図を画像で保存", self._last_dir(), IMAGE_FILTER
+            self, tr("図を画像で保存"), self._last_dir(), _image_filter()
         )
         if not path:
             return
@@ -960,17 +1035,19 @@ class MainWindow(QMainWindow):
         try:
             widget.export_image(path)
         except Exception as exc:
-            QMessageBox.critical(self, "画像の保存", f"保存できませんでした:\n{exc}")
+            QMessageBox.critical(
+                self, tr("画像の保存"), tr("保存できませんでした:\n{error}", error=exc)
+            )
             return
         self._remember_dir(path)
-        self.log(f"図を保存しました: {path}")
+        self.log(tr("図を保存しました: {path}", path=path))
 
     # ------------------------------------------------------------------
     # データ・相・装置
     # ------------------------------------------------------------------
     def load_data(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "回折データを読み込む", self._last_dir(), DATA_FILTER
+            self, tr("回折データを読み込む"), self._last_dir(), DATA_FILTER
         )
         if not path:
             return
@@ -1004,13 +1081,16 @@ class MainWindow(QMainWindow):
                 if not all_banks:
                     from PySide6.QtWidgets import QInputDialog
 
-                    items = [f"バンク {k}" for k in range(1, n_banks + 1)] + [
-                        "すべてのバンク(バンクごとにヒストグラムを追加)"
+                    items = [tr("バンク {k}", k=k) for k in range(1, n_banks + 1)] + [
+                        tr("すべてのバンク(バンクごとにヒストグラムを追加)")
                     ]
                     item, ok = QInputDialog.getItem(
                         self,
-                        "バンクの選択",
-                        f"このファイルには {n_banks} 個の BANK(Bruker ではレンジ)があります:",
+                        tr("バンクの選択"),
+                        tr(
+                            "このファイルには {n} 個の BANK(Bruker ではレンジ)があります:",
+                            n=n_banks,
+                        ),
                         items,
                         0,
                         False,
@@ -1051,18 +1131,26 @@ class MainWindow(QMainWindow):
         try:
             data = read_powder_data(path, **kwargs)
         except Exception as exc:
-            QMessageBox.critical(self, "読み込みエラー", f"データを読み込めませんでした:\n{exc}")
+            QMessageBox.critical(
+                self,
+                tr("読み込みエラー"),
+                tr("データを読み込めませんでした:\n{error}", error=exc),
+            )
             return False
         few = too_few_points_message(data, Path(path).name)
         if few:
             # 形式を読み違えて 2〜10 点のゴミになっているのを、そのまま精密化させない
-            QMessageBox.critical(self, "読み込みエラー", few)
+            QMessageBox.critical(self, tr("読み込みエラー"), few)
             return False
         n_scans = data.metadata.get("n_scans", 1)
         if bank is None and isinstance(n_scans, int) and n_scans > 1:
             self.log(
-                f"{Path(path).name} には {n_scans} 個のスキャンがあります。1 つ目を読みました"
-                "(XRDML の 2 つ目以降は、装置のソフトで別のファイルに書き出してください)"
+                tr(
+                    "{file} には {n} 個のスキャンがあります。1 つ目を読みました"
+                    "(XRDML の 2 つ目以降は、装置のソフトで別のファイルに書き出してください)",
+                    file=Path(path).name,
+                    n=n_scans,
+                )
             )
         self._remember_dir(path)
         if instrument is None and data.metadata.get("xunit") == "tof_us":
@@ -1071,7 +1159,7 @@ class MainWindow(QMainWindow):
             guess = _guess_tof_instrument(data.metadata)
             tdlg = TOFInstrumentDialog(guess, self, sample)
             if bank is not None:
-                tdlg.setWindowTitle(f"TOF 装置パラメータ(バンク {bank})")
+                tdlg.setWindowTitle(tr("TOF 装置パラメータ(バンク {bank})", bank=bank))
                 tdlg.bank = bank
             if tdlg.exec() != TOFInstrumentDialog.DialogCode.Accepted:
                 return False
@@ -1079,12 +1167,15 @@ class MainWindow(QMainWindow):
             sample = tdlg.result_sample()
         if instrument is None:
             dlg = InstrumentDialog(None, None, self)
-            dlg.setWindowTitle("このデータの装置と試料の設定")
+            dlg.setWindowTitle(tr("このデータの装置と試料の設定"))
             dlg.apply_hints(data.metadata)
             if data.metadata.get("target"):
                 self.log(
-                    f"ファイルから読み取り: ターゲット {data.metadata.get('target')}, "
-                    f"λ1 = {data.metadata.get('wavelength')} Å"
+                    tr(
+                        "ファイルから読み取り: ターゲット {target}, λ1 = {wavelength} Å",
+                        target=data.metadata.get("target"),
+                        wavelength=data.metadata.get("wavelength"),
+                    )
                 )
             if dlg.exec() != InstrumentDialog.DialogCode.Accepted:
                 return False
@@ -1096,26 +1187,46 @@ class MainWindow(QMainWindow):
             pc.scale = self._initial_scale(h)
         self.project.build_parameters()
         unit = " μs" if data.metadata.get("xunit") == "tof_us" else "°"
-        where = f" バンク {bank}" if bank is not None else ""
-        self.log(
-            f"データを読み込みました: {path}{where} "
-            f"({len(data)} 点, {data.x[0]:.3f}–{data.x[-1]:.3f}{unit})"
-        )
+        n, x0, x1 = len(data), data.x[0], data.x[-1]
+        if bank is not None:
+            loaded_msg = tr(
+                "データを読み込みました: {path} バンク {bank} ({n} 点, {x0:.3f}–{x1:.3f}{unit})",
+                path=path,
+                bank=bank,
+                n=n,
+                x0=x0,
+                x1=x1,
+                unit=unit,
+            )
+        else:
+            loaded_msg = tr(
+                "データを読み込みました: {path} ({n} 点, {x0:.3f}–{x1:.3f}{unit})",
+                path=path,
+                n=n,
+                x0=x0,
+                x1=x1,
+                unit=unit,
+            )
+        self.log(loaded_msg)
         n_bad = data.metadata.get("n_nonfinite")
         if isinstance(n_bad, int) and n_bad > 0:
             self.log(
-                f"  注意: 数値でない値(NaN / inf)の点が {n_bad} 点ありました。"
-                "その点は重み 0 にして、フィットにも R 因子にも使いません"
+                "  "
+                + tr(
+                    "注意: 数値でない値(NaN / inf)の点が {n} 点ありました。"
+                    "その点は重み 0 にして、フィットにも R 因子にも使いません",
+                    n=n_bad,
+                )
             )
         if data.metadata.get("decimal_comma"):
-            self.log("  小数点がカンマのファイルなので、カンマを小数点として読みました")
+            self.log("  " + tr("小数点がカンマのファイルなので、カンマを小数点として読みました"))
         self.mark_dirty()
         self._refresh_all()
         return True
 
     def load_pdf_data(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "PDF データ G(r) を読み込む", self._last_dir(), PDF_FILTER
+            self, tr("PDF データ G(r) を読み込む"), self._last_dir(), _pdf_filter()
         )
         if not path:
             return
@@ -1126,13 +1237,21 @@ class MainWindow(QMainWindow):
             data = read_pdf_data(path)
         except Exception as exc:
             QMessageBox.critical(
-                self, "読み込みエラー", f"PDF データを読み込めませんでした:\n{exc}"
+                self,
+                tr("読み込みエラー"),
+                tr("PDF データを読み込めませんでした:\n{error}", error=exc),
             )
             return
         self._remember_dir(path)
         if self.add_pdf_dataset(data, options):
             self.log(
-                f"PDF データを読み込みました: {path} ({len(data)} 点, r = {data.r[0]:.2f}〜{data.r[-1]:.2f} Å)"
+                tr(
+                    "PDF データを読み込みました: {path} ({n} 点, r = {r0:.2f}〜{r1:.2f} Å)",
+                    path=path,
+                    n=len(data),
+                    r0=data.r[0],
+                    r1=data.r[-1],
+                )
             )
 
     def add_pdf_dataset(self, data: PDFData, options: dict[str, object] | None = None) -> bool:
@@ -1193,11 +1312,11 @@ class MainWindow(QMainWindow):
                 "r_max": float(data.r[-1]),
             },
         )
-        self.log(f"I(Q) から G(r) を作ってプロジェクトに追加しました: {data.name}")
+        self.log(tr("I(Q) から G(r) を作ってプロジェクトに追加しました: {name}", name=data.name))
 
     def add_phase_from_cif(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "CIF から相を追加", self._last_dir(), CIF_FILTER
+            self, tr("CIF から相を追加"), self._last_dir(), _cif_filter()
         )
         if not path:
             return
@@ -1211,7 +1330,9 @@ class MainWindow(QMainWindow):
         try:
             st = read_structure(path, warnings=notes)
         except Exception as exc:
-            QMessageBox.critical(self, "読み込みエラー", f"CIF を読み込めませんでした:\n{exc}")
+            QMessageBox.critical(
+                self, tr("読み込みエラー"), tr("CIF を読み込めませんでした:\n{error}", error=exc)
+            )
             return False
         self._remember_dir(path)
         if name is None:
@@ -1221,27 +1342,38 @@ class MainWindow(QMainWindow):
                 return False
             name = dlg.value() or default
         if name in self.project.phases:
-            QMessageBox.warning(self, "重複", f"相 {name!r} はすでにあります")
+            QMessageBox.warning(self, tr("重複"), tr("相 {name!r} はすでにあります", name=name))
             return False
         try:
             self.project.add_phase(st, name=name)
         except ValueError as exc:
             # 相の名前に使えない文字(: * ? [ ])や予約語(bkg、h0 など)。以前は例外が漏れて
             # 「kaisetsu のエラー」になった(レビュー 2026-12-12 GM-14)
-            QMessageBox.critical(self, "相の追加", f"相を追加できませんでした:\n{exc}")
+            QMessageBox.critical(
+                self, tr("相の追加"), tr("相を追加できませんでした:\n{error}", error=exc)
+            )
             return False
         for h in self.project.histograms:
             h.contributions[name].scale = self._initial_scale(h)
         self.project.build_parameters()
         self.current_phase = name
-        self.log(f"相を追加しました: {name} ({st.spacegroup.hm}, {st.lattice})")
+        self.log(
+            tr(
+                "相を追加しました: {name} ({sg}, {lattice})",
+                name=name,
+                sg=st.spacegroup.hm,
+                lattice=st.lattice,
+            )
+        )
         for note in notes:
-            self.log("  注意: " + note)
+            self.log("  " + tr("注意: {note}", note=note))
         if notes:
             # 原点選択の推定、分数座標の解釈、特殊位置への乗せ直し、多重度の不一致など
             self._inform(
-                "CIF の読み込みで注意があります",
-                "\n\n".join(notes) + "\n\n組成や多重度が論文と違うときは、ここを確認してください。",
+                tr("CIF の読み込みで注意があります"),
+                "\n\n".join(notes)
+                + "\n\n"
+                + tr("組成や多重度が論文と違うときは、ここを確認してください。"),
             )
         self.mark_dirty()
         self._refresh_all()
@@ -1267,7 +1399,7 @@ class MainWindow(QMainWindow):
 
     def edit_background(self) -> None:
         if not self.project.histograms:
-            QMessageBox.information(self, "背景", "先に回折データを読み込んでください")
+            QMessageBox.information(self, tr("背景"), tr("先に回折データを読み込んでください"))
             return
         h = self.project.histograms[self.current_hist]
         dlg = BackgroundDialog(
@@ -1302,28 +1434,30 @@ class MainWindow(QMainWindow):
                 i = int(np.clip(np.searchsorted(h.data.x, c), 0, len(h.data.x) - 1))
                 height = max(float(h.data.y[i] - h.background(h.data.x[i])), 0.0) * 0.5
                 self.project.add_hump(self.current_hist, c, fwhm, height)
-        label = "固定点補間" if kind == "points" else "Chebyshev"
-        self.log(
-            f"背景を {label} {n_terms} 項にしました"
-            + ("(観測から推定し直し)" if estimate else "(係数は引き継ぎ)")
-            + (f"、ハンプ {n_humps} 個" if n_humps else "")
-        )
+        label = tr("固定点補間") if kind == "points" else "Chebyshev"
+        how = tr("観測から推定し直し") if estimate else tr("係数は引き継ぎ")
+        text = tr("背景を {label} {n} 項にしました({how})", label=label, n=n_terms, how=how)
+        if n_humps:
+            text += tr("、ハンプ {n} 個", n=n_humps)
+        self.log(text)
         self.mark_dirty()
         self._refresh_all()
 
     def edit_isotopes(self) -> None:
         """中性子の同位体を選ぶ(散乱長を同位体の値にする。実データでの確認 2026-12-12)。"""
         if not self.project.histograms:
-            QMessageBox.information(self, "同位体", "先に回折データを読み込んでください")
+            QMessageBox.information(self, tr("同位体"), tr("先に回折データを読み込んでください"))
             return
         h = self.project.histograms[self.current_hist]
         if not h.is_neutron:
             QMessageBox.information(
-                self, "同位体", "同位体の選択は中性子のデータで使います(X 線は元素で決まります)"
+                self,
+                tr("同位体"),
+                tr("同位体の選択は中性子のデータで使います(X 線は元素で決まります)"),
             )
             return
         if not h.contributions:
-            QMessageBox.information(self, "同位体", "先に CIF から相を追加してください")
+            QMessageBox.information(self, tr("同位体"), tr("先に CIF から相を追加してください"))
             return
         from kaisetsu.crystal.atoms import normalize_species, split_species
         from kaisetsu.gui.isotope_dialog import IsotopeDialog
@@ -1346,14 +1480,14 @@ class MainWindow(QMainWindow):
         h.isotopes = sel
         h.result = None
         self.project.last_fit = None  # 天然の散乱長での精密化の診断・esd は使えない
-        what = "、".join(f"{el} → {iso}" for el, iso in sel.items()) or "すべて天然"
-        self.log(f"h{self.current_hist}: 中性子の同位体を {what} にしました")
+        what = tr("、").join(f"{el} → {iso}" for el, iso in sel.items()) or tr("すべて天然")
+        self.log(tr("h{i}: 中性子の同位体を {what} にしました", i=self.current_hist, what=what))
         self.mark_dirty()
         self._refresh_all()
 
     def edit_instrument(self) -> None:
         if not self.project.histograms:
-            QMessageBox.information(self, "装置", "先に回折データを読み込んでください")
+            QMessageBox.information(self, tr("装置"), tr("先に回折データを読み込んでください"))
             return
         h = self.project.histograms[self.current_hist]
         if isinstance(h.instrument, TOFInstrument):
@@ -1365,12 +1499,12 @@ class MainWindow(QMainWindow):
             tinst, tsmp = tdlg.result_instrument(), tdlg.result_sample()
             if tinst == h.instrument and tsmp == h.sample:
                 # 開いて OK を押しただけ(CW と同じ。レビュー 2026-10-18 H5)
-                self.log("装置パラメータは変更なし")
+                self.log(tr("装置パラメータは変更なし"))
                 return
             h.instrument = tinst
             h.sample = tsmp
             self.project.build_parameters()
-            self.log("TOF 装置パラメータを更新しました")
+            self.log(tr("TOF 装置パラメータを更新しました"))
             self.mark_dirty()
             self._refresh_all()
             return
@@ -1380,19 +1514,21 @@ class MainWindow(QMainWindow):
         inst, smp = dlg.result_instrument()
         if inst == h.instrument and smp == h.sample:
             # 開いて OK を押しただけ: 書き戻すと精密化した値が表示桁に丸まり esd も消える
-            self.log("装置パラメータは変更なし")
+            self.log(tr("装置パラメータは変更なし"))
             return
         h.instrument = inst
         h.sample = smp
         self.project.build_parameters()
-        self.log("装置パラメータを更新しました")
+        self.log(tr("装置パラメータを更新しました"))
         self.mark_dirty()
         self._refresh_all()
 
     def edit_range(self) -> None:
         """データ範囲と除外領域を数値で編集する。"""
         if not self.project.histograms:
-            QMessageBox.information(self, "データ範囲", "先に回折データを読み込んでください")
+            QMessageBox.information(
+                self, tr("データ範囲"), tr("先に回折データを読み込んでください")
+            )
             return
         from kaisetsu.gui.range_dialog import RangeDialog
 
@@ -1408,10 +1544,19 @@ class MainWindow(QMainWindow):
             return
         self.project.set_range(i, x_min, x_max)
         h.set_excluded(ranges)
-        self.log(
-            f"h{i}: 範囲 {x_min:g}〜{x_max:g}、除外領域 "
-            + ("、".join(f"{a:g}〜{b:g}" for a, b in h.excluded) or "なし")
-        )
+        if h.excluded:
+            regions = tr("、").join(tr("{lo:g}〜{hi:g}", lo=a, hi=b) for a, b in h.excluded)
+            self.log(
+                tr(
+                    "h{i}: 範囲 {lo:g}〜{hi:g}、除外領域 {regions}",
+                    i=i,
+                    lo=x_min,
+                    hi=x_max,
+                    regions=regions,
+                )
+            )
+        else:
+            self.log(tr("h{i}: 範囲 {lo:g}〜{hi:g}、除外領域 なし", i=i, lo=x_min, hi=x_max))
         self.mark_dirty()
         self._refresh_all()
 
@@ -1420,12 +1565,10 @@ class MainWindow(QMainWindow):
         if flag == bool(self.project.penalize_negative_widths):
             return
         self.project.penalize_negative_widths = flag
-        self.log(
-            "ピーク幅が負にならない拘束を"
-            + ("有効" if flag else "無効")
-            + "にしました"
-            + ("(次の精密化から)" if flag else "")
-        )
+        if flag:
+            self.log(tr("ピーク幅が負にならない拘束を有効にしました(次の精密化から)"))
+        else:
+            self.log(tr("ピーク幅が負にならない拘束を無効にしました"))
         self.mark_dirty()
 
     def _range_keeps_points(
@@ -1449,9 +1592,13 @@ class MainWindow(QMainWindow):
             return True
         QMessageBox.warning(
             self,
-            "データ範囲",
-            f"この設定ではフィットに使える点が {n} 点しか残りません(最低 {minimum} 点)。"
-            "範囲か除外領域を見直してください。",
+            tr("データ範囲"),
+            tr(
+                "この設定ではフィットに使える点が {n} 点しか残りません(最低 {minimum} 点)。"
+                "範囲か除外領域を見直してください。",
+                n=n,
+                minimum=minimum,
+            ),
         )
         return False
 
@@ -1470,7 +1617,9 @@ class MainWindow(QMainWindow):
         if not self._range_keeps_points(h, h.x_min, h.x_max, [*h.excluded, (lo, hi)]):
             return
         h.set_excluded([*h.excluded, (lo, hi)])
-        self.log(f"h{i}: {lo:.3f}〜{hi:.3f} を除外しました(帯の右クリックで解除)")
+        self.log(
+            tr("h{i}: {lo:.3f}〜{hi:.3f} を除外しました(帯の右クリックで解除)", i=i, lo=lo, hi=hi)
+        )
         self.mark_dirty()
         self._refresh_plot()
 
@@ -1486,7 +1635,7 @@ class MainWindow(QMainWindow):
 
     def edit_phase(self) -> None:
         if not self.project.phases:
-            QMessageBox.information(self, "相の設定", "先に CIF から相を追加してください")
+            QMessageBox.information(self, tr("相の設定"), tr("先に CIF から相を追加してください"))
             return
         from kaisetsu.gui.phase_dialog import PhaseDialog
 
@@ -1514,7 +1663,7 @@ class MainWindow(QMainWindow):
         self._refresh_structure()  # 表で直した座標を 3D 表示にも反映する
         if self.project.phases and (self.project.histograms or self.project.pdf_datasets):
             rf = self.project.rfactors()["total"]
-            self.log(f"計算: {rf}")
+            self.log(tr("計算: {rf}", rf=rf))
 
     def fix_all(self) -> None:
         if self._running:
@@ -1528,15 +1677,18 @@ class MainWindow(QMainWindow):
         if self._undo_values is None:
             return
         if self._running:
-            QMessageBox.information(self, "戻す", "精密化の実行中は戻せません(Esc で中止)")
+            QMessageBox.information(self, tr("戻す"), tr("精密化の実行中は戻せません(Esc で中止)"))
             return
         current = UndoState.capture(self.project)
         # 値だけでなく Kα2 の比とハンプも戻す(標準手順が変える。レビュー 2026-12-12 GM-3)
         names = self._undo_values.restore(self.project)
         self._undo_values = current
         self.log(
-            f"直前の精密化の前の値に戻しました({len(names)} 個)。"
-            "もう一度「直前の精密化の前に戻す」を選ぶと、戻す前の値に戻ります"
+            tr(
+                "直前の精密化の前の値に戻しました({n} 個)。"
+                "もう一度「直前の精密化の前に戻す」を選ぶと、戻す前の値に戻ります",
+                n=len(names),
+            )
         )
         self.mark_dirty()
         self._after_restore()
@@ -1546,14 +1698,16 @@ class MainWindow(QMainWindow):
         if not any(True for _ in self.project.params):
             return
         if self._running:
-            QMessageBox.information(self, "戻す", "精密化の実行中は戻せません(Esc で中止)")
+            QMessageBox.information(self, tr("戻す"), tr("精密化の実行中は戻せません(Esc で中止)"))
             return
         if confirm:
             ans = QMessageBox.question(
                 self,
-                "初期値に戻す",
-                "すべてのパラメータを初期値(データ・CIF を読み込んだときの値)に戻します。\n"
-                "精密化の結果は失われます(Ctrl+Z で戻す前の値に戻せます)。よろしいですか?",
+                tr("初期値に戻す"),
+                tr(
+                    "すべてのパラメータを初期値(データ・CIF を読み込んだときの値)に戻します。\n"
+                    "精密化の結果は失われます(Ctrl+Z で戻す前の値に戻せます)。よろしいですか?"
+                ),
             )
             if ans != QMessageBox.StandardButton.Yes:
                 return
@@ -1561,7 +1715,10 @@ class MainWindow(QMainWindow):
         self.act_undo.setEnabled(True)
         names = self.project.reset_to_initial()
         self.log(
-            f"すべてのパラメータを初期値に戻しました({len(names)} 個)。Ctrl+Z で戻す前の値に戻せます"
+            tr(
+                "すべてのパラメータを初期値に戻しました({n} 個)。Ctrl+Z で戻す前の値に戻せます",
+                n=len(names),
+            )
         )
         self.mark_dirty()
         self._after_restore()
@@ -1580,7 +1737,10 @@ class MainWindow(QMainWindow):
         self.act_undo.setEnabled(True)
         done = self.project.reset_to_initial(names)
         self.log(
-            f"表示中の {len(done)} 個のパラメータを初期値に戻しました(Ctrl+Z で戻す前に戻せます)"
+            tr(
+                "表示中の {n} 個のパラメータを初期値に戻しました(Ctrl+Z で戻す前に戻せます)",
+                n=len(done),
+            )
         )
         self.mark_dirty()
         self._after_restore()
@@ -1591,14 +1751,17 @@ class MainWindow(QMainWindow):
         self._refresh_structure()
         if self.project.phases and (self.project.histograms or self.project.pdf_datasets):
             rf = self.project.rfactors()["total"]
-            self.log(f"計算: {rf}")
+            self.log(tr("計算: {rf}", rf=rf))
 
     def refine(self) -> None:
         if not self.project.params.free():
             QMessageBox.information(
                 self,
-                "精密化",
-                "精密化するパラメータが選ばれていません。\n表の「精密化」列にチェックを入れるか、標準の手順を使ってください。",
+                tr("精密化"),
+                tr(
+                    "精密化するパラメータが選ばれていません。\n"
+                    "表の「精密化」列にチェックを入れるか、標準の手順を使ってください。"
+                ),
             )
             return
         self._start_worker(RefineWorker(self.project, None, max_cycles=20))
@@ -1629,34 +1792,46 @@ class MainWindow(QMainWindow):
 
     def _start_worker(self, worker: RefineWorker) -> None:
         if self._running or (self._thread is not None and self._thread.isRunning()):
-            QMessageBox.information(self, "精密化", "すでに精密化が実行中です")
+            QMessageBox.information(self, tr("精密化"), tr("すでに精密化が実行中です"))
             return
         self._worker = worker
         self._undo_values = UndoState.capture(self.project)
         self._thread = RefineThread(worker, self)
         worker.progress.connect(self.log)
         worker.iteration.connect(self._on_iteration)
-        worker.step_started.connect(self.history_plot.mark_step)
+        worker.step_started.connect(self._on_step_started)
         worker.finished.connect(self._on_refine_finished)
         self._set_running(True)
-        self.progress_label.setText("精密化中…")
+        self.progress_label.setText(tr("精密化中…"))
         self.progress_bar.show()
         self.history_plot.clear()
         self.history_dock.show()
         n_free = len(self.project.params.free())
         if worker.recipe is None:
-            self.log(
-                f"精密化を開始({n_free} 変数): "
-                + ", ".join(self.project.params.free_names()[:12])
-                + (" …" if n_free > 12 else "")
-            )
+            names = ", ".join(self.project.params.free_names()[:12]) + (" …" if n_free > 12 else "")
+            self.log(tr("精密化を開始({n} 変数): {names}", n=n_free, names=names))
         else:
-            self.log(f"手順 '{worker.recipe.name}' で精密化を開始({len(worker.recipe.steps)} 段階)")
+            self.log(
+                tr(
+                    "手順 '{name}' で精密化を開始({n} 段階)",
+                    name=tr(worker.recipe.name),
+                    n=len(worker.recipe.steps),
+                )
+            )
         self._thread.start()
+
+    def _on_step_started(self, name: str) -> None:
+        """レシピの段階が始まった: χ² の推移に区切りを入れる(段階名は表示の言語で)。
+
+        段階名は手順の中の識別子でもあるので、ワーカーはそのまま送り、表示するところで訳す。
+        """
+        self.history_plot.mark_step(tr(name))
 
     def _on_iteration(self, iteration: int, chi2: float, curves: object) -> None:
         if not self._close_requested:
-            self.progress_label.setText(f"精密化中: 反復 {iteration}  χ² = {chi2:.3f}")
+            self.progress_label.setText(
+                tr("精密化中: 反復 {iteration}  χ² = {chi2:.3f}", iteration=iteration, chi2=chi2)
+            )
         self.history_plot.append(chi2)
         try:
             if not isinstance(curves, dict):
@@ -1680,7 +1855,7 @@ class MainWindow(QMainWindow):
     def stop_refine(self) -> None:
         if self._worker is not None:
             self._worker.cancel()
-            self.log("中止を要求しました(現在の反復が終わると止まります)")
+            self.log(tr("中止を要求しました(現在の反復が終わると止まります)"))
 
     def _on_refine_finished(self, ok: bool, message: str) -> None:
         self.log(message)
@@ -1702,20 +1877,25 @@ class MainWindow(QMainWindow):
         if ok and self.project.last_fit is not None:
             hc = self.project.last_fit.high_correlations(0.95)
             if hc:
+                pairs = "; ".join(f"{a}–{b} ({c:+.2f})" for a, b, c in hc[:5])
                 self.log(
-                    "注意: 強く相関するパラメータがあります(片方を固定することを検討): "
-                    + "; ".join(f"{a}–{b} ({c:+.2f})" for a, b, c in hc[:5])
+                    tr(
+                        "注意: 強く相関するパラメータがあります(片方を固定することを検討): {pairs}",
+                        pairs=pairs,
+                    )
                 )
             for note in self.project.diagnostics():
                 if note in message:
                     continue  # 未収束の注意は「完了」の 2 行目に出ている
-                self.log("注意: " + note)
+                self.log(tr("注意: {note}", note=note))
 
     def open_residual_dialog(self) -> None:
         """残差の点検(未同定ピーク・こぶの候補)。"""
         if not (self.project.phases and self.project.histograms):
             QMessageBox.information(
-                self, tr("残差の点検"), "先に粉末データと相を読み込み、計算か精密化をしてください"
+                self,
+                tr("残差の点検"),
+                tr("先に粉末データと相を読み込み、計算か精密化をしてください"),
             )
             return
         from kaisetsu.gui.residual_dialog import ResidualDialog
@@ -1730,17 +1910,19 @@ class MainWindow(QMainWindow):
             # 要約はパターンを計算し直す。実行中はワーカーと同じ Project を触らない(このアクションだけ
             # 実行中のガードから漏れていて、numba の構成によってはプロセスが終了した。
             # レビュー 2026-12-12 GM-4)
-            self._inform("結果の要約", "精密化の実行中は表示できません(終わってから開いてください)")
+            self._inform(
+                tr("結果の要約"), tr("精密化の実行中は表示できません(終わってから開いてください)")
+            )
             return
         text = self.project.summary()
         notes = self.project.diagnostics()
         if notes:
-            text += "\n\n注意:\n" + "\n".join(f"- {n}" for n in notes)
+            text += "\n\n" + tr("注意:") + "\n" + "\n".join(f"- {n}" for n in notes)
         self.log(text)
         # QMessageBox は中身に合わせて伸びるだけでスクロールしない。パラメータが 60 個あると
         # 高さ 1000 px を超え、ノート PC では OK ボタンが画面の外に出た。スクロールする窓にする
         dlg = QDialog(self)
-        dlg.setWindowTitle("結果の要約")
+        dlg.setWindowTitle(tr("結果の要約"))
         lay = QVBoxLayout(dlg)
         view = QPlainTextEdit()
         view.setReadOnly(True)
@@ -1757,11 +1939,11 @@ class MainWindow(QMainWindow):
     def run_mem(self) -> None:
         if not (self.project.phases and self.project.histograms):
             QMessageBox.information(
-                self, "MEM", "先に粉末データと相を読み込み、Rietveld 精密化を行ってください"
+                self, "MEM", tr("先に粉末データと相を読み込み、Rietveld 精密化を行ってください")
             )
             return
         if self._running:
-            QMessageBox.information(self, "MEM", "精密化の実行中は使えません(Esc で中止)")
+            QMessageBox.information(self, "MEM", tr("精密化の実行中は使えません(Esc で中止)"))
             return
         from kaisetsu.gui.mem_dialog import MEMDialog
 
@@ -1774,12 +1956,14 @@ class MainWindow(QMainWindow):
     def run_sequence(self) -> None:
         if not (self.project.phases and self.project.histograms):
             QMessageBox.information(
-                self, tr("連続データを順に精密化"), "先に 1 つ目のデータで精密化しておいてください"
+                self,
+                tr("連続データを順に精密化"),
+                tr("先に 1 つ目のデータで精密化しておいてください"),
             )
             return
         if self._running:
             QMessageBox.information(
-                self, tr("連続データを順に精密化"), "精密化の実行中は使えません(Esc で中止)"
+                self, tr("連続データを順に精密化"), tr("精密化の実行中は使えません(Esc で中止)")
             )
             return
         from kaisetsu.gui.sequence_dialog import SequenceDialog
@@ -1792,7 +1976,7 @@ class MainWindow(QMainWindow):
 
     def _adopt_sequence_result(self, project: Project) -> bool:
         """逐次精密化の「結果をメインに反映」。未保存の確認でやめたら False(ダイアログが知らせる)。"""
-        return self.adopt_project(project, source="逐次精密化の最後のデータ")
+        return self.adopt_project(project, source=tr("逐次精密化の最後のデータ"))
 
     # ------------------------------------------------------------------
     # ウィザード
@@ -1834,19 +2018,21 @@ class MainWindow(QMainWindow):
     def show_naming_help(self) -> None:
         QMessageBox.information(
             self,
-            "パラメータ名の規則",
-            "相:cell:a|b|c|alpha|beta|gamma … 格子定数\n"
-            "相:サイト:x|y|z … 分率座標(特殊位置の拘束は自動)\n"
-            "相:サイト:occ … 占有率、相:サイト:uiso … 等方性変位パラメータ(異方性は u11〜u23)\n"
-            "h0:inst:zero|u|v|w|x|y|sh_l|pol … 装置(h0 は 1 番目のデータ。詳細: p, z)\n"
-            "h0:sample:displacement|transparency|rough_a|disp_x|disp_y|mu_r … 試料(詳細: rough_b)\n"
-            "h0:bkg:0,1,2,… … 背景(Chebyshev 係数)\n"
-            "h0:相:scale|md_r|size|strain|ext … スケール、選択配向、サイズ、歪み、Sabine 消衰\n"
-            "h0:相:size_ax … 一軸異方的サイズの軸方向成分、h0:相:S_HKL … Stephens 異方的歪み\n"
-            "h0:相:sh2_1,sh4_1,… … 球面調和関数の集合組織(相の設定で有効にしたとき)\n"
-            "g0:pdf:scale|qdamp|qbroad … PDF データセット(g0 は 1 番目の G(r))\n"
-            "g0:相:scale|delta1|delta2|sratio|spdiameter … 相の PDF パラメータ\n\n"
-            "絞り込み欄では * と ? が使えます(例: *:cell:*, h0:inst:[uvw])。",
+            tr("パラメータ名の規則"),
+            tr(
+                "相:cell:a|b|c|alpha|beta|gamma … 格子定数\n"
+                "相:サイト:x|y|z … 分率座標(特殊位置の拘束は自動)\n"
+                "相:サイト:occ … 占有率、相:サイト:uiso … 等方性変位パラメータ(異方性は u11〜u23)\n"
+                "h0:inst:zero|u|v|w|x|y|sh_l|pol … 装置(h0 は 1 番目のデータ。詳細: p, z)\n"
+                "h0:sample:displacement|transparency|rough_a|disp_x|disp_y|mu_r … 試料(詳細: rough_b)\n"
+                "h0:bkg:0,1,2,… … 背景(Chebyshev 係数)\n"
+                "h0:相:scale|md_r|size|strain|ext … スケール、選択配向、サイズ、歪み、Sabine 消衰\n"
+                "h0:相:size_ax … 一軸異方的サイズの軸方向成分、h0:相:S_HKL … Stephens 異方的歪み\n"
+                "h0:相:sh2_1,sh4_1,… … 球面調和関数の集合組織(相の設定で有効にしたとき)\n"
+                "g0:pdf:scale|qdamp|qbroad … PDF データセット(g0 は 1 番目の G(r))\n"
+                "g0:相:scale|delta1|delta2|sratio|spdiameter … 相の PDF パラメータ\n\n"
+                "絞り込み欄では * と ? が使えます(例: *:cell:*, h0:inst:[uvw])。"
+            ),
         )
 
     def check_for_updates(self) -> None:
@@ -1856,10 +2042,14 @@ class MainWindow(QMainWindow):
     def show_about(self) -> None:
         QMessageBox.about(
             self,
-            "kaisetsu について",
-            f"kaisetsu {__version__}\n初心者向け・日本語対応の粉末回折解析プログラム(Rietveld / PDF / MEM)。\n\n"
-            "計算の検証は GSAS-II 5.7.4(Rietveld)と diffpy.pdffit2 1.6.0(PDF)と突き合わせています"
-            "(docs/validation/)。",
+            tr("kaisetsu について"),
+            tr(
+                "kaisetsu {version}\n"
+                "初心者向け・日本語対応の粉末回折解析プログラム(Rietveld / PDF / MEM)。\n\n"
+                "計算の検証は GSAS-II 5.7.4(Rietveld)と diffpy.pdffit2 1.6.0(PDF)と突き合わせています"
+                "(docs/validation/)。",
+                version=__version__,
+            ),
         )
 
     # ------------------------------------------------------------------
@@ -1878,7 +2068,7 @@ class MainWindow(QMainWindow):
         if self._running or not self._confirm_discard():
             return False
         self._install_project(project, path=None, dirty=True, clear_log=True)
-        self.log(f"プロジェクトを開きました: {source or project.name}")
+        self.log(tr("プロジェクトを開きました: {path}", path=source or project.name))
         for line in project.log[-20:]:
             self.log("  " + line)
         return True
@@ -1905,9 +2095,9 @@ class MainWindow(QMainWindow):
         box = QMessageBox(self)
         box.setWindowTitle(tr("確認"))
         box.setIcon(QMessageBox.Icon.Warning)
-        box.setText("プロジェクトに保存していない変更があります。")
+        box.setText(tr("プロジェクトに保存していない変更があります。"))
         box.setInformativeText(
-            "保存しますか?(保存しないと精密化の結果や読み込んだデータは失われます)"
+            tr("保存しますか?(保存しないと精密化の結果や読み込んだデータは失われます)")
         )
         box.setStandardButtons(
             QMessageBox.StandardButton.Save
@@ -1966,9 +2156,9 @@ class MainWindow(QMainWindow):
         if self._running:
             if self._worker is not None and not self._close_requested:
                 self._worker.cancel()
-                self.log("閉じる前に精密化を中止します(現在の反復が終わると止まります)")
+                self.log(tr("閉じる前に精密化を中止します(現在の反復が終わると止まります)"))
             self._close_requested = True
-            self.progress_label.setText("中止を待っています…")
+            self.progress_label.setText(tr("中止を待っています…"))
             event.ignore()
             return
         if not self._confirm_discard():

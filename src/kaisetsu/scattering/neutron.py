@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 
 from kaisetsu.crystal.atoms import normalize_species, split_species
+from kaisetsu.i18n import tr
 from kaisetsu.scattering.tables import SEARS1992
 from kaisetsu.scattering.tables.isotopes import SEARS1992_ISOTOPES
 
@@ -52,7 +53,7 @@ class NeutronScatteringLengths:
         el, _ = split_species(key)
         if el in SEARS1992:
             return el
-        raise KeyError(f"中性子散乱長テーブルに {species!r} がありません")
+        raise KeyError(tr("中性子散乱長テーブルに {species!r} がありません", species=species))
 
     def scattering_length(self, species: str) -> complex:
         """束縛コヒーレント散乱長 b_c [fm](複素数。吸収の強い核種では虚部あり)。"""

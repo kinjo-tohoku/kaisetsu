@@ -36,6 +36,7 @@ import numpy as np
 import numpy.typing as npt
 
 from kaisetsu.crystal.structure import ExpandedAtoms, Structure
+from kaisetsu.i18n import tr
 from kaisetsu.scattering.neutron import NeutronScatteringLengths
 from kaisetsu.scattering.xray import XrayScatteringFactors
 
@@ -108,7 +109,9 @@ def scattering_lengths(species: Sequence[str], radiation: str) -> FloatArray:
     if radiation == "xray":
         xt = XrayScatteringFactors()
         return np.array([float(xt.f0(sp, 0.0)) for sp in species], dtype=np.float64)
-    raise ValueError(f"radiation は 'xray' か 'neutron' です: {radiation!r}")
+    raise ValueError(
+        tr("radiation は 'xray' か 'neutron' です: {radiation!r}", radiation=radiation)
+    )
 
 
 def cartesian_adps(structure: Structure, expanded: ExpandedAtoms | None = None) -> FloatArray:
@@ -155,7 +158,7 @@ def pair_distribution(
     n_atoms = float(np.sum(occ))
     b_mean = float(np.sum(occ * b_atom) / n_atoms) if n_atoms > 0 else 1.0
     if abs(b_mean) < 1e-12:
-        raise ValueError("平均散乱長が 0 です。PDF の規格化ができません")
+        raise ValueError(tr("平均散乱長が 0 です。PDF の規格化ができません"))
     u_cart = cartesian_adps(structure, ex)
 
     rec = lat.reciprocal
@@ -333,7 +336,7 @@ def calculate_pdf(
     """
     ra = np.asarray(r, dtype=np.float64).ravel()
     if ra.size == 0:
-        raise ValueError("r が空です")
+        raise ValueError(tr("r が空です"))
     r_max = float(ra[-1])
     dr = min(dr_fine, float(np.min(np.diff(ra))) if ra.size > 1 else dr_fine)
     n_fine = math.ceil((r_max + pad) / dr) + 1

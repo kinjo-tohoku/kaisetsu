@@ -44,6 +44,7 @@ import numpy as np
 import numpy.typing as npt
 
 from kaisetsu.errors import PatternSizeError
+from kaisetsu.i18n import tr
 from kaisetsu.pattern.calculator import (
     MAX_WINDOW_POINTS,
     PatternResult,
@@ -197,12 +198,16 @@ class TOFInstrument:
         vals = read_instprm_lines(p, bank)
         if "T" not in vals.get("Type", ""):
             raise ValueError(
-                f"{p.name}: TOF の装置パラメータではありません(Type {vals.get('Type')})"
+                tr(
+                    "{name}: TOF の装置パラメータではありません(Type {type})",
+                    name=p.name,
+                    type=vals.get("Type"),
+                )
             )
         inst = cls.from_gsas2({k: _num(v) for k, v in vals.items() if _is_num(v)})
         if inst.difc <= 0.0:
             # difC が無い・0 だと d と TOF の換算ができず、計算パターンが全部 0 になる
-            raise ValueError(f"{p.name}: difC がありません(または 0 以下です)")
+            raise ValueError(tr("{name}: difC がありません(または 0 以下です)", name=p.name))
         return inst
 
     @classmethod
@@ -225,11 +230,13 @@ class TOFInstrument:
         p = Path(path)
         z = parse_zdiffractometer(p)
         if not z.is_tof:
-            kind = z.method or "種類不明"
-            raise ValueError(f"{p.name}: TOF の装置ファイルではありません({kind})")
+            kind = z.method or tr("種類不明")
+            raise ValueError(
+                tr("{name}: TOF の装置ファイルではありません({kind})", name=p.name, kind=kind)
+            )
         c = z.conversion
         if len(c) < 2 or c[1] <= 0:
-            raise ValueError(f"{p.name}: [Conversion parameters](DIFC)が読めません")
+            raise ValueError(tr("{name}: [Conversion parameters](DIFC)が読めません", name=p.name))
         prof = z.profile("Type0m", "Type0", "Type1")
         # Type0 / Type1 は "sigma square 0" のような名前なので Type0m の名前に揃える
         prof = {

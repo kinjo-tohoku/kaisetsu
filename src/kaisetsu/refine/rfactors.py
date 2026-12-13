@@ -19,6 +19,8 @@ from dataclasses import dataclass
 import numpy as np
 import numpy.typing as npt
 
+from kaisetsu.i18n import tr
+
 FloatArray = npt.NDArray[np.float64]
 
 
@@ -44,8 +46,10 @@ class RFactors:
         )
         if np.isfinite(self.rp_bkg) and np.isfinite(self.rwp_bkg):
             # PDF の G(r) には背景が無いので出さない(以前は「Rp' = nan%」と出た)
-            text += (
-                f"  (背景差引: Rp' = {100 * self.rp_bkg:.3f}%  Rwp' = {100 * self.rwp_bkg:.3f}%)"
+            text += "  " + tr(
+                "(背景差引: Rp' = {rp:.3f}%  Rwp' = {rwp:.3f}%)",
+                rp=100 * self.rp_bkg,
+                rwp=100 * self.rwp_bkg,
             )
         return text
 

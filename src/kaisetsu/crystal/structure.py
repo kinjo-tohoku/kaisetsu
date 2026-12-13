@@ -16,6 +16,7 @@ import numpy.typing as npt
 from kaisetsu.crystal.atoms import AtomSite
 from kaisetsu.crystal.lattice import Lattice
 from kaisetsu.crystal.spacegroup import DISTANCE_TOL, SpaceGroup
+from kaisetsu.i18n import tr
 
 AVOGADRO = 6.02214076e23  # 1/mol
 
@@ -77,14 +78,16 @@ class Structure:
         self.name = name
         labels = [s.label for s in self.sites]
         if len(set(labels)) != len(labels):
-            raise ValueError("原子サイトのラベルが重複しています: " + ", ".join(labels))
+            raise ValueError(
+                tr("原子サイトのラベルが重複しています: {labels}", labels=", ".join(labels))
+            )
 
     # ------------------------------------------------------------------
     @classmethod
     def from_cif(
         cls, path: str, block: str | None = None, *, warnings: list[str] | None = None
     ) -> Structure:
-        """CIF から読む。warnings にリストを渡すと読み込み時の注意(日本語)を受け取れる。"""
+        """CIF から読む。warnings にリストを渡すと読み込み時の注意(表示の言語)を受け取れる。"""
         from kaisetsu.crystal.cif import read_structure
 
         return read_structure(path, block, warnings=warnings)
@@ -98,7 +101,7 @@ class Structure:
         for s in self.sites:
             if s.label == label:
                 return s
-        raise KeyError(f"サイト {label!r} はありません")
+        raise KeyError(tr("サイト {label!r} はありません", label=label))
 
     def multiplicities(self, tol: float = DISTANCE_TOL) -> IntArray:
         """各サイトの多重度。同じ位置の判定は直交座標の距離 tol [Å] で行う。"""

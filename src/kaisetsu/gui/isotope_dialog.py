@@ -53,9 +53,12 @@ class IsotopeDialog(QDialog):
             if not isos:
                 continue
             cb = QComboBox()
-            cb.addItem(tr("天然") + f"({_fmt_b(table.scattering_length(el))})", "")
+            # 「名前(散乱長)」の括弧と空白は言語で違う(英語は "Natural (5.30 fm)"、中国語は全角)
+            cb.addItem(
+                tr("{name}({b})", name=tr("天然"), b=_fmt_b(table.scattering_length(el))), ""
+            )
             for iso in isos:
-                cb.addItem(f"{iso}({_fmt_b(table.scattering_length(iso))})", iso)
+                cb.addItem(tr("{name}({b})", name=iso, b=_fmt_b(table.scattering_length(iso))), iso)
             idx = cb.findData(current.get(el, ""))
             cb.setCurrentIndex(max(idx, 0))
             form.addRow(el, cb)

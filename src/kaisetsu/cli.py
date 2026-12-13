@@ -22,6 +22,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from kaisetsu import __version__
+from kaisetsu.i18n import tr
 
 PROJECT_SUFFIX = ".kaisetsu.json"
 
@@ -52,18 +53,27 @@ def _report(project: object, quiet: bool) -> None:
     for i, g in enumerate(project.pdf_datasets):
         print(f"g{i} ({g.name}): {rf[f'g{i}']}")
     if len(project.histograms) > 1 and "total" in rf:
-        print(f"全体: {rf['total']}")
+        print(tr("全体: {rf}", rf=rf["total"]))
     for i, h in enumerate(project.histograms):
         for name in h.contributions:
             rep = project.reflection_report(i, name)
             print(f"  {name}: R_B = {100 * rep.r_bragg:.2f}%  R_F = {100 * rep.r_f:.2f}%")
     for name, ph in project.phases.items():
         ph.sync()
-        print(f"相 {name}: {ph.structure.spacegroup.symbol}, {ph.structure.lattice}")
-    unconverged = convergence_note(project.last_fit).removeprefix("注意: ")
+        print(
+            tr(
+                "相 {name}: {spacegroup}, {lattice}",
+                name=name,
+                spacegroup=ph.structure.spacegroup.symbol,
+                lattice=ph.structure.lattice,
+            )
+        )
+    # 未収束の注意は --quiet でも出す。diagnostics() は接頭辞「注意: 」の無い形
+    # (prefix=False)で入れるので、同じ形と比べる(訳した文から日本語の接頭辞は外せない)
+    unconverged = convergence_note(project.last_fit, prefix=False)
     for note in project.diagnostics():
         if not quiet or note == unconverged:
-            print(f"注意: {note}")
+            print(tr("注意: {note}", note=note))
 
 
 def _save_outputs(project: object, args: argparse.Namespace) -> None:
@@ -79,42 +89,58 @@ def _save_outputs(project: object, args: argparse.Namespace) -> None:
     if args.csv:
         if project.histograms:
             p = write_pattern_csv(project, args.hist, args.csv)
-            print(f"計算パターン: {p}")
+            print(tr("計算パターン: {path}", path=p))
         else:
             # PDF だけのプロジェクト(以前は IndexError。レビュー 2026-12-12 RA-6)
             from kaisetsu.io.export import write_pdf_csv
 
             p = write_pdf_csv(project, args.hist, args.csv)
-            print(f"計算 G(r): {p}")
+            print(tr("計算 G(r): {path}", path=p))
     if (args.reflections or args.unexplained) and not project.histograms:
-        print("注意: 粉末パターンが無いので、反射リストと説明できないピークは書き出しません")
+        print(
+            tr(
+                "注意: {note}",
+                note=tr("粉末パターンが無いので、反射リストと説明できないピークは書き出しません"),
+            )
+        )
         return
     if args.reflections:
         p = write_reflections_csv(project, args.hist, args.reflections)
-        print(f"反射リスト: {p}")
+        print(tr("反射リスト: {path}", path=p))
     if args.unexplained:
         p = write_unexplained_peaks_csv(project, args.unexplained, args.hist)
         n = max(len(p.read_text(encoding="utf-8").splitlines()) - 1, 0)
-        print(f"説明できないピークの一覧({n} 本): {p}")
+        print(tr("説明できないピークの一覧({n} 本): {path}", n=n, path=p))
     if args.cif:
         name = args.phase or next(iter(project.phases))
         ph = project.phases[name]
         ph.sync()
         write_structure(ph.structure, args.cif)
-        print(f"CIF({name}): {args.cif}")
+        print(tr("CIF({name}): {path}", name=name, path=args.cif))
 
 
 # ---------------------------------------------------------------- サブコマンド
 def _check_hist(project: object, args: argparse.Namespace) -> str | None:
-    """--hist が範囲外なら日本語の説明(以前は書き出しで IndexError。レビュー 2026-12-12 RA-10)。"""
+    """--hist が範囲外ならその説明(表示の言語)。以前は書き出しで IndexError(レビュー RA-10)。"""
     from kaisetsu.refine.project import Project
 
     assert isinstance(project, Project)
     n = len(project.histograms) or len(project.pdf_datasets)
     wants = any(getattr(args, k, None) for k in ("csv", "reflections", "unexplained"))
     if wants and not 0 <= args.hist < n:
-        kind = "ヒストグラム" if project.histograms else "PDF データ"
-        return f"--hist {args.hist} はありません({kind}は 0〜{n - 1} の {n} 個)"
+        if project.histograms:
+            return tr(
+                "--hist {hist} はありません(ヒストグラムは 0〜{last} の {n} 個)",
+                hist=args.hist,
+                last=n - 1,
+                n=n,
+            )
+        return tr(
+            "--hist {hist} はありません(PDF データは 0〜{last} の {n} 個)",
+            hist=args.hist,
+            last=n - 1,
+            n=n,
+        )
     return None
 
 
@@ -132,11 +158,18 @@ def cmd_refine(args: argparse.Namespace) -> int:
     if args.recipe == "current":
         if not project.params.free():
             print(
-                "精密化にチェックの入ったパラメータがありません(--recipe standard を使ってください)"
+                tr(
+                    "精密化にチェックの入ったパラメータがありません"
+                    "(--recipe standard を使ってください)"
+                )
             )
             return 1
         _say(
-            args.quiet, f"現在チェックの入っている {len(project.params.free())} 変数で精密化します"
+            args.quiet,
+            tr(
+                "現在チェックの入っている {n} 変数で精密化します",
+                n=len(project.params.free()),
+            ),
         )
         project.refine(max_cycles=args.cycles)
     elif not project.histograms and project.pdf_datasets:
@@ -162,15 +195,22 @@ def cmd_refine(args: argparse.Namespace) -> int:
             humps=not args.no_humps,
             cell_scan=not args.no_cell_scan,
         )
+        # 段階の名前が表示の言語に訳されていても見分けられるように、訳した名前とも比べる
+        final = {"最終(全パラメータ)", tr("最終(全パラメータ)")}
         for s in recipe.steps:
-            s.max_cycles = args.cycles * 2 if s.name == "最終(全パラメータ)" else args.cycles
+            s.max_cycles = args.cycles * 2 if s.name in final else args.cycles
 
         def _progress(step: object, res: object) -> None:
             rf = project.rfactors()["total"]
             _say(
                 args.quiet,
-                f"[{getattr(step, 'name', '')}] 変数 {len(project.params.free())}"
-                f"  Rwp = {100 * rf.rwp:.3f}%  χ² = {rf.chi2:.3f}",
+                tr(
+                    "[{step}] 変数 {n}  Rwp = {rwp:.3f}%  χ² = {chi2:.3f}",
+                    step=getattr(step, "name", ""),
+                    n=len(project.params.free()),
+                    rwp=100 * rf.rwp,
+                    chi2=rf.chi2,
+                ),
             )
 
         n0 = len(project.log)
@@ -182,7 +222,7 @@ def cmd_refine(args: argparse.Namespace) -> int:
     _report(project, args.quiet)
     out = _out_path(path, args.out)
     save_project(project, out)
-    print(f"保存: {out}")
+    print(tr("保存: {path}", path=out))
     _save_outputs(project, args)
     return 0
 
@@ -198,10 +238,15 @@ def cmd_search(args: argparse.Namespace) -> int:
         print(err)
         return 2
     if not project.histograms:
-        print("じっくり自動探索は粉末回折のヒストグラムがあるプロジェクトで使えます")
+        print(tr("じっくり自動探索は粉末回折のヒストグラムがあるプロジェクトで使えます"))
         return 2
     if args.initial == "current" and not project.params.free():
-        print("精密化にチェックの入ったパラメータがありません(--initial standard を使ってください)")
+        print(
+            tr(
+                "精密化にチェックの入ったパラメータがありません"
+                "(--initial standard を使ってください)"
+            )
+        )
         return 1
     res = auto_search(
         project,
@@ -215,7 +260,7 @@ def cmd_search(args: argparse.Namespace) -> int:
     _report(project, args.quiet)
     out = _out_path(path, args.out)
     save_project(project, out)
-    print(f"保存: {out}")
+    print(tr("保存: {path}", path=out))
     _save_outputs(project, args)
     return 0
 
@@ -262,7 +307,7 @@ def _instrument_from_args(args: argparse.Namespace) -> tuple[object, object]:
     if args.preset:
         return instrument_from_preset(args.preset)
     raise SystemExit(
-        "装置を --inst(テンプレート json / .instprm / .prm)か --preset で指定してください"
+        tr("装置を --inst(テンプレート json / .instprm / .prm)か --preset で指定してください")
     )
 
 
@@ -309,7 +354,9 @@ def cmd_sequence(args: argparse.Namespace) -> int:
         for s in recipe.steps:
             s.max_cycles = args.cycles
     elif not project.params.free():
-        print("精密化にチェックの入ったパラメータがありません(--recipe standard を使ってください)")
+        print(
+            tr("精密化にチェックの入ったパラメータがありません(--recipe standard を使ってください)")
+        )
         return 1
     res = refine_sequence(
         project,
@@ -333,7 +380,8 @@ def cmd_presets(_args: argparse.Namespace) -> int:
 
     for i, name in enumerate(PRESETS, 1):
         short = [k for k, v in PRESET_ALIASES.items() if v == name]
-        print(f"{i}. {name}" + (f"  ({', '.join(short)})" if short else ""))
+        # 名前は表示の言語で出す(--preset には訳した名前も番号も短い名前も使える)
+        print(f"{i}. {tr(name)}" + (f"  ({', '.join(short)})" if short else ""))
     return 0
 
 
@@ -346,23 +394,25 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
 
 # ---------------------------------------------------------------- 引数
 def _add_output_options(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--csv", help="計算パターン(観測・計算・背景・差・相ごと)を CSV に書く")
-    p.add_argument("--reflections", help="反射リストを CSV に書く")
+    p.add_argument("--csv", help=tr("計算パターン(観測・計算・背景・差・相ごと)を CSV に書く"))
+    p.add_argument("--reflections", help=tr("反射リストを CSV に書く"))
     p.add_argument(
         "--unexplained",
-        help="相の反射で説明できないピークの一覧(位置、d 値、高さ、相対強度)を CSV に書く"
-        "(他のソフトで第二相を探す用)",
+        help=tr(
+            "相の反射で説明できないピークの一覧(位置、d 値、高さ、相対強度)を CSV に書く"
+            "(他のソフトで第二相を探す用)"
+        ),
     )
-    p.add_argument("--cif", help="精密化した構造を CIF に書く(--phase で相を選ぶ)")
-    p.add_argument("--hist", type=int, default=0, help="CSV に書くヒストグラム番号(既定 0)")
-    p.add_argument("--phase", help="対象の相の名前(既定: 全部 / CIF は最初の相)")
-    p.add_argument("-q", "--quiet", action="store_true", help="経過を出さない")
+    p.add_argument("--cif", help=tr("精密化した構造を CIF に書く(--phase で相を選ぶ)"))
+    p.add_argument("--hist", type=int, default=0, help=tr("CSV に書くヒストグラム番号(既定 0)"))
+    p.add_argument("--phase", help=tr("対象の相の名前(既定: 全部 / CIF は最初の相)"))
+    p.add_argument("-q", "--quiet", action="store_true", help=tr("経過を出さない"))
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="kaisetsu",
-        description=(
+        description=tr(
             "kaisetsu のコマンドライン。GUI で保存したプロジェクト(*.kaisetsu.json)を端末から扱う。"
         ),
     )
@@ -370,136 +420,162 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--lang",
         choices=["ja", "en", "zh"],
-        help="表示の言語(日本語 ja / English en / 中文 zh。既定は環境変数 KAISETSU_LANG、"
-        "無ければ ja)。ログ・診断・書き出しの文もこの言語になる",
+        help=tr(
+            "表示の言語(日本語 ja / English en / 中文 zh。既定は環境変数 KAISETSU_LANG、"
+            "無ければ ja)。ログ・診断・要約もこの言語になる(CSV の列名は言語によらず同じ)"
+        ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser(
-        "refine", help="プロジェクトを標準手順(または現在のチェック)で精密化して保存する"
+        "refine", help=tr("プロジェクトを標準手順(または現在のチェック)で精密化して保存する")
     )
-    p.add_argument("project", help="プロジェクトファイル(*.kaisetsu.json)")
-    p.add_argument("--out", help="保存先(既定: <名前>_refined.kaisetsu.json。入力は上書きしない)")
+    p.add_argument("project", help=tr("プロジェクトファイル(*.kaisetsu.json)"))
+    p.add_argument(
+        "--out", help=tr("保存先(既定: <名前>_refined.kaisetsu.json。入力は上書きしない)")
+    )
     p.add_argument(
         "--recipe",
         choices=["standard", "current"],
         default="standard",
-        help="standard: 標準手順(既定)、current: いまチェックの入っているパラメータだけ",
+        help=tr("standard: 標準手順(既定)、current: いまチェックの入っているパラメータだけ"),
     )
-    p.add_argument("--cycles", type=int, default=15, help="各段階の最大反復回数(既定 15)")
-    p.add_argument("--no-coordinates", action="store_true", help="原子座標を動かさない")
-    p.add_argument("--no-adp", action="store_true", help="変位パラメータ U を動かさない")
-    p.add_argument("--occupancy", action="store_true", help="占有率も動かす(混合・部分占有サイト)")
+    p.add_argument("--cycles", type=int, default=15, help=tr("各段階の最大反復回数(既定 15)"))
+    p.add_argument("--no-coordinates", action="store_true", help=tr("原子座標を動かさない"))
+    p.add_argument("--no-adp", action="store_true", help=tr("変位パラメータ U を動かさない"))
+    p.add_argument(
+        "--occupancy", action="store_true", help=tr("占有率も動かす(混合・部分占有サイト)")
+    )
     p.add_argument(
         "--position",
         choices=["auto", "zero", "displacement", "both"],
         default="auto",
-        help="ピーク位置の補正: auto(既定。ゼロ点のみ / 試料変位のみ / 両方を試して χ² で選ぶ)、"
-        "zero(ゼロ点だけ)、displacement(試料変位だけ。平板: 高さずれ、キャピラリ: x, y ずれ)、"
-        "both(両方)",
+        help=tr(
+            "ピーク位置の補正: auto(既定。ゼロ点のみ / 試料変位のみ / 両方を試して χ² で選ぶ)、"
+            "zero(ゼロ点だけ)、displacement(試料変位だけ。平板: 高さずれ、キャピラリ: x, y ずれ)、"
+            "both(両方)"
+        ),
     )
     p.add_argument(
         "--displacement",
         action="store_true",
-        help="--position displacement と同じ(旧オプション)",
+        help=tr("--position displacement と同じ(旧オプション)"),
     )
     p.add_argument(
-        "--preferred-orientation", action="store_true", help="選択配向(March-Dollase)も動かす"
+        "--preferred-orientation", action="store_true", help=tr("選択配向(March-Dollase)も動かす")
     )
-    p.add_argument("--roughness", action="store_true", help="表面粗さも動かす(Bragg-Brentano)")
-    p.add_argument("--no-cell-scan", action="store_true", help="格子定数の初期値を振らない")
-    p.add_argument("--no-kalpha2-trial", action="store_true", help="Kα2 なしを試さない")
-    p.add_argument("--no-humps", action="store_true", help="残差のこぶを背景のハンプにして試さない")
-    p.add_argument("-v", "--verbose", action="store_true", help="精密化のログを全部出す")
+    p.add_argument("--roughness", action="store_true", help=tr("表面粗さも動かす(Bragg-Brentano)"))
+    p.add_argument("--no-cell-scan", action="store_true", help=tr("格子定数の初期値を振らない"))
+    p.add_argument("--no-kalpha2-trial", action="store_true", help=tr("Kα2 なしを試さない"))
+    p.add_argument(
+        "--no-humps", action="store_true", help=tr("残差のこぶを背景のハンプにして試さない")
+    )
+    p.add_argument("-v", "--verbose", action="store_true", help=tr("精密化のログを全部出す"))
     _add_output_options(p)
     p.set_defaults(func=cmd_refine)
 
     p = sub.add_parser(
         "search",
-        help="じっくり自動探索: 状態を評価して手(選択配向・非対称など)を試し、"
-        "有意に良くなった手だけを採る",
+        help=tr(
+            "じっくり自動探索: 状態を評価して手(選択配向・非対称など)を試し、"
+            "有意に良くなった手だけを採る"
+        ),
     )
-    p.add_argument("project", help="プロジェクトファイル(*.kaisetsu.json)")
-    p.add_argument("--out", help="保存先(既定: <名前>_refined.kaisetsu.json。入力は上書きしない)")
+    p.add_argument("project", help=tr("プロジェクトファイル(*.kaisetsu.json)"))
+    p.add_argument(
+        "--out", help=tr("保存先(既定: <名前>_refined.kaisetsu.json。入力は上書きしない)")
+    )
     p.add_argument(
         "--initial",
         choices=["standard", "current"],
         default="standard",
-        help="初期精密化: standard(標準手順、既定)、current(今のチェックのまま。精密化済みの"
-        "プロジェクトから探索を続けるとき)",
+        help=tr(
+            "初期精密化: standard(標準手順、既定)、current(今のチェックのまま。精密化済みの"
+            "プロジェクトから探索を続けるとき)"
+        ),
     )
-    p.add_argument("--budget", type=float, default=600.0, help="時間の上限 [秒](既定 600)")
-    p.add_argument("--rounds", type=int, default=20, help="手を採る回数の上限(既定 20)")
-    p.add_argument("--no-coordinates", action="store_true", help="(standard)原子座標を動かさない")
-    p.add_argument("--no-adp", action="store_true", help="(standard)変位パラメータを動かさない")
+    p.add_argument("--budget", type=float, default=600.0, help=tr("時間の上限 [秒](既定 600)"))
+    p.add_argument("--rounds", type=int, default=20, help=tr("手を採る回数の上限(既定 20)"))
+    p.add_argument(
+        "--no-coordinates", action="store_true", help=tr("(standard)原子座標を動かさない")
+    )
+    p.add_argument("--no-adp", action="store_true", help=tr("(standard)変位パラメータを動かさない"))
     _add_output_options(p)
     p.set_defaults(func=cmd_search)
 
-    p = sub.add_parser("calc", help="精密化せずにパターンを計算して R 因子と診断を出す")
-    p.add_argument("project", help="プロジェクトファイル(*.kaisetsu.json)")
+    p = sub.add_parser("calc", help=tr("精密化せずにパターンを計算して R 因子と診断を出す"))
+    p.add_argument("project", help=tr("プロジェクトファイル(*.kaisetsu.json)"))
     _add_output_options(p)
     p.set_defaults(func=cmd_calc)
 
     p = sub.add_parser(
-        "lattice", help="Le Bail で自動解析(格子定数とプロファイルだけ。複数データ可)"
+        "lattice", help=tr("Le Bail で自動解析(格子定数とプロファイルだけ。複数データ可)")
     )
-    p.add_argument("data", nargs="+", help="回折データ(複数可)")
-    p.add_argument("--cif", action="append", required=True, help="相の CIF(複数回指定可)")
-    p.add_argument("--inst", help="装置テンプレート(.json)か GSAS-II の .instprm / GSAS の .prm")
-    p.add_argument("--preset", help="装置プリセット(番号か短い名前。`kaisetsu presets` で一覧)")
+    p.add_argument("data", nargs="+", help=tr("回折データ(複数可)"))
+    p.add_argument("--cif", action="append", required=True, help=tr("相の CIF(複数回指定可)"))
+    p.add_argument(
+        "--inst", help=tr("装置テンプレート(.json)か GSAS-II の .instprm / GSAS の .prm")
+    )
+    p.add_argument("--preset", help=tr("装置プリセット(番号か短い名前。`kaisetsu presets` で一覧)"))
     p.add_argument(
         "--wavelength",
         type=float,
         metavar="Å",
-        help="装置の波長をこの値 [Å] に置き換える(放射光で --preset synchrotron の 0.5 Å や"
-        "テンプレートと波長が違うとき。単一波長になり Kα2 は外れる)",
+        help=tr(
+            "装置の波長をこの値 [Å] に置き換える(放射光で --preset synchrotron の 0.5 Å や"
+            "テンプレートと波長が違うとき。単一波長になり Kα2 は外れる)"
+        ),
     )
     p.add_argument(
         "--position",
         choices=["none", "zero", "distance", "both", "auto"],
         default="zero",
-        help="位置の補正: zero(ゼロ点、既定)、distance(試料位置)、both(両方)、"
-        "auto(zero / distance / both を試して χ² で選ぶ)、none",
+        help=tr(
+            "位置の補正: zero(ゼロ点、既定)、distance(試料位置)、both(両方)、"
+            "auto(zero / distance / both を試して χ² で選ぶ)、none"
+        ),
     )
     p.add_argument(
         "--widths",
         choices=["none", "sample", "instrument"],
         default="sample",
-        help="ピーク幅: sample(試料の広がりだけ、既定)、instrument(装置の幅も)、none",
+        help=tr("ピーク幅: sample(試料の広がりだけ、既定)、instrument(装置の幅も)、none"),
     )
-    p.add_argument("--x-min", type=float, help="フィット範囲の下限")
-    p.add_argument("--x-max", type=float, help="フィット範囲の上限")
-    p.add_argument("--background", type=int, default=6, help="背景(Chebyshev)の項数(既定 6)")
-    p.add_argument("--csv", help="結果の表を CSV に書く")
-    p.add_argument("-q", "--quiet", action="store_true", help="経過を出さない")
+    p.add_argument("--x-min", type=float, help=tr("フィット範囲の下限"))
+    p.add_argument("--x-max", type=float, help=tr("フィット範囲の上限"))
+    p.add_argument("--background", type=int, default=6, help=tr("背景(Chebyshev)の項数(既定 6)"))
+    p.add_argument("--csv", help=tr("結果の表を CSV に書く"))
+    p.add_argument("-q", "--quiet", action="store_true", help=tr("経過を出さない"))
     p.set_defaults(func=cmd_lattice)
 
-    p = sub.add_parser("sequence", help="連続データ(温度・時間系列)を順に精密化して表にする")
-    p.add_argument("project", help="1 つ目のデータで精密化済みのプロジェクト(*.kaisetsu.json)")
-    p.add_argument("data", nargs="+", help="順に差し替える回折データ")
-    p.add_argument("--hist", type=int, default=0, help="差し替えるヒストグラム番号(既定 0)")
+    p = sub.add_parser("sequence", help=tr("連続データ(温度・時間系列)を順に精密化して表にする"))
+    p.add_argument("project", help=tr("1 つ目のデータで精密化済みのプロジェクト(*.kaisetsu.json)"))
+    p.add_argument("data", nargs="+", help=tr("順に差し替える回折データ"))
+    p.add_argument("--hist", type=int, default=0, help=tr("差し替えるヒストグラム番号(既定 0)"))
     p.add_argument(
         "--recipe",
         choices=["current", "standard"],
         default="current",
-        help="current: いまチェックの入っているパラメータだけ(既定)、standard: 標準手順",
+        help=tr("current: いまチェックの入っているパラメータだけ(既定)、standard: 標準手順"),
     )
-    p.add_argument("--cycles", type=int, default=20, help="最大反復回数(既定 20)")
-    p.add_argument("--params", nargs="+", help="表に出すパラメータ名(既定: 精密化したもの全部)")
+    p.add_argument("--cycles", type=int, default=20, help=tr("最大反復回数(既定 20)"))
+    p.add_argument("--params", nargs="+", help=tr("表に出すパラメータ名(既定: 精密化したもの全部)"))
     p.add_argument(
-        "--keep-background", action="store_true", help="データごとに背景を推定し直さない"
+        "--keep-background", action="store_true", help=tr("データごとに背景を推定し直さない")
     )
-    p.add_argument("--no-cell-scan", action="store_true", help="失敗時に格子定数を振り直さない")
-    p.add_argument("--no-coordinates", action="store_true", help="(standard)原子座標を動かさない")
-    p.add_argument("--no-adp", action="store_true", help="(standard)変位パラメータを動かさない")
-    p.add_argument("--csv", help="結果の表を CSV に書く")
-    p.add_argument("-q", "--quiet", action="store_true", help="経過を出さない")
+    p.add_argument("--no-cell-scan", action="store_true", help=tr("失敗時に格子定数を振り直さない"))
+    p.add_argument(
+        "--no-coordinates", action="store_true", help=tr("(standard)原子座標を動かさない")
+    )
+    p.add_argument("--no-adp", action="store_true", help=tr("(standard)変位パラメータを動かさない"))
+    p.add_argument("--csv", help=tr("結果の表を CSV に書く"))
+    p.add_argument("-q", "--quiet", action="store_true", help=tr("経過を出さない"))
     p.set_defaults(func=cmd_sequence)
 
-    p = sub.add_parser("presets", help="装置プリセットの一覧")
+    p = sub.add_parser("presets", help=tr("装置プリセットの一覧"))
     p.set_defaults(func=cmd_presets)
 
-    p = sub.add_parser("selftest", help="動作確認(サンプルデータで 1 回計算する)")
+    p = sub.add_parser("selftest", help=tr("動作確認(サンプルデータで 1 回計算する)"))
     p.set_defaults(func=cmd_selftest)
     return parser
 
@@ -549,8 +625,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _run(args_list: list[str]) -> int:
-    from kaisetsu.i18n import tr
-
     parser = build_parser()
     args = parser.parse_args(args_list)
     try:

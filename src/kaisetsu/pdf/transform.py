@@ -37,6 +37,7 @@ import numpy as np
 import numpy.typing as npt
 
 from kaisetsu.crystal.atoms import normalize_species, split_species
+from kaisetsu.i18n import tr
 from kaisetsu.pattern.histogram import PowderData
 from kaisetsu.pdf.calculator import lorch_window
 from kaisetsu.pdf.data import PDFData
@@ -55,17 +56,17 @@ def parse_composition(formula: str | Mapping[str, float]) -> dict[str, float]:
         return {normalize_species(k): float(v) for k, v in formula.items()}
     s = formula.replace(" ", "")
     if not s:
-        raise ValueError("組成式が空です")
+        raise ValueError(tr("組成式が空です"))
     comp: dict[str, float] = {}
     pos = 0
     for m in _FORMULA_TOKEN.finditer(s):
         if m.start() != pos:
-            raise ValueError(f"組成式を解釈できません: {formula!r}")
+            raise ValueError(tr("組成式を解釈できません: {formula!r}", formula=formula))
         el, num = m.group(1), m.group(2)
         comp[el] = comp.get(el, 0.0) + (float(num) if num else 1.0)
         pos = m.end()
     if pos != len(s):
-        raise ValueError(f"組成式を解釈できません: {formula!r}")
+        raise ValueError(tr("組成式を解釈できません: {formula!r}", formula=formula))
     return comp
 
 
@@ -87,7 +88,7 @@ def average_scattering(
     """(<f>²(Q), <f²>(Q))。中性子では Q に依らない定数の配列。"""
     total = float(sum(composition.values()))
     if total <= 0:
-        raise ValueError("組成の原子数の和が 0 です")
+        raise ValueError(tr("組成の原子数の和が 0 です"))
     mean_f = np.zeros_like(q)
     mean_f2 = np.zeros_like(q)
     if radiation == "xray":
@@ -106,7 +107,7 @@ def average_scattering(
             mean_f += (n / total) * b
             mean_f2 += (n / total) * b * b
     else:
-        raise ValueError("radiation は 'xray' か 'neutron' です")
+        raise ValueError(tr("radiation は 'xray' か 'neutron' です"))
     return mean_f * mean_f, mean_f2
 
 
@@ -218,30 +219,30 @@ def transform(
     qa = np.asarray(q, dtype=np.float64).ravel()
     ia = np.asarray(intensity, dtype=np.float64).ravel()
     if qa.shape != ia.shape:
-        raise ValueError("Q と強度の長さが一致しません")
+        raise ValueError(tr("Q と強度の長さが一致しません"))
     if np.any(np.diff(qa) <= 0):
-        raise ValueError("Q は単調増加でなければなりません")
+        raise ValueError(tr("Q は単調増加でなければなりません"))
     log: list[str] = []
     ic = ia.copy()
     if background is not None:
         bg = np.asarray(background, dtype=np.float64).ravel()
         if bg.shape != qa.shape:
-            raise ValueError("背景(容器)の長さが Q と一致しません")
+            raise ValueError(tr("背景(容器)の長さが Q と一致しません"))
         ic = ic - settings.bgscale * bg
-        log.append(f"容器・空セルを差し引き(係数 {settings.bgscale:g})")
+        log.append(tr("容器・空セルを差し引き(係数 {scale:g})", scale=settings.bgscale))
     if settings.radiation == "xray" and settings.polarization is not None:
         if settings.wavelength is None:
-            raise ValueError("偏光補正には波長が必要です")
+            raise ValueError(tr("偏光補正には波長が必要です"))
         tt = q_to_two_theta(qa, settings.wavelength)
         pol = polarization_factor(tt, settings.polarization)
         ic = ic / np.maximum(pol, 1e-6)
-        log.append(f"偏光補正(P = {settings.polarization:g})")
+        log.append(tr("偏光補正(P = {p:g})", p=settings.polarization))
     if settings.mu_r > 0:
         if settings.wavelength is None:
-            raise ValueError("吸収補正には波長が必要です")
+            raise ValueError(tr("吸収補正には波長が必要です"))
         tt = q_to_two_theta(qa, settings.wavelength)
         ic = ic / np.maximum(cylinder_absorption(settings.mu_r, tt), 1e-6)
-        log.append(f"円筒試料の吸収補正(μR = {settings.mu_r:g})")
+        log.append(tr("円筒試料の吸収補正(μR = {mu_r:g})", mu_r=settings.mu_r))
 
     comp = parse_composition(settings.composition)
     mean_f_sq, mean_f2 = average_scattering(qa, comp, settings.radiation)
@@ -249,7 +250,7 @@ def transform(
     qmaxinst = settings.qmaxinst if settings.qmaxinst > 0 else settings.qmax
     use = (qa >= settings.qmin) & (qa <= qmaxinst) & np.isfinite(ic)
     if np.count_nonzero(use) < 20:
-        raise ValueError("Q_min〜Q_max の範囲にデータ点が少なすぎます")
+        raise ValueError(tr("Q_min〜Q_max の範囲にデータ点が少なすぎます"))
     q_use = qa[use]
     # Q_max はデータの上限で切る(実験室 X 線では設定の既定 25 Å⁻¹ よりずっと低い)。上限は
     # 使う範囲の最後の点ではなくデータそのものの最大 Q(q <= Q_max で切った最後の点を使うと、
@@ -261,19 +262,27 @@ def transform(
         # そのまま進むとフーリエ変換の範囲が空になり NumPy の英語の例外で止まる
         # (レビュー 2026-10-18 その他)
         raise ValueError(
-            f"Q_max({qmax_eff:.3f} Å⁻¹)が Q_min({settings.qmin:g} Å⁻¹)以下です。Q_min を下げるか、"
-            "データの Q の範囲を確かめてください(2θ のデータなら波長の指定も)"
+            tr(
+                "Q_max({qmax:.3f} Å⁻¹)が Q_min({qmin:g} Å⁻¹)以下です。Q_min を下げるか、"
+                "データの Q の範囲を確かめてください(2θ のデータなら波長の指定も)",
+                qmax=qmax_eff,
+                qmin=settings.qmin,
+            )
         )
     if qmax_eff < settings.qmax * (1.0 - 1e-9):
         log.append(
-            f"Q_max をデータの上限 {qmax_eff:.3f} Å⁻¹ に下げました(設定 {settings.qmax:g} Å⁻¹)"
+            tr(
+                "Q_max をデータの上限 {qmax:.3f} Å⁻¹ に下げました(設定 {setting:g} Å⁻¹)",
+                qmax=qmax_eff,
+                setting=settings.qmax,
+            )
         )
     # 規格化: 高 Q 側で I_c/<f²> の平均が 1
     q_hi = q_use[-1] - settings.q_norm_fraction * (q_use[-1] - q_use[0])
     hi = use & (qa >= q_hi)
     ratio = ic[hi] / np.maximum(mean_f2[hi], 1e-12)
     alpha = 1.0 / float(np.mean(ratio)) if np.mean(ratio) > 0 else 1.0
-    log.append(f"規格化係数 α = {alpha:.6g}(Q > {q_hi:.2f} Å⁻¹ の平均)")
+    log.append(tr("規格化係数 α = {alpha:.6g}(Q > {q:.2f} Å⁻¹ の平均)", alpha=alpha, q=q_hi))
     with np.errstate(invalid="ignore", divide="ignore"):
         sq = (alpha * ic - mean_f2 + mean_f_sq) / mean_f_sq
     fq_raw = qa * (sq - 1.0)
@@ -288,15 +297,15 @@ def transform(
         vand = np.vander(qf[ok] / qmaxinst, n + 1, increasing=True)[:, 1:]
         coef, *_ = np.linalg.lstsq(vand, ff[ok], rcond=None)
         poly = np.vander(qa / qmaxinst, n + 1, increasing=True)[:, 1:] @ coef
-        log.append(f"多項式補正: 次数 {n}(r_poly = {settings.rpoly:g} Å)")
+        log.append(tr("多項式補正: 次数 {n}(r_poly = {rpoly:g} Å)", n=n, rpoly=settings.rpoly))
     fq = np.where(np.isfinite(fq_raw), fq_raw - poly, 0.0)
 
     r = np.arange(settings.rmin, settings.rmax + 0.5 * settings.rstep, settings.rstep)
     ft = (qa >= settings.qmin) & (qa <= qmax_eff) & np.isfinite(fq)
     gr = sine_transform(qa[ft], fq[ft], r, qmax_eff, settings.lorch)
     log.append(
-        f"フーリエ変換: Q = {settings.qmin:g}〜{qmax_eff:.3f} Å⁻¹"
-        + ("(Lorch 窓あり)" if settings.lorch else "")
+        tr("フーリエ変換: Q = {qmin:g}〜{qmax:.3f} Å⁻¹", qmin=settings.qmin, qmax=qmax_eff)
+        + (tr("(Lorch 窓あり)") if settings.lorch else "")
     )
     return TransformResult(
         q=qa,
