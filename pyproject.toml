@@ -81,6 +81,7 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["B011"]
 "src/kaisetsu/gui/*.py" = ["E501"]  # 日本語の UI 文字列が長くなる
+"src/kaisetsu/locales/**/*.py" = ["E501"]  # 訳の辞書(日本語 → 英語・中国語)の文字列が長い
 "tests/gui/*.py" = ["E501"]
 "src/kaisetsu/scattering/tables/*.py" = ["E501"]  # 自動生成テーブル
 

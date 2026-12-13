@@ -47,7 +47,7 @@ def test_help_window_shows_guide_with_toc_and_links(qtbot) -> None:  # type: ign
 
 
 def test_help_window_without_bundled_docs(qtbot, monkeypatch: pytest.MonkeyPatch) -> None:  # type: ignore[no-untyped-def]
-    monkeypatch.setattr(hv, "user_guide_dir", lambda: None)
+    monkeypatch.setattr(hv, "user_guide_dir", lambda lang="ja": None)
     win = HelpWindow()
     qtbot.addWidget(win)
     assert win.directory is None
@@ -68,3 +68,35 @@ def test_main_window_help_menu_opens_guide(qtbot) -> None:  # type: ignore[no-un
     mw.show_user_guide("install.md")
     assert mw._help_window.current == "install.md"
     mw._help_window.close()
+
+
+def test_help_window_follows_the_display_language(qtbot) -> None:  # type: ignore[no-untyped-def]
+    from kaisetsu.i18n import current_language, set_language
+
+    before = current_language()
+    set_language("en")
+    try:
+        win = HelpWindow()
+        qtbot.addWidget(win)
+        assert win.directory is not None and win.directory.name == "en"
+        assert win.windowTitle().startswith("User guide — Getting started")
+        win.show_doc("install.md")
+        assert "Installation" in win.windowTitle()
+    finally:
+        set_language(before)
+
+
+def test_language_menu_saves_the_choice(qtbot, monkeypatch: pytest.MonkeyPatch) -> None:  # type: ignore[no-untyped-def]
+    from kaisetsu.gui import main_window as mw_mod
+
+    shown: list[str] = []
+    monkeypatch.setattr(mw_mod.QMessageBox, "information", lambda *a, **k: shown.append(a[2]))
+    mw = MainWindow()
+    qtbot.addWidget(mw)
+    assert set(mw.language_actions) == {"ja", "en", "zh"}
+    assert mw.language_actions["ja"].isChecked()
+    mw.language_actions["zh"].trigger()
+    assert mw.settings.value("language") == "zh"
+    assert shown and "重新启动" in shown[-1]
+    mw.choose_language("ja")
+    assert mw.settings.value("language") == "ja"
