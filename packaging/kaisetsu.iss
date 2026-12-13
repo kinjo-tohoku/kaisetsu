@@ -76,8 +76,16 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\kaisetsu.exe"; Tasks: desktop
 [Run]
 Filename: "{app}\kaisetsu.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
+[CustomMessages]
+; 項目の文はインストーラの言語ごと(Inno Setup に簡体字中国語の公式の訳は無いので、中国語の
+; Windows では英語のインストーラになる)
+japanese.AddToPath=コマンドライン版 (kaisetsu-cli) を PATH に追加する
+english.AddToPath=Add the command-line version (kaisetsu-cli) to PATH
+japanese.CommandLineGroup=コマンドライン:
+english.CommandLineGroup=Command line:
+
 [Tasks]
-Name: "addtopath"; Description: "コマンドライン版 (kaisetsu-cli) を PATH に追加する"; GroupDescription: "コマンドライン:"
+Name: "addtopath"; Description: "{cm:AddToPath}"; GroupDescription: "{cm:CommandLineGroup}"
 
 [Registry]
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Tasks: addtopath; Check: NeedsAddPath(ExpandConstant('{app}'))
