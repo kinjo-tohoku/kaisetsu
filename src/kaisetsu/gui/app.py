@@ -136,8 +136,43 @@ def create_app(argv: list[str] | None = None) -> QApplication:
     lang = current_language()
     QLocale.setDefault(QLocale(*_QT_LOCALES.get(lang, _QT_LOCALES["ja"])))
     _install_qt_translator(cast(QApplication, app), lang)
+    _apply_ui_font(cast(QApplication, app), lang)
     app.setAttribute(Qt.ApplicationAttribute.AA_DontUseNativeMenuBar, False)
     return cast(QApplication, app)
+
+
+#: 表示の言語ごとの画面のフォント(先に見つかったもの)。中国語は簡体字のフォントにする: 日本語の
+#: フォント(Yu Gothic、Meiryo)には簡体字だけの字(读・仪・视・设など)が無く、日本語の Windows で
+#: 中国語の表示にすると字が欠けるか、字形が混ざる。日本語・英語は今までどおり OS の既定のまま
+_UI_FONTS: dict[str, tuple[str, ...]] = {
+    "zh": (
+        "Microsoft YaHei UI",
+        "Microsoft YaHei",
+        "DengXian",
+        "PingFang SC",
+        "Noto Sans CJK SC",
+        "Source Han Sans SC",
+        "WenQuanYi Micro Hei",
+        "SimSun",
+    ),
+}
+
+
+def _apply_ui_font(app: QApplication, lang: str) -> None:
+    """表示の言語に合うフォントを画面全体に使う(大きさは OS の既定のまま)。"""
+    families = _UI_FONTS.get(lang)
+    if not families:
+        return
+    from PySide6.QtGui import QFontDatabase
+
+    available = set(QFontDatabase.families())
+    for family in families:
+        if family in available:
+            font = app.font()
+            font.setFamily(family)
+            app.setFont(font)
+            return
+    log.info("%s 用のフォントが見つからないので、OS の既定のフォントのままです", lang)
 
 
 #: 表示の言語ごとの Qt のロケール(数値・日付の書式)

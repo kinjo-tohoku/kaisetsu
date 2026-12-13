@@ -100,3 +100,26 @@ def test_language_menu_saves_the_choice(qtbot, monkeypatch: pytest.MonkeyPatch) 
     assert shown and "重新启动" in shown[-1]
     mw.choose_language("ja")
     assert mw.settings.value("language") == "ja"
+
+
+def test_chinese_ui_uses_a_simplified_chinese_font(qapp) -> None:  # type: ignore[no-untyped-def]
+    """中国語の表示では簡体字のフォントを画面全体に使う(日本語のフォントには简体字だけの字が無い)。"""
+    from pathlib import Path
+
+    from PySide6.QtGui import QFontDatabase
+
+    from kaisetsu.gui.app import _apply_ui_font
+
+    font_file = Path("C:/Windows/Fonts/msyh.ttc")
+    if not font_file.is_file():
+        pytest.skip("Microsoft YaHei が無い環境")
+    QFontDatabase.addApplicationFont(str(font_file))  # オフスクリーンでは .ttc を自動では読まない
+    before = qapp.font()
+    try:
+        _apply_ui_font(qapp, "ja")
+        assert qapp.font().family() == before.family()  # 日本語は OS の既定のまま
+        _apply_ui_font(qapp, "zh")
+        assert qapp.font().family() == "Microsoft YaHei UI"
+        assert qapp.font().pointSizeF() == before.pointSizeF()
+    finally:
+        qapp.setFont(before)
