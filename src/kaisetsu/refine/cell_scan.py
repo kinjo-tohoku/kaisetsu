@@ -13,6 +13,11 @@
 ずれたままなので途中までしか寄らない。合成 PbSO4 で a +0.5%、c −0.5% から 1 周で残り 0.1%、
 3 周で 0.02%)。角度(単斜の β など)は振らない。
 
+±span の断面に谷(端でない最小で、断面の中央値より CELL_SCAN_VALLEY_DEPTH 以上低い)が無ければ、
+初期値が span より外れているとみて ±CELL_SCAN_WIDE_SPAN に広げる(文献と組成が違う、相転移で
+1% を超えて跳んだ、など)。谷の有無で決めるのは、走査が背景を合わせる前に走るので Rwp の大きさが
+当てにならないため(実データでの確認 2026-12-13、docs/validation/cell_scan.md 6 節)。
+
 採用は Rwp が CELL_SCAN_GAIN(0.2 ポイント)以上下がるときだけ。初期値が既に谷の中なら
 何も変えない。
 """
@@ -37,9 +42,15 @@ if TYPE_CHECKING:
 CELL_SCAN_SPAN = 0.01
 #: 採用の条件: Rwp がこれだけ(0.2 ポイント)下がる
 CELL_SCAN_GAIN = 0.002
-#: ±span で谷が見つからず、スケールだけ合わせた Rwp がこれより悪ければ範囲を
-#: CELL_SCAN_WIDE_SPAN に広げる(文献と組成が違う、相転移で 1% を超えて跳んだ、など)
-CELL_SCAN_WIDE_RWP = 0.25
+#: ±span の断面に谷が無ければ範囲を CELL_SCAN_WIDE_SPAN に広げる。谷とみなすのは、両端から
+#: 1 刻み以内でない最小で、Rwp が断面の中央値よりこの割合以上低いもの。端の最小は、谷が範囲の
+#: 外にあって裾が掛かっているだけ。以前は「±span で採る点が無く Rwp が 25% より悪い」で広げて
+#: いたが、背景を合わせる前の実データは初期値が谷の底でも 25% を超えて広げ(11-BM の 2 相で走査
+#: 16 → 68 秒)、背景の高いデータは 2〜3% ずれていても 25% を下回って広げず、端の点(±1% ちょうど)
+#: を採って止まることもあった(逆向きに採って 3% ずれた例も)。初期値が ±1% 以内の実データ 14 本
+#: (15 相)の谷の深さは 0.24〜0.74、1.5〜3% ずらした 18 本(20 相)は最小が端にあるか深さ 0.01 未満
+#: (実データでの確認 2026-12-13、docs/validation/cell_scan.md 6 節)
+CELL_SCAN_VALLEY_DEPTH = 0.1
 CELL_SCAN_WIDE_SPAN = 0.03
 #: 刻み = 高角端の Δd/d × この係数(谷の幅はピーク幅程度なので、半分以下の刻みなら必ず踏む)
 CELL_SCAN_STEP_FACTOR = 0.4
@@ -241,6 +252,22 @@ def _scan_1d(
     return factors, rwp
 
 
+def _valley_index(rwp: np.ndarray) -> int | None:
+    """断面の谷の底の添字。谷が無ければ None。
+
+    谷は、両端から 1 刻み以内でない最小で、Rwp が断面の中央値より CELL_SCAN_VALLEY_DEPTH 以上
+    低いもの。端の最小は、谷が範囲の外にあって裾が掛かっているだけとみなす。
+    """
+    n = len(rwp)
+    k = int(np.argmin(rwp))
+    if k <= 1 or k >= n - 2:
+        return None
+    median = float(np.median(rwp))
+    if not median > 0.0 or float(rwp[k]) > (1.0 - CELL_SCAN_VALLEY_DEPTH) * median:
+        return None
+    return k
+
+
 def scan_cell(
     project: Project,
     phase: str,
@@ -265,14 +292,18 @@ def scan_cell(
     factors_adopted: dict[str, float] = {}
     notes: list[str] = []
     span_used = span
-    # 等方。±span で谷が無く Rwp も悪ければ ±CELL_SCAN_WIDE_SPAN に広げてもう一度
-    # (最初から広ければ 1 回だけ。同じ範囲を 2 回走査していた、GLM レビュー 2026-10-17 #6)
+    # 等方。±span の断面に谷が無ければ ±CELL_SCAN_WIDE_SPAN に広げてもう一度(最初から広ければ
+    # 1 回だけ。同じ範囲を 2 回走査していた、GLM レビュー 2026-10-17 #6)。広げたあとは一番低い点
     spans = [span] if span >= CELL_SCAN_WIDE_SPAN else [span, CELL_SCAN_WIDE_SPAN]
     for sp in spans:
         step_sp, half_sp = scan_step(project, sp)
         f_iso, rwp_iso = _scan_1d(project, params, step_sp, half_sp, progress, frozen)
         n_points += len(f_iso)
-        k = int(np.argmin(rwp_iso))
+        span_used = sp
+        valley = int(np.argmin(rwp_iso)) if sp == spans[-1] else _valley_index(rwp_iso)
+        if valley is None:
+            continue  # 谷が無い(平ら、または端に向かって下がるだけ): 広げる
+        k = valley
         if rwp_now - rwp_iso[k] >= min_gain and abs(f_iso[k] - 1.0) > 0.5 * step_sp:
             base = [p.value for p in params]
             _set_scaled(project, params, base, float(f_iso[k]))
@@ -283,11 +314,7 @@ def scan_cell(
                 f"(Rwp {100 * rwp_now:.1f} → {100 * rwp_iso[k]:.1f}%)"
             )
             rwp_now = float(rwp_iso[k])
-            span_used = sp
-            break
-        if rwp0 <= CELL_SCAN_WIDE_RWP or sp > span:
-            break
-        span_used = max(CELL_SCAN_WIDE_SPAN, span)
+        break  # 谷があった(初期値が底なら何も変えない)、または広げ終わった
     # 各軸(独立な格子定数が 2 つ以上のとき)。改善が止まるまで繰り返す
     if len(params) > 1:
         half_ax = max(math.ceil(0.5 * span / step), 1)
