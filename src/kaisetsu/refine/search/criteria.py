@@ -1,0 +1,115 @@
+"""自動探索の採否: Hamilton の R 因子比検定(有効データ数で)と物理的な妥当性(ROADMAP Phase 8)。
+
+- 変数を足す手: Σw(y_o − y_c)² の相対改善が F 検定の閾値 F(b, ν; α) × b / ν 以上なら有意
+  (Hamilton の R 因子比検定と同じ。b は増えた変数の数、ν は自由度)。粉末の残差は隣どうしが
+  強く相関しているので、ν にはデータ点の数ではなく有効データ数(`Assessment.n_eff`)を使う。
+  点の数のまま(ν ≈ 1 万)だと閾値は 0.1% 程度になり、どんな変数でも採ってしまう。さらに、
+  足した変数 1 つあたり 3% の実用上の下限(PRACTICAL_GAIN)を設ける。
+- 変数の数が同じ手(向きの取り替えなど): Σw(y_o − y_c)² が 0.1% 以上下がれば採る。
+- 変数を減らす手(決まらない変数の固定など): 悪化が有意でなく、問題が 1 つ以上解けたときだけ採る。
+- どの手でも、物理的にあり得ない値・決まらない変数(`Issue.hard`)が新しく出たら採らない。
+  ただし前から動かしていた変数の「決まらない」は除く(境目を行き来するだけのことが多い)。
+
+出典: W. C. Hamilton, Acta Cryst. 18, 502-510 (1965)(R 因子比の有意性検定)
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from kaisetsu.refine.search.assess import Assessment
+
+#: 有意水準(標準手順の位置補正の比検定 POSITION_F_CRIT = 10 は ν が大きいとき α ≈ 0.002 に相当)
+ALPHA = 0.01
+#: 変数の数が同じ手で「良くなった」とみなす Σw(y_o − y_c)² の相対改善
+SAME_SIZE_GAIN = 1e-3
+#: 自由度の下限(有効データ数がとても小さいときに検定が壊れないように)
+MIN_DOF = 10.0
+#: 変数を足す手の実用上の下限: 足した変数 1 つあたりの Σw(y_o − y_c)² の相対改善(Rwp で約 1.5%)。
+#: 有効データ数で検定しても、粉末の Rietveld では系統誤差(形・強度の小さな合わなさ)を
+#: 吸うだけの変数が「有意」になる(PbSO4 の実験室 X 線: 配向の軸 (010) でも (001) でも残差が
+#: 3% 減、DyAl2: 背景の 4 項で Rwp 0.03 ポイント)。標準手順の試行の下限(Kα2 なし 0.3 ポイント、
+#: ハンプ 3 変数で 0.5 ポイント)と同じ程度にする
+PRACTICAL_GAIN = 0.03
+
+
+def f_critical(b: int, dof: float, alpha: float = ALPHA) -> float:
+    """F 分布の上側 α 点 F(b, dof; α)。"""
+    from scipy.stats import f
+
+    return float(f.ppf(1.0 - alpha, max(int(b), 1), max(float(dof), 1.0)))
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """試行 1 つの判定。"""
+
+    accepted: bool
+    reason: str
+    #: 解けた hard な問題の数
+    resolved: int
+    #: Σw(y_o − y_c)² の相対改善(正なら良くなった)
+    gain: float
+    #: 新しく出た hard な問題の説明
+    new_problems: tuple[str, ...] = ()
+
+
+def judge(before: Assessment, after: Assessment, *, alpha: float = ALPHA) -> Verdict:
+    """試行の前 (before) と後 (after) を比べて採否を決める。"""
+    if not math.isfinite(after.ssq) or after.ssq <= 0.0:
+        return Verdict(False, "計算が壊れた(残差が数でない)", 0, float("nan"))
+    b = after.n_free - before.n_free
+    # 前から動かしていた変数が「決まらない」の境目を行き来するのは止める理由にしない(Sb2Te3: 際どい
+    # V が配向の試行のたびに引っかかり、Rwp 10.51 → 9.72% の手を全部捨てていた)。残った問題として
+    # 次の評価で「固定」の手が扱う。新しく動かした変数が決まらないのは止める
+    new = {
+        k
+        for k in after.hard_keys - before.hard_keys
+        if not (k[0] == "undetermined" and k[1] in before.free)
+    }
+    resolved = len(before.hard_keys - after.hard_keys)
+    gain = (before.ssq - after.ssq) / after.ssq
+    if new:
+        msgs = tuple(i.message for i in after.issues if i.key in new)
+        return Verdict(
+            False, "あり得ない値・決まらない変数が出た(" + "; ".join(msgs[:2]) + ")",
+            resolved, gain, msgs,
+        )  # fmt: skip
+    dof = max(min(before.n_eff, after.n_eff) - max(before.n_free, after.n_free), MIN_DOF)
+    if b > 0:
+        need_stat = f_critical(b, dof, alpha) * b / dof
+        need = max(need_stat, PRACTICAL_GAIN * b)
+        what = "有意" if need_stat >= PRACTICAL_GAIN * b else "実用上の下限"
+        if gain >= need:
+            return Verdict(
+                True,
+                f"有意に改善(残差 {100 * gain:.2f}% 減、必要 {100 * need:.2f}%)",
+                resolved,
+                gain,
+            )
+        return Verdict(
+            False,
+            f"改善が足りない(残差 {100 * gain:+.2f}%、{what}の基準 {100 * need:.2f}%)",
+            resolved,
+            gain,
+        )
+    if b == 0:
+        if gain >= SAME_SIZE_GAIN or (resolved > 0 and gain > -SAME_SIZE_GAIN):
+            return Verdict(True, f"良くなった(残差 {100 * gain:.2f}% 減)", resolved, gain)
+        return Verdict(False, f"良くならない(残差 {100 * gain:+.2f}%)", resolved, gain)
+    loss = -gain * after.ssq / before.ssq  # = (after − before) / before
+    need = f_critical(-b, dof, alpha) * (-b) / dof
+    if resolved > 0 and loss < need:
+        return Verdict(
+            True,
+            f"変数を減らしても有意に悪くならず、問題が {resolved} つ解けた"
+            f"(残差 {100 * loss:+.2f}%)",
+            resolved,
+            gain,
+        )
+    if resolved == 0:
+        return Verdict(False, "変数を減らしても解ける問題が無い", resolved, gain)
+    return Verdict(False, f"減らすと有意に悪くなる(残差 {100 * loss:+.2f}%)", resolved, gain)

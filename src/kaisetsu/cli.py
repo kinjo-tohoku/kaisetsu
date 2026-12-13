@@ -5,6 +5,7 @@ GUI で作ったプロジェクトファイル(*.kaisetsu.json)を端末から�
 
     kaisetsu refine   PROJECT [--out OUT] [--csv ...] [--reflections ...] [--unexplained ...]
                       [--cif ...]
+    kaisetsu search   PROJECT [--budget 秒] [--initial standard|current]   じっくり自動探索
     kaisetsu calc     PROJECT [--csv ...]            精密化せずに計算と R 因子だけ
     kaisetsu lattice  DATA... --cif CIF [--inst TEMPLATE | --preset NAME] [--csv ...]
     kaisetsu sequence PROJECT DATA... [--csv ...]    連続データ(温度・時間系列)の逐次精密化
@@ -178,6 +179,39 @@ def cmd_refine(args: argparse.Namespace) -> int:
             for line in project.log[n0:]:
                 print("  " + line)
     _say(args.quiet, f"({time.perf_counter() - t0:.1f} s)")
+    _report(project, args.quiet)
+    out = _out_path(path, args.out)
+    save_project(project, out)
+    print(f"保存: {out}")
+    _save_outputs(project, args)
+    return 0
+
+
+def cmd_search(args: argparse.Namespace) -> int:
+    from kaisetsu.io.project import load_project, save_project
+    from kaisetsu.refine.search import auto_search
+
+    path = Path(args.project)
+    project = load_project(path)
+    err = _check_hist(project, args)
+    if err:
+        print(err)
+        return 2
+    if not project.histograms:
+        print("じっくり自動探索は粉末回折のヒストグラムがあるプロジェクトで使えます")
+        return 2
+    if args.initial == "current" and not project.params.free():
+        print("精密化にチェックの入ったパラメータがありません(--initial standard を使ってください)")
+        return 1
+    res = auto_search(
+        project,
+        initial=args.initial,
+        recipe_options={"coordinates": not args.no_coordinates, "adp": not args.no_adp},
+        time_budget=args.budget,
+        max_rounds=args.rounds,
+        progress=None if args.quiet else (lambda s: print(s, flush=True)),
+    )
+    print(res.summary())
     _report(project, args.quiet)
     out = _out_path(path, args.out)
     save_project(project, out)
@@ -373,6 +407,27 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-v", "--verbose", action="store_true", help="精密化のログを全部出す")
     _add_output_options(p)
     p.set_defaults(func=cmd_refine)
+
+    p = sub.add_parser(
+        "search",
+        help="じっくり自動探索: 状態を評価して手(選択配向・非対称など)を試し、"
+        "有意に良くなった手だけを採る",
+    )
+    p.add_argument("project", help="プロジェクトファイル(*.kaisetsu.json)")
+    p.add_argument("--out", help="保存先(既定: <名前>_refined.kaisetsu.json。入力は上書きしない)")
+    p.add_argument(
+        "--initial",
+        choices=["standard", "current"],
+        default="standard",
+        help="初期精密化: standard(標準手順、既定)、current(今のチェックのまま。精密化済みの"
+        "プロジェクトから探索を続けるとき)",
+    )
+    p.add_argument("--budget", type=float, default=600.0, help="時間の上限 [秒](既定 600)")
+    p.add_argument("--rounds", type=int, default=20, help="手を採る回数の上限(既定 20)")
+    p.add_argument("--no-coordinates", action="store_true", help="(standard)原子座標を動かさない")
+    p.add_argument("--no-adp", action="store_true", help="(standard)変位パラメータを動かさない")
+    _add_output_options(p)
+    p.set_defaults(func=cmd_search)
 
     p = sub.add_parser("calc", help="精密化せずにパターンを計算して R 因子と診断を出す")
     p.add_argument("project", help="プロジェクトファイル(*.kaisetsu.json)")
