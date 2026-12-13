@@ -1,6 +1,8 @@
 # kaisetsu
 
-初心者向け・日本語対応の粉末回折解析プログラム。Rietveld 解析から始めて、PDF(二体分布関数)解析と MEM(最大エントロピー法)密度解析まで同じ構造モデル・同じ精密化エンジンで扱うことを目標にしている。
+初心者向け・日本語対応の粉末回折解析プログラム。Rietveld 解析から始めて、PDF(二体分布関数)解析と MEM(最大エントロピー法)密度解析まで同じ構造モデル・同じ精密化エンジンで扱うことを目標にしている。表示は日本語・英語・中国語(簡体字)を選べる。
+
+[English](#english) | [中文](#中文)
 
 計画と設計: [docs/ROADMAP.md](docs/ROADMAP.md)
 
@@ -111,7 +113,7 @@ MIT([LICENSE](LICENSE))。依存ライブラリはすべて商用利用可能な
 ```powershell
 uv sync --extra gui        # PySide6 / pyqtgraph / matplotlib を入れる(開発環境では uv sync で入る)
 uv run kaisetsu-gui        # または uv run python -m kaisetsu.gui
-uv run kaisetsu-gui --lang en   # 主要メニューを英語にする
+uv run kaisetsu-gui --lang en   # 英語の表示(zh で中国語。表示 → 言語 でも選べる)
 ./packaging/build_windows.ps1   # PyInstaller + Inno Setup でインストーラと zip を作る(dist/)
 ```
 
@@ -122,3 +124,30 @@ PDF データの読み込みと標準手順、I(Q) → G(r) の変換、MEM(断�
 相の設定(Le Bail / Pawley、選択配向軸、球面調和関数の集合組織、異方性 U、Stephens 異方的歪み、
 一軸異方的サイズ)、構造の 3D 表示、χ² の推移、図の PNG/SVG 保存も GUI から使える。
 使い方の詳細は [docs/user-guide/getting-started.md](docs/user-guide/getting-started.md)。
+
+## English
+
+kaisetsu is a beginner-friendly powder diffraction program — Rietveld refinement, PDF (pair distribution
+function) analysis and MEM (maximum entropy method) densities with one structural model and one refinement
+engine. The interface is available in Japanese, English and Simplified Chinese.
+
+- Windows: **[kaisetsu-windows-setup.exe](https://github.com/kinjo-tohoku/kaisetsu/releases/latest/download/kaisetsu-windows-setup.exe)** (installer, no administrator rights needed)
+- Guides: [Installation](docs/user-guide/en/install.md), [Getting started](docs/user-guide/en/getting-started.md)
+  (also inside the program: Help → "User guide", F1)
+- Language: View → "言語 / Language / 语言" → English, then restart; or `kaisetsu-gui --lang en`.
+  On the command line, `kaisetsu-cli --lang en …` (or `KAISETSU_LANG=en`) gives English logs, notes and summaries
+  (the column names of exported CSV files are the same in every language).
+- License: MIT ([LICENSE](LICENSE))
+
+## 中文
+
+kaisetsu 是面向初学者的粉末衍射分析程序，用同一个结构模型和同一个精修引擎完成 Rietveld 精修、PDF（对分布函数）
+分析和 MEM（最大熵法）密度分析。界面支持日语、英语和简体中文。
+
+- Windows：**[kaisetsu-windows-setup.exe](https://github.com/kinjo-tohoku/kaisetsu/releases/latest/download/kaisetsu-windows-setup.exe)**（安装程序，无需管理员权限）
+- 文档：[安装](docs/user-guide/zh/install.md)、[入门](docs/user-guide/zh/getting-started.md)
+  （程序中也可阅读：帮助 → “用户指南”，F1）
+- 语言：视图 → “言語 / Language / 语言” → 中文(简体)，重新启动后生效；或 `kaisetsu-gui --lang zh`。
+  命令行中使用 `kaisetsu-cli --lang zh …`（或 `KAISETSU_LANG=zh`），日志、注意信息和结果摘要均为中文
+  （导出的 CSV 文件的列名在任何语言下都相同）。
+- 许可证：MIT（[LICENSE](LICENSE)）

@@ -2,10 +2,9 @@
 
 You can also read this guide inside the program (Help → "User guide", or F1).
 
-**About the English interface.** The main menus, the toolbar and the panel names are translated; many
-labels inside dialogs are still in Japanese. Where a label is not translated yet, this guide gives the
-Japanese text in parentheses so that you can find it on the screen, for example
-"Analysis type (解析の種類)". How to switch the interface to English is described in section 7e.
+**About the English interface.** The whole interface — menus, dialogs, messages, the refinement log, notes and
+summaries — is available in English; how to switch is described in section 7e. This guide uses the labels of the
+English interface.
 
 ## 1. Setting up
 
@@ -63,10 +62,10 @@ replaced by updates). Selecting the data and the CIF in the wizard is all you ne
 ### Specifying the radiation (Cu Kα and others)
 
 In the "Instrument and sample" dialog (toolbar "Instrument", Ctrl+I; it also opens automatically when data
-are loaded), choose the **target** (Cu / Co / Cr / Fe / Mo / Ag) in the radiation box (放射線) and the Kα1 and
-Kα2 wavelengths are filled in. For synchrotron or neutron data choose "Other" (その他) and type the wavelength.
+are loaded), choose the **target** (Cu / Co / Cr / Fe / Mo / Ag) in the "Radiation" box and the Kα1 and
+Kα2 wavelengths are filled in. For synchrotron or neutron data choose "Other" and type the wavelength.
 If you have a GSAS-II .instprm or a GSAS .prm / .inst file (instrument files distributed by APS 11-BM,
-NIST BT-1 and others), "Read instrument file…" (装置ファイルを読む…) imports the wavelength, peak widths,
+NIST BT-1 and others), "Load instrument file…" imports the wavelength, peak widths,
 asymmetry and polarization. Z-Rietveld .zDiffractometer files can also be read (wavelength, zero point,
 U, V, W, X, Y; asymmetry stays at its default). For .ras/.rasx/.xrdml files the target and wavelength stored
 in the file are applied automatically. Typical polarization factors P: 0.5 with a Ni filter, 0.56 (Cu) with a
@@ -86,7 +85,7 @@ Open Data → "First refinement (wizard)…" and
 2. choose the CIF (the space group and lattice parameters are shown);
 3. choose an instrument preset (Cu Kα Bragg-Brentano, synchrotron, neutron, …) and correct the wavelength
    if it differs;
-4. choose Rietveld or Le Bail under "Analysis type" (解析の種類). Rietveld calculates the intensities from the
+4. choose Rietveld or Le Bail under "Analysis type". Rietveld calculates the intensities from the
    atomic coordinates in the CIF and refines the structure. Le Bail does not use the structure: it fits the
    intensity of each reflection to the data and determines only the lattice parameters and the peak shape
    (use it when the structure is unknown or doubtful, when the CIF has no atomic coordinates, or when you only
@@ -99,20 +98,18 @@ to add to the current one. To simply choose the data again, start a new project 
 second data set or phase to refine together).
 
 ```
-[Scale and background]           variables 7   Rwp = 40.3%  χ² = 66.5
-[Lattice and peak position]      variables 11  Rwp = 24.7%  χ² = 25.1
-[Peak width W]                   variables 12  Rwp = 16.8%  χ² = 11.6
-[Peak widths U, V, X, Y]         variables 16  Rwp = 12.6%  χ² = 6.5
-[Atomic coordinates]             variables 27  Rwp = 12.4%  χ² = 6.3
-[Displacement parameters]        variables 32  Rwp = 9.9%   χ² = 4.0
+[Scale and background]                   7 variables  Rwp = 40.3%  χ² = 66.5
+[Lattice parameters and peak positions]  11 variables  Rwp = 24.7%  χ² = 25.1
+[Peak width W]                           12 variables  Rwp = 16.8%  χ² = 11.6
+[Peak widths U, V, X, Y]                 16 variables  Rwp = 12.6%  χ² = 6.5
+[Atomic coordinates]                     27 variables  Rwp = 12.4%  χ² = 6.3
+[Displacement parameters]                32 variables  Rwp = 9.9%   χ² = 4.0
 ```
 
-(The stage names in the log are in Japanese.)
-
-The first stage, "match the initial peak widths to the data", compares the apparent width of the highest
+The first stage, "Match initial peak widths to the data", compares the apparent width of the highest
 peak in the data and in the calculation, and rescales all width parameters if they differ by more than a
 factor of 2 (for example when high-resolution data are read with the synchrotron preset; nothing is changed
-within a factor of 2). The next stage, "scan the initial lattice parameters", varies the lattice parameters
+within a factor of 2). The next stage, "Scan initial lattice parameters", varies the lattice parameters
 from the CIF in fine steps over ±1% (the step is the peak width at the high-angle end) and starts from the
 value where the calculated peaks overlap the observed ones. When the start is outside this valley, least
 squares cannot move the lattice parameters in the right direction (with synchrotron-sharp peaks it gets stuck
@@ -124,7 +121,7 @@ if the start is already right (the log then says that the initial values are bes
 more (monochromatized data; nothing happens for synchrotron or neutron data). When it is adopted, peak widths
 that had been fixed because they became negative with the Kα2 model are refined again. The radiation model is
 decided first, and then the position-correction and bump trials follow.
-"Lattice and peak position" first refines only the zero point; after the peak widths fit, "choose the
+"Lattice parameters and peak positions" first refines only the zero point; after the peak widths fit, "Choose the
 peak-position correction" tries zero point only / sample displacement only / both from the same values and
 chooses by χ². The main systematic error of flat-plate (Bragg-Brentano) samples is a height error of the
 sample (Δ2θ ∝ cos θ); if only the zero point is refined, the lattice parameters absorb this error (a height
@@ -132,9 +129,9 @@ error of 0.15 mm shifts a by −200 ppm, which χ² does not reveal). If the dif
 fewer variables is taken. Even when "both" fits best, if the zero point and the displacement are strongly
 correlated (|ρ| ≥ 0.95: a narrow 2θ range or few reflections) the two cannot be told apart and the lattice
 parameters drift, so the better single correction is taken (the log gives the reason). In the wizard you can
-also fix the choice under "Peak-position correction" (ピーク位置の補正) to "zero point only", "sample
+also fix the choice under "Peak-position correction" to "zero point only", "sample
 displacement only" or "both" (choose "sample displacement only" if you want to keep a calibrated zero point).
-The next stage, "try residual bumps as background", looks for broad bumps left in the residual (from a glass
+The next stage, "Try residual bumps as background", looks for broad bumps left in the residual (from a glass
 capillary or an amorphous component), adds Gaussian humps to the background, refines, and adopts them if Rwp
 improves by 0.5 points or more (the log gives the centre and width). If a hump shrinks to 10 times the peak
 width, it is fitting a peak misfit rather than a bump, and it is not adopted.
@@ -143,16 +140,16 @@ The removal of Kα2 and the humps adopted by the standard recipe are undone toge
 For synchrotron data (λ < 1.2 Å) the asymmetry SH/L is refined as well. For phases whose scattering is
 dominated by heavy atoms (for example O in PbSO4), the "displacement parameters" stage uses one common U_iso for
 the light atoms (O, C, Li, …), because they cannot be determined individually (the log says so).
-If "Also run Le Bail" (Le Bail も走らせる) is ticked, the Rwp of a structure-free Le Bail fit (the lower limit
+If "Also run Le Bail (no structure)…" is ticked, the Rwp of a structure-free Le Bail fit (the lower limit
 given by the profile and background alone) is shown at the end. A large difference from the Rietveld Rwp
 suggests looking at the structural model (occupancies, preferred orientation, a second phase).
 When the analysis type is Le Bail, the phase is switched to the Le Bail method ("Le Bail" is shown in the phase
 list), the coordinate and displacement-parameter stages are skipped, and the lattice parameters and peak widths
 are refined while the reflection intensities are re-fitted to the data at each stage (no R_Bragg or structural
-quantities are given). To continue with Rietveld afterwards, set the phase back to "calculated from the
-structural model (Rietveld)" in Data → "Phase settings…" and run the standard recipe (the lattice parameters
+quantities are given). To continue with Rietveld afterwards, set the phase back to "Calculate from the
+structure model (Rietveld)" in Data → "Phase settings…" and run the standard recipe (the lattice parameters
 and peak widths start from the values found).
-The notes ("注意:") after the refinement also list peaks that the phases cannot explain and candidate bumps
+The notes ("Note:") after the refinement also list peaks that the phases cannot explain and candidate bumps
 (Refine → "Inspect residuals (unindexed peaks, humps)…" turns them into excluded regions or humps).
 
 ## 4. The main window
@@ -205,7 +202,7 @@ Refining many parameters at once easily diverges, so add them a few at a time.
 2. Add the further phases with "Add CIF" on the toolbar. Each phase gets its scale factor `h0:<phase>:scale`
    (initial value 1). For a minor phase, first calculate with F5 to see its height, reduce the scale by hand and
    only then refine it; this is more stable.
-3. Run the "standard recipe" with the target phase set to "all phases" (すべての相).
+3. Run the "standard recipe" with the target phase set to "All phases".
 4. "Summary" (Refine → "Show summary") gives R_Bragg and the weight fraction (wt%) of each phase. The weight
    fractions follow Hill & Howard (1987), W_p = S_p M_p / Σ S_j M_j (M is the mass of the unit cell), and the ±
    values come from the esd of the scale factors.
@@ -253,7 +250,7 @@ there). Excluded regions are saved in the project file.
 
 - File → "Save project" saves everything (data, model, parameters, log) to a `.kaisetsu.json` file.
   When there are unsaved changes, the window title shows `*`, and on closing or opening another project you are
-  asked whether to save (保存する / 保存しない / キャンセル: save / don't save / cancel). Saving to a place that
+  asked whether to save ("Save" / "Don't save" / "Cancel"). Saving to a place that
   cannot be written (read-only, locked by OneDrive) gives an error; use "Save as…" with another place.
 - "Export calculated pattern as CSV…", "Export reflection list as CSV…" and "Export phase as CIF (opens in
   VESTA)…" pass the results to other programs (Excel, VESTA, …). While a PDF is shown, the calculated-pattern
@@ -337,7 +334,7 @@ After a Rietveld refinement, Refine → "MEM density…".
    structural model) or, if the phase has been set to Pawley, from the Pawley intensities (with σ and
    correlations).
 2. Grid spacing (default 0.1 Å; finer is smoother but slower). For neutrons with negative scattering lengths (Ti,
-   Mn, H, …) tick the two-channel option (2 チャンネル).
+   Mn, H, …) tick "Two-channel".
 3. Run MEM. It takes tens of seconds to minutes until C (= χ²) reaches 1. Browse sections (perpendicular to the
    a, b or c axis) with the slider and check the positions and values of the maxima. If C cannot reach 1 because
    some F_obs are inconsistent with a positive density (a rough model, how overlapping reflections were divided,
@@ -384,7 +381,7 @@ To try it, use `data/public/nac/PG3_22048.gsa` with `POWGEN_1066.instprm` and th
 - **Several banks**: for files with several BANKs, choose a bank or "all banks" to add a histogram per bank (the
   instrument dialog appears for each bank; to refine them together, just tick `h0:`, `h1:`, … together in the
   parameter table).
-- **Absorption**: enter μR of the vanadium can at λ = 1 Å ("absorption μR" (吸収 μR) in the dialog, or
+- **Absorption**: enter μR of the vanadium can at λ = 1 Å ("Absorption μR" in the dialog, or
   `h0:sample:mu_r`). The correction is scaled with the wavelength of each reflection. Refine it for strongly
   absorbing samples (Cd, Gd, B, …) when long-d reflections come out too weak.
 - **Extinction**: when the crystallites are large (several μm or more) and strong reflections are weaker than
@@ -394,23 +391,27 @@ To try it, use `data/public/nac/PG3_22048.gsa` with `POWGEN_1066.instprm` and th
 ## 7d. Sequential refinement of series (temperature, time)
 
 Finish the refinement of the first data set, tick the parameters to refine, and open Data →
-"Sequential refinement…". Choose several files and click "Run" (実行): they are refined in turn, each starting
+"Sequential refinement…". Choose several files and click "Run": they are refined in turn, each starting
 from the previous result, and a table of Rwp, χ², notes and every parameter (with esd) appears. "Save as CSV"
-(CSV に保存) passes it to a spreadsheet. The note column of the table and the CSV records unconverged fits (stopped
+passes it to a spreadsheet. The note column of the table and the CSV records unconverged fits (stopped
 at the evaluation limit), re-scans of the lattice parameters, much worse fits than the previous data set (the next
 data set then starts from the previous values) and reasons for failures.
 "Stop" stops after the current data set.
 The project in the main window does not change. To use the last data set and its result in the main window,
-click "Apply result to main window" (結果をメインに反映; it opens as an unsaved project, so save it under a name
+click "Apply result to main window" (it opens as an unsaved project, so save it under a name
 if needed).
 In scripts, `kaisetsu.refine.sequential.refine_sequence` does the same.
 
-## 7e. English UI and large data
+## 7e. Display language (Japanese, English, Chinese) and large data
 
-- To switch the interface to English, choose View → "Language" → "English" and restart kaisetsu (the same
-  menu switches back to 日本語). You can also start it with `kaisetsu-gui --lang en` (or set the setting
-  "language" to "en"). The main menus, toolbar and panel names are in English, and Help → "User guide" (F1)
-  opens this English guide; many dialog labels are still in Japanese.
+- To switch the display language, choose View → "言語 / Language / 语言" → English (or 日本語 / 中文(简体))
+  and restart kaisetsu. You can also start it with `kaisetsu-gui --lang en` (`--lang zh` for Chinese). Menus,
+  dialogs, messages, the refinement log and notes, the summary and the peak lists of the residual inspection then
+  use that language, and Help → "User guide" (F1) opens the guide in that language. On the command line use
+  `kaisetsu-cli --lang en …` (or the environment variable `KAISETSU_LANG=en`). Log lines and notes stay in the
+  project in the language they were written in. The column names of the exported CSV files (calculated pattern,
+  reflection list, unexplained peaks: `two_theta`, `y_obs`, …) are the same in every language so that scripts
+  can read them.
 - Data with tens of thousands of points or more can be saved with `save_project(proj, path, external_arrays=True)`
   in a script: the arrays go into a .npz file of the same name (the JSON stays small). Load it with the same
   `load_project`.
@@ -427,8 +428,8 @@ are not needed. Typical uses: checking lattice parameters after phase identifica
 refinement, and synchrotron micro-XRD (mapping) with a μm beam, where few grains make the intensities unreliable.
 To Le Bail a single data set with the same flow as the wizard, choose it as the analysis type in the wizard
 (section 3).
-Several files (mapping, in-situ measurements) are processed in turn and can be saved with "Save as CSV"; the last
-result can be opened in the main window (メインウィンドウで開く) to look at the plot or continue refining by hand.
+Several files (mapping, in-situ measurements) are processed in turn and can be saved with "Save as CSV"; "Open last
+result in main window" shows the plot of the last result and lets you continue refining by hand.
 In scripts, `kaisetsu.refine.lattice.refine_lattice` / `refine_lattice_batch` do the same.
 
 Points to watch with data integrated from synchrotron area detectors:
@@ -436,23 +437,22 @@ Points to watch with data integrated from synchrotron area detectors:
 - **Errors of the sample–detector distance and the wavelength correlate almost perfectly with the lattice
   parameters** (a sample-position error of 30 μm at a distance of 300 mm gives Δa/a = 10⁻⁴). The basic approach is
   to measure a standard (CeO2, LaB6) under the same conditions to calibrate the instrument, save it with
-  "Instrument and sample" → "Save as template" (テンプレートに保存) to a *.kaisetsu-inst.json file, use that template,
-  and set the position correction (位置の補正) to "do not refine" (動かさない). For absolute values place the standard
+  "Instrument and sample" → "Save as template…" to a *.kaisetsu-inst.json file, use that template,
+  and set "Peak-position correction" to "Fixed (use the calibrated template)". For absolute values place the standard
   at the same position as the sample or mix in an internal standard. Relative values (changes in mapping or in-situ
   measurements) are reliable to 10⁻⁵.
-- **Wavelength**: the 0.5 Å of the synchrotron preset is a placeholder. Tick "Change the wavelength" (波長を変える)
+- **Wavelength**: the 0.5 Å of the synchrotron preset is a placeholder. Tick "Override wavelength"
   under instrument and sample and enter the calibrated value of the beamline (the wavelength determined with a
   standard) in Å. Without the tick the box only shows the wavelength of the selected instrument (preset, template or
   main window). An entered wavelength is treated as a single wavelength (no Kα2), so it is normally not ticked for
   laboratory X-ray data. If the data header contains a wavelength, it is shown in the log (it is not used
   automatically; it becomes the initial value when you tick the box).
   On the command line, use for example `--wavelength 0.41378`.
-- With the position correction set to "sample–detector distance" (試料–検出器距離), sample:disp_y (Δ2θ ∝ sin 2θ) is
+- With the peak-position correction set to "Sample–detector distance", sample:disp_y (Δ2θ ∝ sin 2θ) is
   refined. With few reflections or a narrow 2θ range it correlates with the lattice parameters and neither is
   determined; the notes then say so.
 - "Peak widths" refines only the sample broadening (Lorentzian components X, Y) by default and keeps the
-  instrumental U, V, W of the template. For an uncalibrated instrument choose to refine the instrumental widths as
-  well (装置の幅も動かす).
+  instrumental U, V, W of the template. For an uncalibrated instrument choose "Also refine instrument widths".
 - .chi and .xy files from Fit2D / Dioptas / pyFAI are read directly. If the intensities are normalised and not
   counts, the absolute esd values cannot be trusted (they are rescaled with χ², so relative values can be used).
 
@@ -480,7 +480,7 @@ kaisetsu-cli selftest                                     self test
 The options of `refine` are the same as in the "standard recipe" dialog of the GUI (`--no-coordinates`,
 `--no-adp`, `--occupancy`, `--position auto|zero|displacement|both` (default auto; `--displacement` is the same as
 `--position displacement`), `--preferred-orientation`, `--roughness`, `--no-cell-scan`, `--no-kalpha2-trial`,
-`--no-humps`, `--cycles`). If a refinement stopped at the evaluation limit without converging, a note ("注意:") is
+`--no-humps`, `--cycles`). If a refinement stopped at the evaluation limit without converging, a note ("Note:") is
 printed even with `-q`. The input project is not overwritten; the result is saved to `--out` or
 `<name>_refined.kaisetsu.json`. You can open the resulting project in the GUI to look at the plot.
 The instrument for `lattice` is given as a template saved from the instrument settings of the GUI (.json), a
@@ -513,13 +513,13 @@ g0:<phase>:scale|delta1|delta2|sratio|spdiameter   PDF parameters of the phase
 - **The background does not fit (rise at low angles, gentle undulations)**: increase the number of terms in
   Data → "Background…" (default 8 on loading, 12 in the wizard, 8–16 as a guide; with 13 public data sets, going
   from 8 to 16 terms improved 8 of them). The background is estimated automatically avoiding the peaks when data
-  are loaded; ticking "re-estimate" (推定し直す) after changing the number of terms recreates the initial values as
-  well. If the background starts to absorb the tails of the peaks where they are dense at high angles, reduce the
+  are loaded; ticking "Re-estimate the background from the observed pattern" after changing the number of terms
+  recreates the initial values as well. If the background starts to absorb the tails of the peaks where they are dense at high angles, reduce the
   number of terms.
 - **Broad bumps from a glass capillary or an amorphous component**: the standard recipe (and the wizard) looks for
   broad bumps in the residual after the peak widths and tries Gaussian humps in the background (the log gives the
   centre and width when they are adopted). If a bump is not picked up automatically, enter the number, centres
-  and widths under "amorphous humps" (非晶質ハンプ) in Data → "Background…", or tick the bump in Refine → "Inspect
+  and widths under "Amorphous humps (Gaussian)" in Data → "Background…", or tick the bump in Refine → "Inspect
   residuals (unindexed peaks, humps)…" and click "Add selected humps to background". The hump parameters
   (`h0:hump0:center|fwhm|height`) are refined together with the background in the "scale and background" stage of
   the standard recipe. Increasing the Chebyshev terms to about 20 also absorbs bumps, but then the tails of the
@@ -576,7 +576,7 @@ g0:<phase>:scale|delta1|delta2|sratio|spdiameter   PDF parameters of the phase
   sometimes wrong). It appears in the notes after the refinement. Try other candidate space groups and compare Rwp
   and U_iso.
 - **U_iso becomes negative**: typically the surface-roughness effect of strongly absorbing samples packed in a flat
-  plate (reproducible with the LaB6 sample). Tick "refine surface roughness" in the "standard recipe", or refine
+  plate (reproducible with the LaB6 sample). Tick "Refine surface roughness (…)" in the "standard recipe", or refine
   `h0:sample:rough_a` (1 = no correction, smaller = rougher; b is fixed at 1). It also happens when the background
   is too high or the polarization factor is wrong. The notes after the refinement help too.
 - **Refining an occupancy gives a huge esd**: the occupancy of a site that is fully occupied and not mixed cannot
