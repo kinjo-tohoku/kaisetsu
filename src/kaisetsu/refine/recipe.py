@@ -34,6 +34,7 @@ import numpy as np
 import numpy.typing as npt
 
 from kaisetsu.errors import PatternSizeError
+from kaisetsu.i18n import tr
 from kaisetsu.pattern.instrument import CWInstrument, GeometryKind
 from kaisetsu.refine.cell_scan import scan_all_cells
 from kaisetsu.refine.lsq import position_correlations
@@ -57,7 +58,11 @@ POSITION_TAILS = ("inst:zero", "sample:displacement", "sample:disp_x", "sample:d
 
 @dataclass
 class Step:
-    """レシピの 1 段階。"""
+    """レシピの 1 段階。
+
+    name は段階の ID(CLI やテストが日本語の名前で比べる)なので訳さずに持ち、表示するときに
+    `tr(step.name)` で今の言語にする(標準手順の段階名は訳の辞書にある)。
+    """
 
     name: str
     patterns: tuple[str, ...]
@@ -157,6 +162,20 @@ class Recipe:
         self.steps.append(Step(name, tuple(patterns), max_cycles, **kw))  # type: ignore[arg-type]
         return self
 
+    def _log(self, project: Project, step: Step, text: str) -> None:
+        """段階の 1 行をログに足す(「レシピ '…' 段階 '…': 本文」)。
+
+        レシピ名と段階名は ID なので、ここで表示の言語にする(辞書に無い利用者定義の名前はそのまま)。
+        """
+        project.log.append(
+            tr(
+                "レシピ '{recipe}' 段階 '{step}': {text}",
+                recipe=tr(self.name),
+                step=tr(step.name),
+                text=text,
+            )
+        )
+
     def run(
         self,
         project: Project,
@@ -219,7 +238,7 @@ class Recipe:
                 continue
             if step.prepare is not None:
                 for line in step.prepare(project, step):
-                    project.log.append(f"レシピ '{self.name}' 段階 '{step.name}': {line}")
+                    self._log(project, step, line)
             available: list[str] = []
             for pat in step.patterns:
                 for p in project.params.select(pat):
@@ -231,9 +250,7 @@ class Recipe:
                         project.fix(pat)
             if step.patterns and not available:
                 # 対象が無い段階(平板でない試料の表面粗さ、実験室データの放射光向け非対称など)
-                project.log.append(
-                    f"レシピ '{self.name}' 段階 '{step.name}': 対象のパラメータが無いので飛ばします"
-                )
+                self._log(project, step, tr("対象のパラメータが無いので飛ばします"))
                 continue
             if available:
                 project.vary(*available)
@@ -253,9 +270,12 @@ class Recipe:
                         q.value = snapshot[q.name]
                 project.params.evaluate_ties()
                 project.params.apply_all()
-                msg = (
-                    f"レシピ '{self.name}' 段階 '{step.name}' でパラメータが発散したので、"
-                    f"段階前の値に戻して止めました。{exc}"
+                msg = tr(
+                    "レシピ '{recipe}' 段階 '{step}' でパラメータが発散したので、"
+                    "段階前の値に戻して止めました。{error}",
+                    recipe=tr(self.name),
+                    step=tr(step.name),
+                    error=exc,
                 )
                 project.log.append(msg)
                 raise PatternSizeError(msg) from exc
@@ -266,16 +286,14 @@ class Recipe:
             if step.after is not None:
                 lines, again = step.after(project, step)
                 for line in lines:
-                    project.log.append(f"レシピ '{self.name}' 段階 '{step.name}': {line}")
+                    self._log(project, step, line)
                 if again and project.params.free():
                     res = project.refine(
                         max_cycles=step.max_cycles,
                         progress=iteration_progress,
                         le_bail_cycles=lb_cycles,
                     )
-            project.log.append(
-                f"レシピ '{self.name}' 段階 '{step.name}': {project.rfactors()['total']}"
-            )
+            self._log(project, step, str(project.rfactors()["total"]))
             results.append(res)
             last_refined = (step, res)
             if progress is not None:
@@ -294,8 +312,12 @@ class Recipe:
                 )
                 if new_res is not res:  # 精密化し直したときだけ(重複して足さない)
                     project.log.append(
-                        f"レシピ '{self.name}' 段階 '{step.name}'(ローレンツ幅の点検): "
-                        f"{project.rfactors()['total']}"
+                        tr(
+                            "レシピ '{recipe}' 段階 '{step}'(ローレンツ幅の点検): {text}",
+                            recipe=tr(self.name),
+                            step=tr(step.name),
+                            text=str(project.rfactors()["total"]),
+                        )
                     )
                     results.append(new_res)
                     if progress is not None:
@@ -392,9 +414,14 @@ class Recipe:
                 if name not in self._guard_fixed:
                     self._guard_fixed.append(name)
             what = ", ".join(f"{n} = {project.params[n].value:g}" for n in fixed)
-            project.log.append(
-                f"レシピ '{self.name}' 段階 '{step.name}': ピーク幅(ガウス Γ_G²、ローレンツ Γ_L、"
-                f"TOF の σ²)がデータの一部で負になったので {what} を固定してやり直します"
+            self._log(
+                project,
+                step,
+                tr(
+                    "ピーク幅(ガウス Γ_G²、ローレンツ Γ_L、TOF の σ²)がデータの一部で負になったので"
+                    " {params} を固定してやり直します",
+                    params=what,
+                ),
             )
             if not project.params.free():
                 # 幅だけを動かす段階で最後の 1 つを固定した(ユーザー定義の手順など)。精密化する
@@ -422,7 +449,6 @@ class Recipe:
         (Rwp 75%。装置ファイル .prm を使えば 20%。レビュー 2026-12-12 RA-5)。比が 2 倍以内なら
         何もしない。
         """
-        prefix = f"レシピ '{self.name}' 段階 '{step.name}'"
         for i, h in enumerate(project.histograms):
             inst = h.instrument
             if not isinstance(inst, CWInstrument):
@@ -460,10 +486,17 @@ class Recipe:
                     name = f"h{i}:inst:{k}"
                     if name in project.params:
                         self._run_start[name] = project.params[name].value
-                project.log.append(
-                    f"{prefix}: h{i} のピーク幅の初期値が観測と {ratio:.2g} 倍違うので、"
-                    f"幅のパラメータを縮尺しました(U, V, W は {ratio**2:.2g} 倍、"
-                    f"X, Y, Z は {ratio:.2g} 倍)"
+                self._log(
+                    project,
+                    step,
+                    tr(
+                        "h{hist} のピーク幅の初期値が観測と {ratio:.2g} 倍違うので、"
+                        "幅のパラメータを縮尺しました(U, V, W は {ratio2:.2g} 倍、"
+                        "X, Y, Z は {ratio:.2g} 倍)",
+                        hist=i,
+                        ratio=ratio,
+                        ratio2=ratio**2,
+                    ),
                 )
 
     def _cell_scan(self, project: Project, step: Step) -> None:
@@ -472,16 +505,17 @@ class Recipe:
         合成 LaB6(放射光級の幅)で初期値が +0.6% ずれると「格子定数とピーク位置」は谷を
         見つけられず、±3% では発散した。走査は 1 点 = パターン計算 1 回で、数秒で済む。
         """
-        prefix = f"レシピ '{self.name}' 段階 '{step.name}'"
         try:
             # 選んだ相だけ(CLI の --phase。以前は全部の相の格子を振った。レビュー 2026-12-12 C-18)
             results = scan_all_cells(project, phases=_phases_of_step(project, step))
         except (PatternSizeError, ValueError, np.linalg.LinAlgError) as exc:
-            project.log.append(f"{prefix}: 走査でエラー({exc})。初期値のまま進めます")
+            self._log(project, step, tr("走査でエラー({error})。初期値のまま進めます", error=exc))
             return
         for r in results:
             if r.names:
-                project.log.append(f"{prefix}: 相 {r.phase}: {r.message}")
+                self._log(
+                    project, step, tr("相 {phase}: {message}", phase=r.phase, message=r.message)
+                )
 
     def _kalpha2_trial(
         self,
@@ -514,9 +548,8 @@ class Recipe:
             and h.instrument.radiation.ratio2 > 0.0
         ]
         targets = [project.histograms[i] for i in target_idx]
-        prefix = f"レシピ '{self.name}' 段階 '{step.name}'"
         if not targets or not project.params.free():
-            project.log.append(f"{prefix}: Kα2 の無い装置なので飛ばします")
+            self._log(project, step, tr("Kα2 の無い装置なので飛ばします"))
             return None
         state = _ModelState.capture(project)
         guard_fixed = list(self._guard_fixed)
@@ -583,7 +616,7 @@ class Recipe:
                 rwp1 = project.rfactors()["total"].rwp
             except (PatternSizeError, ValueError, np.linalg.LinAlgError) as exc:
                 res = None
-                project.log.append(f"{prefix}: Kα2 なしの試行でエラー({exc})")
+                self._log(project, step, tr("Kα2 なしの試行でエラー({error})", error=exc))
         except BaseException:
             # 中止など。Kα2 を外したままにしない
             state.restore(project)
@@ -591,22 +624,32 @@ class Recipe:
             raise
         if res is not None and rwp0 - rwp1 >= KALPHA2_GAIN:
             again = [n for n in released if project.params[n].is_free]
-            project.log.append(
-                f"{prefix}: Kα2 なしの方が合います(Rwp {100 * rwp0:.2f}% → {100 * rwp1:.2f}%)。"
-                "単色化されたデータとみなして Kα2 を外しました"
-                + (
-                    f"。Kα2 ありのモデルで負になって固定していた幅({', '.join(again)})は"
-                    "動かし直しています"
-                    if again
-                    else ""
-                )
+            text = tr(
+                "Kα2 なしの方が合います(Rwp {before:.2f}% → {after:.2f}%)。"
+                "単色化されたデータとみなして Kα2 を外しました",
+                before=100 * rwp0,
+                after=100 * rwp1,
             )
+            if again:
+                text = tr(
+                    "{text}。Kα2 ありのモデルで負になって固定していた幅({names})は"
+                    "動かし直しています",
+                    text=text,
+                    names=", ".join(again),
+                )
+            self._log(project, step, text)
             return res
         state.restore(project)
         self._guard_fixed = guard_fixed
-        project.log.append(
-            f"{prefix}: Kα2 なしでは良くなりません(Rwp {100 * rwp0:.2f}% → {100 * rwp1:.2f}%)。"
-            "Kα2 ありのまま進めます"
+        self._log(
+            project,
+            step,
+            tr(
+                "Kα2 なしでは良くなりません(Rwp {before:.2f}% → {after:.2f}%)。"
+                "Kα2 ありのまま進めます",
+                before=100 * rwp0,
+                after=100 * rwp1,
+            ),
         )
         return None
 
@@ -632,22 +675,27 @@ class Recipe:
         モデルで合わせた例: 中心 44.49°、幅 0.12°、高さ 19000 の「ハンプ」と U_iso = −0.006。
         レビュー 2026-12-12 GM)。
         """
-        prefix = f"レシピ '{self.name}' 段階 '{step.name}'"
         state = _ModelState.capture(project)
         rwp0 = project.rfactors()["total"].rwp
+        sep = tr("、")  # 列挙の区切り(英語では ", ")
         #: 候補: (ヒストグラム, 中心, 幅, 高さ, 幅の下限, ログ用の説明)
         cands: list[tuple[int, float, float, float, float, str]] = []
         for i in range(len(project.histograms)):
             feats = find_residual_features(project, i, hump_min_fraction=HUMP_MIN_FRACTION)
             for hm in feats.humps[:HUMP_MAX_PER_HISTOGRAM]:
-                note = (
-                    f"h{i}: {hm.center:.1f}{feats.unit} を中心に幅 {hm.fwhm:.1f}{feats.unit}"
-                    f"(高さは最大ピークの {100 * hm.height / feats.net_max:.0f}%)"
+                note = tr(
+                    "h{hist}: {center:.1f}{unit} を中心に幅 {fwhm:.1f}{unit}"
+                    "(高さは最大ピークの {height:.0f}%)",
+                    hist=i,
+                    center=hm.center,
+                    unit=feats.unit,
+                    fwhm=hm.fwhm,
+                    height=100 * hm.height / feats.net_max,
                 )
                 lower = HUMP_MIN_WIDTH_FACTOR * feats.fwhm
                 cands.append((i, hm.center, hm.fwhm, hm.height, lower, note))
         if not cands:
-            project.log.append(f"{prefix}: 残差に広いこぶは無いので飛ばします")
+            self._log(project, step, tr("残差に広いこぶは無いので飛ばします"))
             return None
         all_notes = [c[5] for c in cands]
         res: FitResult | None = None
@@ -677,7 +725,9 @@ class Recipe:
                     )
                     rwp1 = project.rfactors()["total"].rwp
                 except (PatternSizeError, ValueError, np.linalg.LinAlgError) as exc:
-                    project.log.append(f"{prefix}: こぶをハンプにする試行でエラー({exc})")
+                    self._log(
+                        project, step, tr("こぶをハンプにする試行でエラー({error})", error=exc)
+                    )
                     break
                 stuck = [
                     k
@@ -700,31 +750,50 @@ class Recipe:
             state.restore(project)
             raise
         if narrow:
-            project.log.append(
-                f"{prefix}: 残差のこぶ(" + "、".join(narrow) + ")はハンプにすると幅がピーク幅の "
-                f"{HUMP_MIN_WIDTH_FACTOR:g} 倍まで縮みます。非晶質のこぶではなく Bragg ピークの"
-                "合わなさ(プロファイル、強度、第二相)とみて、ハンプにはしません"
+            self._log(
+                project,
+                step,
+                tr(
+                    "残差のこぶ({humps})はハンプにすると幅がピーク幅の {factor:g} 倍まで縮みます。"
+                    "非晶質のこぶではなく Bragg ピークの合わなさ(プロファイル、強度、第二相)"
+                    "とみて、ハンプにはしません",
+                    humps=sep.join(narrow),
+                    factor=HUMP_MIN_WIDTH_FACTOR,
+                ),
             )
         if res is not None and cands and rwp0 - rwp1 >= HUMP_GAIN:
-            project.log.append(
-                f"{prefix}: 残差の広いこぶを背景のガウスのハンプにしました("
-                + "、".join(c[5] for c in cands)
-                + f"。Rwp {100 * rwp0:.2f}% → {100 * rwp1:.2f}%)。非晶質成分(ガラスキャピラリ"
-                "など)の可能性があります。第二相の広いピークなら、その相の CIF を足してください。"
-                "パラメータは h*:hump*:center|fwhm|height です"
+            self._log(
+                project,
+                step,
+                tr(
+                    "残差の広いこぶを背景のガウスのハンプにしました({humps}。"
+                    "Rwp {before:.2f}% → {after:.2f}%)。非晶質成分(ガラスキャピラリなど)の"
+                    "可能性があります。第二相の広いピークなら、その相の CIF を足してください。"
+                    "パラメータは h*:hump*:center|fwhm|height です",
+                    humps=sep.join(c[5] for c in cands),
+                    before=100 * rwp0,
+                    after=100 * rwp1,
+                ),
             )
             return res
         state.restore(project)
         if cands:
-            project.log.append(
-                f"{prefix}: 残差のこぶ("
-                + "、".join(c[5] for c in cands)
-                + ")を背景のハンプにしても良くなりません"
-                f"(Rwp {100 * rwp0:.2f}% → {100 * rwp1:.2f}%)。ハンプ無しのまま進めます"
+            self._log(
+                project,
+                step,
+                tr(
+                    "残差のこぶ({humps})を背景のハンプにしても良くなりません"
+                    "(Rwp {before:.2f}% → {after:.2f}%)。ハンプ無しのまま進めます",
+                    humps=sep.join(c[5] for c in cands),
+                    before=100 * rwp0,
+                    after=100 * rwp1,
+                ),
             )
         elif not narrow:
-            project.log.append(
-                f"{prefix}: 残差のこぶ(" + "、".join(all_notes) + ")は試せませんでした"
+            self._log(
+                project,
+                step,
+                tr("残差のこぶ({humps})は試せませんでした", humps=sep.join(all_notes)),
             )
         return None
 
@@ -756,7 +825,6 @@ class Recipe:
 
         出典: W. C. Hamilton, Acta Cryst. 18, 502-510 (1965)(R 因子比の有意性検定)
         """
-        prefix = f"レシピ '{self.name}' 段階 '{step.name}'"
         cell: list[str] = []
         pos: list[Parameter] = []
         for pat in step.patterns:
@@ -772,14 +840,19 @@ class Recipe:
         both = zero + [n for n in disp if n not in zero]
         candidates: list[tuple[str, list[str]]] = []
         seen: list[frozenset[str]] = []
-        for label, names in (("ゼロ点のみ", zero), ("試料変位のみ", disp), ("両方", both)):
+        # ラベルはログに出すだけなので、表示の言語で持つ
+        for label, names in (
+            (tr("ゼロ点のみ"), zero),
+            (tr("試料変位のみ"), disp),
+            (tr("両方"), both),
+        ):
             key = frozenset(names)
             if names and key not in seen:
                 seen.append(key)
                 candidates.append((label, names))
         if len(candidates) <= 1:
             # 試す候補が無い(TOF だけ、位置のパラメータが無い)。前の段階で動かした補正のまま進む
-            project.log.append(f"{prefix}: 試す候補が無い(ゼロ点だけ)ので飛ばします")
+            self._log(project, step, tr("試す候補が無い(ゼロ点だけ)ので飛ばします"))
             return None
         state = _ModelState.capture(project)
         if cell:
@@ -823,11 +896,22 @@ class Recipe:
             if singles:
                 fallback = min(singles, key=lambda t: t.chi2)
                 z, d, rho = degenerate[0]
-                project.log.append(
-                    f"{prefix}: {best.label} は χ² が最小(χ² = {best.chi2:.4f})ですが、"
-                    f"{z} と {d} の相関が {rho:+.3f} で、このデータでは 2 つを区別できません。"
-                    f"両方を動かすと格子定数がその相関の方向に流れるので、{fallback.label}"
-                    f"(χ² = {fallback.chi2:.4f})を採ります"
+                self._log(
+                    project,
+                    step,
+                    tr(
+                        "{best} は χ² が最小(χ² = {chi2:.4f})ですが、"
+                        "{zero} と {displacement} の相関が {rho:+.3f} で、このデータでは 2 つを"
+                        "区別できません。両方を動かすと格子定数がその相関の方向に流れるので、"
+                        "{fallback}(χ² = {fallback_chi2:.4f})を採ります",
+                        best=best.label,
+                        chi2=best.chi2,
+                        zero=z,
+                        displacement=d,
+                        rho=rho,
+                        fallback=fallback.label,
+                        fallback_chi2=fallback.chi2,
+                    ),
                 )
                 best = fallback
         _restore_trial_state(project, best.values, best.tables)
@@ -836,21 +920,39 @@ class Recipe:
         project.vary(*best.names)
         project.params.set_esd(best.fit.esd, best.fit.covariance)
         project.last_fit = best.fit
-        shown = "、".join(
-            f"{t.label} χ² = {t.chi2:.4f}(Rwp {100 * t.rwp:.2f}%"
-            + ("、未収束" if not t.fit.success else "")
-            + ")"
+        shown = tr("、").join(
+            tr(
+                "{label} χ² = {chi2:.4f}(Rwp {rwp:.2f}%{flag})",
+                label=t.label,
+                chi2=t.chi2,
+                rwp=100 * t.rwp,
+                flag=tr("、未収束") if not t.fit.success else "",
+            )
             for t in tried
         )
-        project.log.append(
-            f"{prefix}: ピーク位置の補正は {best.label}({', '.join(best.names)})を採用。"
-            f"候補: {shown}。差が小さいときは変数の少ない方を採ります"
+        self._log(
+            project,
+            step,
+            tr(
+                "ピーク位置の補正は {label}({names})を採用。"
+                "候補: {candidates}。差が小さいときは変数の少ない方を採ります",
+                label=best.label,
+                names=", ".join(best.names),
+                candidates=shown,
+            ),
         )
         for z, d, rho in position_correlations(best.fit):
-            project.log.append(
-                f"{prefix}: {z} と {d} の相関が {rho:+.3f} と強く、2θ 範囲が狭いか反射が少ないので"
-                "両方は区別できていません。格子定数の絶対値が要るなら、どちらかを標準試料で"
-                "校正した値に固定してください"
+            self._log(
+                project,
+                step,
+                tr(
+                    "{zero} と {displacement} の相関が {rho:+.3f} と強く、2θ 範囲が狭いか"
+                    "反射が少ないので両方は区別できていません。格子定数の絶対値が要るなら、"
+                    "どちらかを標準試料で校正した値に固定してください",
+                    zero=z,
+                    displacement=d,
+                    rho=rho,
+                ),
             )
         return best.fit
 
@@ -866,7 +968,6 @@ class Recipe:
         iteration_progress: Callable[[int, float], None] | None,
     ) -> tuple[list[_PositionTrial], Exception | None]:
         """位置の補正の候補を、同じ値から 1 つずつ精密化する(`_position_trial` の本体)。"""
-        prefix = f"レシピ '{self.name}' 段階 '{step.name}'"
         lb_cycles = 3 if _has_le_bail(project) else 0
         tried: list[_PositionTrial] = []
         last_exc: Exception | None = None
@@ -896,7 +997,9 @@ class Recipe:
                         le_bail_cycles=lb_cycles,
                     )
             except (PatternSizeError, ValueError, np.linalg.LinAlgError) as exc:
-                project.log.append(f"{prefix}: {label}の試行でエラー({exc})")
+                self._log(
+                    project, step, tr("{label}の試行でエラー({error})", label=label, error=exc)
+                )
                 last_exc = exc
                 continue
             rf = project.rfactors()["total"]
@@ -1226,8 +1329,14 @@ def _tie_light_atom_uiso(project: Project, step: Step) -> list[str]:
         master, dependents = tied
         shown = ", ".join(n.split(":")[1] for n in [master, *dependents])
         msgs.append(
-            f"相 {phase}: 重原子が散乱能の {100 * (1 - frac):.0f}% を占め軽原子の U_iso は個別に"
-            f"決まらないので、{shown} の U_iso を共通にします(主パラメータ {master})"
+            tr(
+                "相 {phase}: 重原子が散乱能の {heavy:.0f}% を占め軽原子の U_iso は個別に"
+                "決まらないので、{sites} の U_iso を共通にします(主パラメータ {master})",
+                phase=phase,
+                heavy=100 * (1 - frac),
+                sites=shown,
+                master=master,
+            )
         )
     return msgs
 
@@ -1264,8 +1373,14 @@ def _retie_negative_light_uiso(project: Project, step: Step) -> tuple[list[str],
         master, dependents = tied
         shown = ", ".join(n.split(":")[1] for n in bad)
         msgs.append(
-            f"相 {phase}: 個別に動かした軽原子の U_iso のうち {shown} が負か下限に張り付いたので、"
-            f"{len(dependents) + 1} サイトの U_iso を共通にしてやり直します(主パラメータ {master})"
+            tr(
+                "相 {phase}: 個別に動かした軽原子の U_iso のうち {sites} が負か下限に張り付いた"
+                "ので、{n} サイトの U_iso を共通にしてやり直します(主パラメータ {master})",
+                phase=phase,
+                sites=shown,
+                n=len(dependents) + 1,
+                master=master,
+            )
         )
         again = True
     return msgs, again
@@ -1395,12 +1510,18 @@ def standard_recipe(
             計算ピークが観測ピークに重なる谷の初期値から始める(±1% に谷が無ければ ±3%)。
             初期値が谷の外だと最小二乗は格子定数を動かせない(放射光級の鋭いピークでは 0.6% の
             ずれで止まる)
+
+    レシピ名("標準")と段階名は ID(CLI とテストが日本語の名前で比べる)なので訳さない。
+    表示するときに `tr(step.name)` で訳す(訳は kaisetsu.locales の core_refine)。
     """
     if sample_displacement:
         position = "displacement"
     if position not in ("auto", "zero", "displacement", "both"):
         raise ValueError(
-            f"position は auto / zero / displacement / both のどれかです: {position!r}"
+            tr(
+                "position は auto / zero / displacement / both のどれかです: {position!r}",
+                position=position,
+            )
         )
     r = Recipe("標準")
     r.add("ピーク幅の初期値をデータに合わせる", [f"{hist}:inst:*"], 1, kind="width_start")

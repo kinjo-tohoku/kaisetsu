@@ -17,6 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
+from kaisetsu.i18n import tr
 from kaisetsu.pattern.histogram import PowderData
 
 _SPLIT = re.compile(r"[\s,;]+")
@@ -53,9 +54,10 @@ def looks_binary(raw: bytes) -> bool:
 
 
 def binary_message(name: str) -> str:
-    return (
-        f"{name}: テキストではなくバイナリのファイルのようです(対応していない装置の形式か、"
-        "Excel などのファイル)。装置のソフトでテキスト(2θ, 強度)に書き出してください"
+    return tr(
+        "{name}: テキストではなくバイナリのファイルのようです(対応していない装置の形式か、"
+        "Excel などのファイル)。装置のソフトでテキスト(2θ, 強度)に書き出してください",
+        name=name,
     )
 
 
@@ -155,11 +157,13 @@ def parse_header_counts(text: str, name: str, path: str = "") -> PowderData | No
     else:
         return None
     if start is None or step is None or step <= 0:
-        raise ValueError(f"{name}: ヘッダの開始角・刻み({meta['format']})が読めません")
+        raise ValueError(
+            tr("{name}: ヘッダの開始角・刻み({fmt})が読めません", name=name, fmt=meta["format"])
+        )
     if expected is not None and expected >= 2 and len(counts) > expected:
         counts = counts[: int(expected)]
     if len(counts) < 2:
-        raise ValueError(f"{name}: 強度が読めませんでした({meta['format']})")
+        raise ValueError(tr("{name}: 強度が読めませんでした({fmt})", name=name, fmt=meta["format"]))
     if "wavelength" in meta and "wavelength2" in meta:
         meta["ratio2"] = 0.5
     y = np.asarray(counts, dtype=np.float64)
@@ -196,6 +200,14 @@ _COMMA3 = re.compile(r"^[-+]?\d{1,3},\d{3}$")
 
 def _strip_comment(line: str) -> str:
     return _COMMENT_TAIL.sub("", line.strip()).strip()
+
+
+def _decimal_comma_message(name: str) -> str:
+    return tr(
+        "{name}: 小数点がカンマ(10,250 のような書き方)になっているようです。"
+        "小数点をピリオド(10.250)にして保存し直してください",
+        name=name,
+    )
 
 
 def _num(field: str) -> float | None:
@@ -281,10 +293,7 @@ def parse_xy_text(text: str, name: str, path: str = "") -> PowderData:
         elif any(len(fs) >= 2 and any("," in f for f in fs) for fs in map(_numeric_fields, data)):
             # 列は空白・タブ・セミコロンで区切られているのに、カンマが千の位か小数点か決められない
             # (「1000(タブ)183,167」を y = 183、σ = 167 と読んでいた)。区切りに使わず断る
-            raise ValueError(
-                f"{name}: 小数点がカンマ(10,250 のような書き方)になっているようです。"
-                "小数点をピリオド(10.250)にして保存し直してください"
-            )
+            raise ValueError(_decimal_comma_message(name))
     for raw in lines_to_read:
         line = raw.strip()
         if not line or line[0] in "#!/;'":
@@ -316,18 +325,20 @@ def parse_xy_text(text: str, name: str, path: str = "") -> PowderData:
     if decimal_comma and "decimal_comma" not in meta and (len(xs) < 2 or n_unique < 0.5 * len(xs)):
         # カンマだけで区切った「10,250,1234」はカンマを区切りと解釈してしまい、x が整数だけ
         # (同じ値が何十回も)になる。小数点がピリオドの普通のデータなら \d\.\d がある
-        raise ValueError(
-            f"{name}: 小数点がカンマ(10,250 のような書き方)になっているようです。"
-            "小数点をピリオド(10.250)にして保存し直してください"
-        )
+        raise ValueError(_decimal_comma_message(name))
     if len(xs) < 2:
-        raise ValueError(f"{name}: 数値データが読めませんでした")
+        raise ValueError(tr("{name}: 数値データが読めませんでした", name=name))
     if n_unique < 0.2 * len(xs):
         # 走査を 2〜3 回継いだファイルは平均するが、同じ 2θ が平均 5 回以上なら列の読み違い
         raise ValueError(
-            f"{name}: 同じ 2θ の点が多すぎます({len(xs)} 点中 {n_unique} 種類)。"
-            "列の区切りや小数点の書き方が想定と違うかもしれません"
-            "(2θ, 強度[, σ] を空白かカンマで区切ったテキストにしてください)"
+            tr(
+                "{name}: 同じ 2θ の点が多すぎます({n} 点中 {unique} 種類)。"
+                "列の区切りや小数点の書き方が想定と違うかもしれません"
+                "(2θ, 強度[, σ] を空白かカンマで区切ったテキストにしてください)",
+                name=name,
+                n=len(xs),
+                unique=n_unique,
+            )
         )
     steps = np.diff(x)
     steps = steps[steps != 0.0]  # 同じ 2θ の繰り返し(複数回の測定)は数えない
@@ -336,8 +347,12 @@ def parse_xy_text(text: str, name: str, path: str = "") -> PowderData:
         # ファイルの順で 1 列目が増えも減りもしていない: 1 列目は角度ではない(強度だけの形式を
         # 3 つ組として読んだ、など。レビュー 2026-12-12 IO-4)
         raise ValueError(
-            f"{name}: 1 列目(2θ)が順に増えていません(増えるのは {100 * up:.0f}% の行だけ)。"
-            "強度だけが並んだ形式かもしれません。2θ と強度の 2 列のテキストにしてください"
+            tr(
+                "{name}: 1 列目(2θ)が順に増えていません(増えるのは {percent:.0f}% の行だけ)。"
+                "強度だけが並んだ形式かもしれません。2θ と強度の 2 列のテキストにしてください",
+                name=name,
+                percent=100 * up,
+            )
         )
     if "xunit" not in meta and float(np.nanmax(x)) > _MAX_TWO_THETA:
         # 2θ [deg] は 180° を超えない。μs の TOF を 2θ として読むと計算が全部 0 になる

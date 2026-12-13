@@ -19,6 +19,8 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from kaisetsu.i18n import tr
+
 if TYPE_CHECKING:
     from kaisetsu.refine.search.assess import Assessment
 
@@ -60,7 +62,7 @@ class Verdict:
 def judge(before: Assessment, after: Assessment, *, alpha: float = ALPHA) -> Verdict:
     """試行の前 (before) と後 (after) を比べて採否を決める。"""
     if not math.isfinite(after.ssq) or after.ssq <= 0.0:
-        return Verdict(False, "計算が壊れた(残差が数でない)", 0, float("nan"))
+        return Verdict(False, tr("計算が壊れた(残差が数でない)"), 0, float("nan"))
     b = after.n_free - before.n_free
     # 前から動かしていた変数が「決まらない」の境目を行き来するのは止める理由にしない(Sb2Te3: 際どい
     # V が配向の試行のたびに引っかかり、Rwp 10.51 → 9.72% の手を全部捨てていた)。残った問題として
@@ -74,42 +76,48 @@ def judge(before: Assessment, after: Assessment, *, alpha: float = ALPHA) -> Ver
     gain = (before.ssq - after.ssq) / after.ssq
     if new:
         msgs = tuple(i.message for i in after.issues if i.key in new)
-        return Verdict(
-            False, "あり得ない値・決まらない変数が出た(" + "; ".join(msgs[:2]) + ")",
-            resolved, gain, msgs,
-        )  # fmt: skip
+        reason = tr("あり得ない値・決まらない変数が出た({problems})", problems="; ".join(msgs[:2]))
+        return Verdict(False, reason, resolved, gain, msgs)
     dof = max(min(before.n_eff, after.n_eff) - max(before.n_free, after.n_free), MIN_DOF)
     if b > 0:
         need_stat = f_critical(b, dof, alpha) * b / dof
         need = max(need_stat, PRACTICAL_GAIN * b)
-        what = "有意" if need_stat >= PRACTICAL_GAIN * b else "実用上の下限"
         if gain >= need:
-            return Verdict(
-                True,
-                f"有意に改善(残差 {100 * gain:.2f}% 減、必要 {100 * need:.2f}%)",
-                resolved,
-                gain,
+            reason = tr(
+                "有意に改善(残差 {gain:.2f}% 減、必要 {need:.2f}%)",
+                gain=100 * gain,
+                need=100 * need,
             )
-        return Verdict(
-            False,
-            f"改善が足りない(残差 {100 * gain:+.2f}%、{what}の基準 {100 * need:.2f}%)",
-            resolved,
-            gain,
-        )
+            return Verdict(True, reason, resolved, gain)
+        if need_stat >= PRACTICAL_GAIN * b:
+            reason = tr(
+                "改善が足りない(残差 {gain:+.2f}%、有意の基準 {need:.2f}%)",
+                gain=100 * gain,
+                need=100 * need,
+            )
+        else:
+            reason = tr(
+                "改善が足りない(残差 {gain:+.2f}%、実用上の下限の基準 {need:.2f}%)",
+                gain=100 * gain,
+                need=100 * need,
+            )
+        return Verdict(False, reason, resolved, gain)
     if b == 0:
         if gain >= SAME_SIZE_GAIN or (resolved > 0 and gain > -SAME_SIZE_GAIN):
-            return Verdict(True, f"良くなった(残差 {100 * gain:.2f}% 減)", resolved, gain)
-        return Verdict(False, f"良くならない(残差 {100 * gain:+.2f}%)", resolved, gain)
+            reason = tr("良くなった(残差 {gain:.2f}% 減)", gain=100 * gain)
+            return Verdict(True, reason, resolved, gain)
+        reason = tr("良くならない(残差 {gain:+.2f}%)", gain=100 * gain)
+        return Verdict(False, reason, resolved, gain)
     loss = -gain * after.ssq / before.ssq  # = (after − before) / before
     need = f_critical(-b, dof, alpha) * (-b) / dof
     if resolved > 0 and loss < need:
-        return Verdict(
-            True,
-            f"変数を減らしても有意に悪くならず、問題が {resolved} つ解けた"
-            f"(残差 {100 * loss:+.2f}%)",
-            resolved,
-            gain,
+        reason = tr(
+            "変数を減らしても有意に悪くならず、問題が {n} つ解けた(残差 {loss:+.2f}%)",
+            n=resolved,
+            loss=100 * loss,
         )
+        return Verdict(True, reason, resolved, gain)
     if resolved == 0:
-        return Verdict(False, "変数を減らしても解ける問題が無い", resolved, gain)
-    return Verdict(False, f"減らすと有意に悪くなる(残差 {100 * loss:+.2f}%)", resolved, gain)
+        return Verdict(False, tr("変数を減らしても解ける問題が無い"), resolved, gain)
+    reason = tr("減らすと有意に悪くなる(残差 {loss:+.2f}%)", loss=100 * loss)
+    return Verdict(False, reason, resolved, gain)

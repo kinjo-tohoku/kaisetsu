@@ -23,6 +23,7 @@ from kaisetsu.crystal.atoms import AtomSite
 from kaisetsu.crystal.lattice import Lattice
 from kaisetsu.crystal.spacegroup import SpaceGroup
 from kaisetsu.crystal.structure import Structure
+from kaisetsu.i18n import tr
 
 spglib.error.OLD_ERROR_HANDLING = False  # 失敗は None でなく SpglibError で受ける
 
@@ -53,9 +54,12 @@ class SymmetryResult:
     n_sites: int
 
     def summary(self) -> str:
-        return (
-            f"空間群 {self.hm}(No. {self.number})、単位胞の {self.n_atoms_in_cell} 原子 → "
-            f"独立サイト {self.n_sites} 個"
+        return tr(
+            "空間群 {hm}(No. {number})、単位胞の {n_atoms} 原子 → 独立サイト {n_sites} 個",
+            hm=self.hm,
+            number=self.number,
+            n_atoms=self.n_atoms_in_cell,
+            n_sites=self.n_sites,
         )
 
 
@@ -109,7 +113,9 @@ def find_symmetry(
     except spglib.SpglibError:
         ds = None
     if ds is None:
-        raise ValueError("対称性を見つけられませんでした(spglib)。symprec を大きくしてみてください")
+        raise ValueError(
+            tr("対称性を見つけられませんでした(spglib)。symprec を大きくしてみてください")
+        )
     std_lat = np.asarray(ds.std_lattice, dtype=float)
     std_pos = np.asarray(ds.std_positions, dtype=float)
     std_types = [int(t) for t in ds.std_types]
@@ -119,7 +125,7 @@ def find_symmetry(
     except spglib.SpglibError:
         ds2 = None
     if ds2 is None:
-        raise ValueError("標準設定での対称性の判定に失敗しました(spglib)")
+        raise ValueError(tr("標準設定での対称性の判定に失敗しました(spglib)"))
     ops = gemmi.symops_from_hall(ds2.hall)
     sg = SpaceGroup(ops, gemmi.find_spacegroup_by_ops(ops))
     lattice = _lattice_from_matrix(std_lat)

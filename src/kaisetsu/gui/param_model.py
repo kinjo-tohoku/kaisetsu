@@ -17,8 +17,10 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QBrush, QColor
 
+from kaisetsu.gui.i18n import tr
 from kaisetsu.refine.parameters import Parameter, ParameterSet
 
+# 列の見出しと説明(日本語が原文。表示するときに tr() で訳す)
 COLUMNS = ("名前", "値", "精密化", "esd", "単位", "説明")
 COL_NAME, COL_VALUE, COL_VARY, COL_ESD, COL_UNIT, COL_DESC = range(6)
 COLUMN_TIPS = (
@@ -112,9 +114,9 @@ class ParameterModel(QAbstractTableModel):
         self, section: int, orientation: Qt.Orientation, role: int = Qt.ItemDataRole.DisplayRole
     ) -> Any:
         if role == Qt.ItemDataRole.DisplayRole and orientation == Qt.Orientation.Horizontal:
-            return COLUMNS[section]
+            return tr(COLUMNS[section])
         if role == Qt.ItemDataRole.ToolTipRole and orientation == Qt.Orientation.Horizontal:
-            return COLUMN_TIPS[section]
+            return tr(COLUMN_TIPS[section])
         return None
 
     def flags(self, index: QModelIndex | QPersistentModelIndex) -> Qt.ItemFlag:
@@ -152,9 +154,9 @@ class ParameterModel(QAbstractTableModel):
                         f"{c:g}×{m}" for m, c in zip(p.tie.masters, p.tie.coeffs, strict=True)
                     )
                     off = f" + {p.tie.offset:g}" if p.tie.offset else ""
-                    return f"拘束: = {rel}{off}"
+                    return tr("拘束: = {rel}{off}", rel=rel, off=off)
                 if p.locked:
-                    return (p.description + " (対称性で固定)").strip()
+                    return (p.description + " " + tr("(対称性で固定)")).strip()
                 return p.description
             return None
         if role == Qt.ItemDataRole.CheckStateRole and col == COL_VARY:
@@ -164,11 +166,11 @@ class ParameterModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.ToolTipRole:
             tip = p.description or p.name
             if p.min != -math.inf or p.max != math.inf:
-                tip += f"\n範囲: {p.min:g} 〜 {p.max:g}"
+                tip += "\n" + tr("範囲: {lo:g} 〜 {hi:g}", lo=p.min, hi=p.max)
             if p.tie is not None:
-                tip += "\n他のパラメータに拘束されています"
+                tip += "\n" + tr("他のパラメータに拘束されています")
             if p.locked:
-                tip += "\n対称性により固定されています"
+                tip += "\n" + tr("対称性により固定されています")
             return tip
         if role == Qt.ItemDataRole.ForegroundRole:
             if p.tie is not None or p.locked:

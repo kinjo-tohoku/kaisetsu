@@ -25,6 +25,7 @@ import numba as nb
 import numpy as np
 import numpy.typing as npt
 
+from kaisetsu.i18n import tr
 from kaisetsu.profile.pseudo_voigt import pseudo_voigt_point, tch_fwhm_eta
 
 FloatArray = npt.NDArray[np.float64]
@@ -180,7 +181,7 @@ def fcj_pseudo_voigt(
         )
         return np.asarray(out).reshape(np.shape(x))
     if method != "gsas":
-        raise ValueError(f"FCJ の積分法は 'accurate' か 'gsas' です: {method!r}")
+        raise ValueError(tr("FCJ の積分法は 'accurate' か 'gsas' です: {method!r}", method=method))
     s_l = max(float(s_l), 0.0)
     h_l = max(float(h_l), 0.0)
     two_phi_min, two_phi_infl = fcj_limits(float(pos), s_l, h_l)

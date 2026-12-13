@@ -16,6 +16,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from kaisetsu.i18n import tr
 from kaisetsu.refine.search.assess import Assessment, assess
 from kaisetsu.refine.search.criteria import ALPHA, Verdict, judge
 from kaisetsu.refine.search.moves import Move, apply_move, propose
@@ -53,15 +54,21 @@ class SearchStep:
     seconds: float
 
     def line(self) -> str:
-        mark = "採用" if self.adopted else ("通過" if self.accepted else "不採用")
+        mark = tr("[採用]") if self.adopted else (tr("[通過]") if self.accepted else tr("[不採用]"))
         d = self.n_free_after - self.n_free_before
         rwp = (
             f"Rwp {100 * self.rwp_before:.2f} → {100 * self.rwp_after:.2f}%"
             if math.isfinite(self.rwp_after)
             else "Rwp —"
         )
-        return (
-            f"[{mark}] {self.move.title}: {rwp}、変数 {d:+d}、{self.reason}({self.seconds:.1f} 秒)"
+        return tr(
+            "{mark} {title}: {rwp}、変数 {delta:+d}、{reason}({seconds:.1f} 秒)",
+            mark=mark,
+            title=self.move.title,
+            rwp=rwp,
+            delta=d,
+            reason=self.reason,
+            seconds=self.seconds,
         )
 
 
@@ -83,23 +90,38 @@ class SearchResult:
 
     def summary(self) -> str:
         lines = [
-            f"じっくり自動探索の結果({self.stopped})",
-            f"  Rwp {100 * self.initial.rwp:.2f}%(初期精密化)→ {100 * self.final.rwp:.2f}%、"
-            f"変数 {self.initial.n_free} → {self.final.n_free}、試行 {len(self.steps)} 回、"
-            f"{self.seconds:.0f} 秒",
+            tr("じっくり自動探索の結果({stopped})", stopped=self.stopped),
+            "  "
+            + tr(
+                "Rwp {initial:.2f}%(初期精密化)→ {final:.2f}%、"
+                "変数 {n_initial} → {n_final}、試行 {n_trials} 回、{seconds:.0f} 秒",
+                initial=100 * self.initial.rwp,
+                final=100 * self.final.rwp,
+                n_initial=self.initial.n_free,
+                n_final=self.final.n_free,
+                n_trials=len(self.steps),
+                seconds=self.seconds,
+            ),
         ]
         if self.adopted:
-            lines.append("  採った手:")
+            lines.append("  " + tr("採った手:"))
             for k, s in enumerate(self.adopted, 1):
                 lines.append(
-                    f"    {k}. {s.move.title}: Rwp {100 * s.rwp_before:.2f} → "
-                    f"{100 * s.rwp_after:.2f}%({s.reason})"
+                    "    "
+                    + tr(
+                        "{k}. {title}: Rwp {before:.2f} → {after:.2f}%({reason})",
+                        k=k,
+                        title=s.move.title,
+                        before=100 * s.rwp_before,
+                        after=100 * s.rwp_after,
+                        reason=s.reason,
+                    )
                 )
         else:
-            lines.append("  採った手はありません(初期精密化のままが最良)")
+            lines.append("  " + tr("採った手はありません(初期精密化のままが最良)"))
         rest = [i for i in self.final.issues if i.hard]
         if rest:
-            lines.append("  残った問題:")
+            lines.append("  " + tr("残った問題:"))
             lines.extend(f"    - {i.message}" for i in rest[:8])
         return "\n".join(lines)
 
@@ -126,10 +148,8 @@ def _trial(
         clone.refine(max_cycles=max_cycles)
         after = assess(clone)
     except Exception as exc:  # 試行の失敗で探索全体を止めない(中止の例外は BaseException で通る)
-        return _Trial(
-            move, None, None, Verdict(False, f"精密化でエラー({exc})", 0, float("nan")),
-            time.perf_counter() - t0,
-        )  # fmt: skip
+        verdict = Verdict(False, tr("精密化でエラー({error})", error=exc), 0, float("nan"))
+        return _Trial(move, None, None, verdict, time.perf_counter() - t0)
     return _Trial(move, clone, after, judge(before, after, alpha=alpha), time.perf_counter() - t0)
 
 
@@ -209,8 +229,8 @@ def _combo(trials: list[_Trial]) -> Move | None:
     return Move(
         "combo",
         tuple(picked),
-        "組み合わせ: " + " + ".join(m.title for m in picked),
-        "単独では有意に届かなかった良い手を一緒に試す(別の戦略)",
+        tr("組み合わせ: {moves}", moves=" + ".join(m.title for m in picked)),
+        tr("単独では有意に届かなかった良い手を一緒に試す(別の戦略)"),
     )
 
 
@@ -245,25 +265,34 @@ def auto_search(
     t0 = time.perf_counter()
 
     def say(text: str) -> None:
-        project.log.append(f"自動探索: {text}")
+        project.log.append(tr("自動探索: {text}", text=text))
         if progress is not None:
             progress(text)
 
     if initial == "standard":
-        say("初期精密化(標準手順)")
+        say(tr("初期精密化(標準手順)"))
         standard_recipe("*", "h*", **dict(recipe_options or {})).run(project)
     elif initial != "current":
-        raise ValueError(f"initial は 'standard' か 'current' です: {initial!r}")
+        raise ValueError(
+            tr("initial は 'standard' か 'current' です: {initial!r}", initial=initial)
+        )
     if not project.params.free():
-        raise ValueError("精密化する変数がありません(チェックを入れるか initial='standard')")
+        raise ValueError(tr("精密化する変数がありません(チェックを入れるか initial='standard')"))
     # 比べる基準を収束させておく(試行は全部の自由な変数で精密化し直すので、基準が途中だと
     # 何もしない手でも「良くなった」ように見える)
     project.refine(max_cycles=max_cycles)
     a = assess(project)
     first = a
     say(
-        f"初期精密化のあと Rwp {100 * a.rwp:.2f}%、変数 {a.n_free}、有効データ数 "
-        f"{a.n_eff:.0f}(点 {a.n_obs}、Durbin–Watson d = {a.durbin_watson:.2f})"
+        tr(
+            "初期精密化のあと Rwp {rwp:.2f}%、変数 {n_free}、有効データ数 "
+            "{n_eff:.0f}(点 {n_obs}、Durbin–Watson d = {dw:.2f})",
+            rwp=100 * a.rwp,
+            n_free=a.n_free,
+            n_eff=a.n_eff,
+            n_obs=a.n_obs,
+            dw=a.durbin_watson,
+        )
     )
     steps: list[SearchStep] = []
     stopped = ""
@@ -271,22 +300,23 @@ def auto_search(
     combo_tried: set[str] = set()
     while True:
         if cancel is not None and cancel():
-            stopped = "中止しました"
+            stopped = tr("中止しました")
             break
         if time.perf_counter() - t0 > time_budget:
-            stopped = f"時間の上限 {time_budget:.0f} 秒に達しました"
+            stopped = tr("時間の上限 {budget:.0f} 秒に達しました", budget=time_budget)
             break
         if rounds >= max_rounds:
-            stopped = f"手を採る回数の上限 {max_rounds} に達しました"
+            stopped = tr("手を採る回数の上限 {rounds} に達しました", rounds=max_rounds)
             break
         hard = [i for i in a.issues if i.hard]
         if hard:
-            say("問題: " + "; ".join(i.message for i in hard[:4]) + ("…" if len(hard) > 4 else ""))
+            listed = "; ".join(i.message for i in hard[:4]) + ("…" if len(hard) > 4 else "")
+            say(tr("問題: {problems}", problems=listed))
         moves = _filter(project, propose(project, a))
         if not moves:
-            stopped = "試す手が残っていません"
+            stopped = tr("試す手が残っていません")
             break
-        say(f"{len(moves)} 個の手を試します")
+        say(tr("{n} 個の手を試します", n=len(moves)))
         trials: list[_Trial] = []
         for mv in moves:
             if cancel is not None and cancel():
@@ -310,11 +340,11 @@ def auto_search(
                     ok = [t]
         if not ok:
             if cancel is not None and cancel():
-                stopped = "中止しました"
+                stopped = tr("中止しました")
             elif time.perf_counter() - t0 > time_budget:
-                stopped = f"時間の上限 {time_budget:.0f} 秒に達しました"
+                stopped = tr("時間の上限 {budget:.0f} 秒に達しました", budget=time_budget)
             else:
-                stopped = "どの手でも有意に良くならないので止めました"
+                stopped = tr("どの手でも有意に良くならないので止めました")
             break
         best = _choose(ok)
         assert best.clone is not None and best.after is not None
@@ -325,7 +355,14 @@ def auto_search(
         _adopt(project, best.clone)
         a = best.after
         rounds += 1
-        say(f"採用: {best.move.title}(Rwp {100 * a.rwp:.2f}%、変数 {a.n_free})")
+        say(
+            tr(
+                "採用: {title}(Rwp {rwp:.2f}%、変数 {n_free})",
+                title=best.move.title,
+                rwp=100 * a.rwp,
+                n_free=a.n_free,
+            )
+        )
     final = assess(project)
     result = SearchResult(first, final, steps, stopped, time.perf_counter() - t0)
     say(stopped)

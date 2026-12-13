@@ -44,6 +44,7 @@ import numpy.typing as npt
 
 from kaisetsu.crystal.lattice import CrystalSystem, Lattice
 from kaisetsu.crystal.structure import Structure
+from kaisetsu.i18n import tr
 from kaisetsu.pattern.calculator import PatternResult, PhaseContribution, calculate_pattern
 from kaisetsu.pattern.histogram import PowderData
 from kaisetsu.pattern.instrument import CWInstrument, SampleGeometry
@@ -144,15 +145,40 @@ def check_data_matches_instrument(
     tof_inst = isinstance(instrument, TOFInstrument)
     if xunit == "tof_us" and not tof_inst:
         raise ValueError(
-            "このデータは TOF(飛行時間、μs)です。定波長(2θ)の装置では扱えません。"
-            "TOF の装置パラメータ(GSAS-II の .instprm や Z-Rietveld の .zDiffractometer)を"
-            "指定してください"
+            tr(
+                "このデータは TOF(飛行時間、μs)です。定波長(2θ)の装置では扱えません。"
+                "TOF の装置パラメータ(GSAS-II の .instprm や Z-Rietveld の .zDiffractometer)を"
+                "指定してください"
+            )
         )
     if xunit == "two_theta_deg" and tof_inst:
         raise ValueError(
-            "このデータは 2θ(定波長)です。TOF の装置パラメータでは扱えません。"
-            "定波長の装置(波長、ピーク幅)を指定してください"
+            tr(
+                "このデータは 2θ(定波長)です。TOF の装置パラメータでは扱えません。"
+                "定波長の装置(波長、ピーク幅)を指定してください"
+            )
         )
+
+
+def lower_bound_note(name: str, lower: float) -> str:
+    """「下限に張り付いた」の注意文。
+
+    `Project.diagnostics` と Le Bail の格子定数(`kaisetsu.refine.lattice`、試料の広がりが
+    下限のままなのは正常なので言い換える)で同じ文を作り、文の一致で見分けるために共通にする。
+    """
+    return tr(
+        "{name} が下限 {lower:g} に張り付いています。初期値を見直してください",
+        name=name,
+        lower=lower,
+    )
+
+
+def _scale_description(phase: str, extracted: bool) -> str:
+    """相-ヒストグラムのスケール因子の説明(Le Bail / Pawley では固定の理由を添える)。"""
+    text = tr("{phase} のスケール因子", phase=phase)
+    if extracted:
+        text += tr("(Le Bail / Pawley では抽出強度に含まれるので固定)")
+    return text
 
 
 def _attr_setter(obj: object, attr: str) -> Callable[[float], None]:
@@ -497,20 +523,26 @@ class Project:
     ) -> PhaseEntry:
         name = name or structure.name or f"phase{len(self.phases) + 1}"
         if name in self.phases:
-            raise ValueError(f"相の名前が重複しています: {name}")
+            raise ValueError(tr("相の名前が重複しています: {name}", name=name))
         # パラメータ名は "相:サイト:x" / "h0:相:scale" のようにコロンで区切り、レシピは
         # "h*:bkg:*" のようなパターンで選ぶので、区切りとパターン文字は使えない。bkg や h0 の
         # ような予約語を相の名前にすると "h0:bkg:scale" が背景と誤判定されて精密化が落ちる
         # (レビュー 2026-10-18 その他)
         if not name.strip() or any(ch in name for ch in ":*?[]"):
             raise ValueError(
-                f"相の名前 {name!r} は使えません(':' とパターン文字 * ? [ ] は不可、空も不可)。"
-                "別の名前を付けてください"
+                tr(
+                    "相の名前 {name!r} は使えません(':' とパターン文字 * ? [ ] は不可、空も不可)。"
+                    "別の名前を付けてください",
+                    name=name,
+                )
             )
         if _RESERVED_PHASE_NAME.match(name):
             raise ValueError(
-                f"相の名前 {name!r} はパラメータ名の予約語(bkg、inst、sample、total、hump0…、"
-                "h0…、g0…)と重なるので使えません。別の名前を付けてください"
+                tr(
+                    "相の名前 {name!r} はパラメータ名の予約語(bkg、inst、sample、total、hump0…、"
+                    "h0…、g0…)と重なるので使えません。別の名前を付けてください",
+                    name=name,
+                )
             )
         entry = PhaseEntry(name=name, structure=structure, le_bail=le_bail)
         entry._cell = structure.lattice.parameters.copy()
@@ -560,7 +592,7 @@ class Project:
         names = list(phases) if phases is not None else list(self.phases)
         for n in names:
             if n not in self.phases:
-                raise KeyError(f"相 {n!r} はプロジェクトにありません")
+                raise KeyError(tr("相 {name!r} はプロジェクトにありません", name=n))
         contributions = {n: PhaseContribution(self.phases[n].structure) for n in names}
         h = HistogramEntry(
             name=self.unique_histogram_name(name or data.name or f"h{len(self.histograms)}", data),
@@ -637,11 +669,11 @@ class Project:
         r_min の既定は 1.0 Å(それより内側は終端リップルだけで情報が無い)。
         """
         if radiation not in ("xray", "neutron"):
-            raise ValueError("radiation は xray か neutron です")
+            raise ValueError(tr("radiation は xray か neutron です"))
         names = list(phases) if phases is not None else list(self.phases)
         for n in names:
             if n not in self.phases:
-                raise KeyError(f"相 {n!r} はプロジェクトにありません")
+                raise KeyError(tr("相 {name!r} はプロジェクトにありません", name=n))
         if qmax is None:
             q = data.metadata.get("qmax", 0.0)
             qmax = float(q) if isinstance(q, int | float) else 0.0
@@ -660,8 +692,12 @@ class Project:
             # 逆順のまま受けると mask が空になり、Rw = nan のまま精密化で初めて止まる
             # (レビュー 2026-10-18 その他)
             raise ValueError(
-                f"PDF のフィット範囲が不正です(r_min = {r_lo:g} Å、r_max = {r_hi:g} Å)。"
-                "r_max は r_min より大きくしてください"
+                tr(
+                    "PDF のフィット範囲が不正です(r_min = {r_min:g} Å、r_max = {r_max:g} Å)。"
+                    "r_max は r_min より大きくしてください",
+                    r_min=r_lo,
+                    r_max=r_hi,
+                )
             )
         g = PDFEntry(
             name=name or data.name or f"g{len(self.pdf_datasets)}",
@@ -730,7 +766,7 @@ class Project:
         10⁶ になる(11-BM の NAC を 0.5〜60° のうち 30° までで合わせたとき)。
         """
         if x_max <= x_min:
-            raise ValueError("x_max は x_min より大きくなければなりません")
+            raise ValueError(tr("x_max は x_min より大きくなければなりません"))
         h = self.histograms[hist]
         h.x_min, h.x_max = float(x_min), float(x_max)
         if isinstance(h.background, ChebyshevBackground):
@@ -786,7 +822,7 @@ class Project:
         if enable:
             order = int(order)
             if order < 2 or order % 2:
-                raise ValueError("球面調和関数の次数は 2 以上の偶数にしてください")
+                raise ValueError(tr("球面調和関数の次数は 2 以上の偶数にしてください"))
             st = self.phases[phase].structure
             pc.structure = st
             pc.sh_order = order
@@ -905,7 +941,7 @@ class Project:
                 max=2.0 * v0 if k < 3 else 170.0,
                 setter=_cell_setter(ph, k),
                 unit=unit,
-                description=f"格子定数 {nm}",
+                description=tr("格子定数 {name}", name=nm),
             )
             if k in lc.fixed:
                 p.locked = True
@@ -931,7 +967,7 @@ class Project:
                     float(site.position[k]),
                     step=5e-5,
                     setter=_item_setter(site.position, k),
-                    description=f"{site.label} の分率座標 {nm}",
+                    description=tr("{site} の分率座標 {axis}", site=site.label, axis=nm),
                 )
                 if k in pc.fixed:
                     p.locked = True
@@ -951,7 +987,7 @@ class Project:
                     max=1.0,
                     step=1e-3,
                     setter=_attr_setter(site, "occupancy"),
-                    description=f"{site.label} の占有率",
+                    description=tr("{site} の占有率", site=site.label),
                 )
             )
             if site.u_aniso is None:
@@ -964,7 +1000,7 @@ class Project:
                         step=2e-4,
                         setter=_attr_setter(site, "u_iso"),
                         unit="Å²",
-                        description=f"{site.label} の等方性変位パラメータ U_iso",
+                        description=tr("{site} の等方性変位パラメータ U_iso", site=site.label),
                     )
                 )
             else:
@@ -980,7 +1016,9 @@ class Project:
                         step=2e-4,
                         setter=_item_setter(site.u_aniso, k),
                         unit="Å²",
-                        description=f"{site.label} の異方性変位パラメータ {nm.upper()}",
+                        description=tr(
+                            "{site} の異方性変位パラメータ {name}", site=site.label, name=nm.upper()
+                        ),
                     )
                     if k in ac.fixed:
                         p.locked = True
@@ -1026,38 +1064,40 @@ class Project:
 
     def _build_tof_inst_params(self, ps: ParameterSet, pre: str, inst: TOFInstrument) -> None:
         spec: list[tuple[str, str, float, float, float, str, str]] = [
-            ("difc", "difc", 1e-2, 1.0, 1e6, "μs/Å", "DIFC(d の係数)"),
-            ("difa", "difa", 1e-3, -1e4, 1e4, "μs/Å²", "DIFA(d² の係数)"),
-            ("difb", "difb", 1e-3, -1e4, 1e4, "μs·Å", "DIFB(1/d の係数)"),
-            ("zero", "zero", 1e-2, -1e4, 1e4, "μs", "ゼロ点"),
+            ("difc", "difc", 1e-2, 1.0, 1e6, "μs/Å", tr("DIFC(d の係数)")),
+            ("difa", "difa", 1e-3, -1e4, 1e4, "μs/Å²", tr("DIFA(d² の係数)")),
+            ("difb", "difb", 1e-3, -1e4, 1e4, "μs·Å", tr("DIFB(1/d の係数)")),
+            ("zero", "zero", 1e-2, -1e4, 1e4, "μs", tr("ゼロ点")),
         ]  # fmt: skip
         if inst.is_zrietveld:
             # Z-Rietveld Type0m: 時定数の係数(モジュール kaisetsu.pattern.tof の docstring)
             spec += [
                 ("zr_alpha1", "zr_alpha1", 1e-3, 1e-3, 100.0, "", "Type0m Alpha1"),
-                ("zr_alpha2", "zr_alpha2", 1e-3, -50.0, 50.0, "1/Å", "Type0m の Alpha2"),
-                ("zr_beta1", "zr_beta1", 1e-3, 1e-3, 100.0, "", "Type0m Beta1_0(短い裾 β₁')"),
+                ("zr_alpha2", "zr_alpha2", 1e-3, -50.0, 50.0, "1/Å", tr("Type0m の Alpha2")),
+                ("zr_beta1", "zr_beta1", 1e-3, 1e-3, 100.0, "", tr("Type0m Beta1_0(短い裾 β₁')")),
                 ("zr_beta0_0", "zr_beta0_0", 1e-3, 1e-3, 100.0, "", "Type0m Beta0_0"),
-                ("zr_beta0_1", "zr_beta0_1", 1e-3, -100.0, 100.0, "Å", "Type0m の Beta0_1"),
-                ("zr_r01", "zr_r01", 1e-3, 0.0, 1.0, "", "Type0m r01(R = r01 exp(−r02/d^r03))"),
-                ("zr_r02", "zr_r02", 1e-3, 0.0, 100.0, "Å^r03", "Type0m の r02"),
-                ("zr_r03", "zr_r03", 1e-3, 0.0, 20.0, "", "Type0m の r03"),
+                ("zr_beta0_1", "zr_beta0_1", 1e-3, -100.0, 100.0, "Å", tr("Type0m の Beta0_1")),
+                ("zr_r01", "zr_r01", 1e-3, 0.0, 1.0, "",
+                 tr("Type0m r01(R = r01 exp(−r02/d^r03))")),
+                ("zr_r02", "zr_r02", 1e-3, 0.0, 100.0, "Å^r03", tr("Type0m の r02")),
+                ("zr_r03", "zr_r03", 1e-3, 0.0, 20.0, "", tr("Type0m の r03")),
             ]  # fmt: skip
         else:
             spec += [
-                ("alpha", "alpha", 1e-4, 1e-4, 10.0, "1/μs·Å", "立ち上がり α = alpha / d"),
-                ("beta0", "beta0", 1e-4, 0.0, 10.0, "1/μs", "減衰 β の定数項"),
-                ("beta1", "beta1", 1e-5, 0.0, 10.0, "Å⁴/μs", "減衰 β の 1/d⁴ の係数"),
-                ("betaq", "betaq", 1e-5, 0.0, 10.0, "Å²/μs", "減衰 β の 1/d² の係数"),
+                ("alpha", "alpha", 1e-4, 1e-4, 10.0, "1/μs·Å", tr("立ち上がり α = alpha / d")),
+                ("beta0", "beta0", 1e-4, 0.0, 10.0, "1/μs", tr("減衰 β の定数項")),
+                ("beta1", "beta1", 1e-5, 0.0, 10.0, "Å⁴/μs", tr("減衰 β の 1/d⁴ の係数")),
+                ("betaq", "betaq", 1e-5, 0.0, 10.0, "Å²/μs", tr("減衰 β の 1/d² の係数")),
             ]  # fmt: skip
         spec += [
-            ("sig0", "sig0", 1e-1, -1e6, 1e6, "μs²", "ガウス分散 σ² の定数項"),
-            ("sig1", "sig1", 1e-1, -1e6, 1e6, "μs²/Å²", "σ² の d² の係数"),
-            ("sig2", "sig2", 1e-1, -1e6, 1e6, "μs²/Å⁴", "σ² の d⁴ の係数"),
-            ("sigq", "sigq", 1e-1, -1e6, 1e6, "μs²/Å", "σ² の d の係数"),
-            ("x", "x", 1e-2, 0.0, 1e4, "μs/Å", "ローレンツ幅 γ の d の係数(歪み)"),
-            ("y", "y", 1e-2, 0.0, 1e4, "μs/Å²", "γ の d² の係数(サイズ)"),
-            ("z", "z", 1e-2, -1e4, 1e4, "μs", "γ の定数項(Z-Rietveld の Gamma0 は負のことがある)"),
+            ("sig0", "sig0", 1e-1, -1e6, 1e6, "μs²", tr("ガウス分散 σ² の定数項")),
+            ("sig1", "sig1", 1e-1, -1e6, 1e6, "μs²/Å²", tr("σ² の d² の係数")),
+            ("sig2", "sig2", 1e-1, -1e6, 1e6, "μs²/Å⁴", tr("σ² の d⁴ の係数")),
+            ("sigq", "sigq", 1e-1, -1e6, 1e6, "μs²/Å", tr("σ² の d の係数")),
+            ("x", "x", 1e-2, 0.0, 1e4, "μs/Å", tr("ローレンツ幅 γ の d の係数(歪み)")),
+            ("y", "y", 1e-2, 0.0, 1e4, "μs/Å²", tr("γ の d² の係数(サイズ)")),
+            ("z", "z", 1e-2, -1e4, 1e4, "μs",
+             tr("γ の定数項(Z-Rietveld の Gamma0 は負のことがある)")),
         ]  # fmt: skip
         for nm, attr, step, lo, hi, unit, desc in spec:
             ps.add(
@@ -1082,16 +1122,16 @@ class Project:
             return
         spec: list[tuple[str, str, float, float, float, str, str]] = [
             # (名前, 属性, step, min, max, unit, 説明)
-            ("zero", "zero", 1e-4, -5.0, 5.0, "deg", "ゼロ点シフト"),
-            ("u", "u", 1e-5, -10.0, 10.0, "deg²", "ガウス幅 U (tan²θ)"),
-            ("v", "v", 1e-5, -10.0, 10.0, "deg²", "ガウス幅 V (tanθ)"),
-            ("w", "w", 1e-5, -1.0, 10.0, "deg²", "ガウス幅 W"),
-            ("p", "p", 1e-5, -1.0, 10.0, "deg²", "ガウス幅 P (1/cos²θ)(詳細。通常は 0)"),
-            ("x", "x", 1e-4, -1.0, 5.0, "deg", "ローレンツ幅 X (tanθ, 歪み)"),
-            ("y", "y", 1e-4, -1.0, 5.0, "deg", "ローレンツ幅 Y (1/cosθ, サイズ)"),
-            ("z", "z", 1e-4, -1.0, 5.0, "deg", "ローレンツ幅 Z (定数、詳細。通常は不要)"),
-            ("sh_l", "sh_l", 1e-4, 0.0, 0.4, "", "軸発散 SH/L (= S/L + H/L、FCJ 非対称)"),
-            ("pol", "polarization", 1e-3, 0.0, 1.0, "", "偏光係数"),
+            ("zero", "zero", 1e-4, -5.0, 5.0, "deg", tr("ゼロ点シフト")),
+            ("u", "u", 1e-5, -10.0, 10.0, "deg²", tr("ガウス幅 U (tan²θ)")),
+            ("v", "v", 1e-5, -10.0, 10.0, "deg²", tr("ガウス幅 V (tanθ)")),
+            ("w", "w", 1e-5, -1.0, 10.0, "deg²", tr("ガウス幅 W")),
+            ("p", "p", 1e-5, -1.0, 10.0, "deg²", tr("ガウス幅 P (1/cos²θ)(詳細。通常は 0)")),
+            ("x", "x", 1e-4, -1.0, 5.0, "deg", tr("ローレンツ幅 X (tanθ, 歪み)")),
+            ("y", "y", 1e-4, -1.0, 5.0, "deg", tr("ローレンツ幅 Y (1/cosθ, サイズ)")),
+            ("z", "z", 1e-4, -1.0, 5.0, "deg", tr("ローレンツ幅 Z (定数、詳細。通常は不要)")),
+            ("sh_l", "sh_l", 1e-4, 0.0, 0.4, "", tr("軸発散 SH/L (= S/L + H/L、FCJ 非対称)")),
+            ("pol", "polarization", 1e-3, 0.0, 1.0, "", tr("偏光係数")),
         ]
         advanced = {"p": 0.0, "z": 0.0}  # 詳細扱い(この値なら表に出さない)
         for nm, attr, step, lo, hi, unit, desc in spec:
@@ -1118,7 +1158,7 @@ class Project:
                     min=0.0,
                     max=0.5,
                     setter=_kbeta_setter(inst),
-                    description="Kβ 線の強度比 I(Kβ)/I(Kα1)(フィルタ漏れ)",
+                    description=tr("Kβ 線の強度比 I(Kβ)/I(Kα1)(フィルタ漏れ)"),
                 )
             )
         self._build_hist_common_params(ps, i, h)
@@ -1128,22 +1168,19 @@ class Project:
         pre = f"h{i}"
         smp = h.sample
         sspec: list[tuple[str, str, float, float, float, str, str]] = [
-            ("displacement", "displacement_mm", 1e-4, -5.0, 5.0, "mm", "試料高さずれ (BB)"),
-            ("transparency", "transparency_mm", 1e-3, 0.0, 10.0, "mm", "透過補正 1/μ_eff (BB)"),
-            ("rough_a", "roughness_a", 1e-3, 0.0, 1.0, "", "表面粗さ a (1 = なし、小さいほど粗い)"),
-            ("rough_b", "roughness_b", 1e-2, 0.01, 10.0, "", "表面粗さ b (詳細。通常 1 に固定)"),
-            ("disp_x", "displace_x_mm", 1e-4, -5.0, 5.0, "mm", "試料位置ずれ x (DS)"),
-            ("disp_y", "displace_y_mm", 1e-4, -5.0, 5.0, "mm", "試料位置ずれ y (DS)"),
-            (
-                "mu_r",
-                "mu_r",
-                1e-3,
-                0.0,
-                20.0,
-                "",
-                "円筒試料の μR(λ = 1 Å での値。λ に比例)" if h.is_tof else "円筒試料の μR (DS)",
-            ),
-        ]
+            ("displacement", "displacement_mm", 1e-4, -5.0, 5.0, "mm", tr("試料高さずれ (BB)")),
+            ("transparency", "transparency_mm", 1e-3, 0.0, 10.0, "mm",
+             tr("透過補正 1/μ_eff (BB)")),
+            ("rough_a", "roughness_a", 1e-3, 0.0, 1.0, "",
+             tr("表面粗さ a (1 = なし、小さいほど粗い)")),
+            ("rough_b", "roughness_b", 1e-2, 0.01, 10.0, "",
+             tr("表面粗さ b (詳細。通常 1 に固定)")),
+            ("disp_x", "displace_x_mm", 1e-4, -5.0, 5.0, "mm", tr("試料位置ずれ x (DS)")),
+            ("disp_y", "displace_y_mm", 1e-4, -5.0, 5.0, "mm", tr("試料位置ずれ y (DS)")),
+            ("mu_r", "mu_r", 1e-3, 0.0, 20.0, "",
+             tr("円筒試料の μR(λ = 1 Å での値。λ に比例)") if h.is_tof
+             else tr("円筒試料の μR (DS)")),
+        ]  # fmt: skip
         for nm, attr, step, lo, hi, unit, desc in sspec:
             ps.add(
                 Parameter(
@@ -1164,9 +1201,9 @@ class Project:
         for k in range(bk.order):
             if is_points:
                 px = bk.points_x[k]  # type: ignore[attr-defined]
-                desc = f"背景 固定点 {k} の高さ(2θ = {px:.2f}°)"
+                desc = tr("背景 固定点 {k} の高さ(2θ = {x:.2f}°)", k=k, x=px)
             else:
-                desc = f"背景 Chebyshev 係数 {k}"
+                desc = tr("背景 Chebyshev 係数 {k}", k=k)
             ps.add(
                 Parameter(
                     f"{pre}:bkg:{k}",
@@ -1191,7 +1228,7 @@ class Project:
                     step=xstep,
                     setter=_attr_setter(hmp, "center"),
                     unit=xunit,
-                    description=f"非晶質ハンプ {k} の中心",
+                    description=tr("非晶質ハンプ {k} の中心", k=k),
                 )
             )
             ps.add(
@@ -1203,7 +1240,7 @@ class Project:
                     step=xstep,
                     setter=_attr_setter(hmp, "fwhm"),
                     unit=xunit,
-                    description=f"非晶質ハンプ {k} の半値全幅",
+                    description=tr("非晶質ハンプ {k} の半値全幅", k=k),
                 )
             )
             ps.add(
@@ -1213,7 +1250,7 @@ class Project:
                     min=0.0,
                     step=1e-3 * scale_y,
                     setter=_attr_setter(hmp, "height"),
-                    description=f"非晶質ハンプ {k} の高さ",
+                    description=tr("非晶質ハンプ {k} の高さ", k=k),
                 )
             )
         for pname, pc in h.contributions.items():
@@ -1230,8 +1267,7 @@ class Project:
                     # Le Bail / Pawley では抽出強度がスケールを含むので、動かすと縮退して
                     # スケール → 0、強度 → ∞ に流れて発散する(スクロース 11-BM で確認)
                     locked=extracted,
-                    description=f"{pname} のスケール因子"
-                    + "(Le Bail / Pawley では抽出強度に含まれるので固定)" * extracted,
+                    description=_scale_description(pname, extracted),
                 )
             )
             ps.add(
@@ -1242,9 +1278,12 @@ class Project:
                     max=10.0,
                     step=1e-3,
                     setter=_attr_setter(pc, "march_dollase_r"),
-                    description=f"{pname} の March-Dollase 配向パラメータ r",
+                    description=tr("{phase} の March-Dollase 配向パラメータ r", phase=pname),
                 )
             )
+            size_desc = tr("{phase} の結晶子サイズ(0 で広がりなし)", phase=pname)
+            if pc.size_axial_um is not None:
+                size_desc += tr("。一軸モデルでは軸に垂直な方向")
             ps.add(
                 Parameter(
                     f"{ppre}:size",
@@ -1254,8 +1293,7 @@ class Project:
                     step=1e-3,
                     setter=_size_setter(pc),
                     unit="μm",
-                    description=f"{pname} の結晶子サイズ(0 で広がりなし)"
-                    + ("。一軸モデルでは軸に垂直な方向" if pc.size_axial_um is not None else ""),
+                    description=size_desc,
                 )
             )
             ps.add(
@@ -1266,7 +1304,9 @@ class Project:
                     max=1e5,
                     step=1e-2,
                     setter=_attr_setter(pc, "extinction"),
-                    description=f"{pname} の Sabine 消衰係数(GSAS-II の Extinction と同じ単位)",
+                    description=tr(
+                        "{phase} の Sabine 消衰係数(GSAS-II の Extinction と同じ単位)", phase=pname
+                    ),
                 )
             )
             if pc.size_axial_um is not None:
@@ -1279,7 +1319,11 @@ class Project:
                         step=1e-3,
                         setter=_size_axial_setter(pc),
                         unit="μm",
-                        description=f"{pname} の結晶子サイズ(軸 {pc.size_axis} 方向)",
+                        description=tr(
+                            "{phase} の結晶子サイズ(軸 {axis} 方向)",
+                            phase=pname,
+                            axis=pc.size_axis,
+                        ),
                     )
                 )
             ps.add(
@@ -1291,7 +1335,9 @@ class Project:
                     step=1.0,
                     setter=_attr_setter(pc, "strain_e6"),
                     unit="×1e-6",
-                    description=f"{pname} の微小歪み(等方。Stephens を使うときは無視)",
+                    description=tr(
+                        "{phase} の微小歪み(等方。Stephens を使うときは無視)", phase=pname
+                    ),
                 )
             )
             if pc.stephens is not None:
@@ -1305,7 +1351,11 @@ class Project:
                         max=1e12,
                         step=max(1e-3 * abs(float(pc.stephens[k])), 1e-3),
                         setter=_item_setter(pc.stephens, k),
-                        description=f"{pname} の Stephens 異方的歪み {monomial_name(mono)}",
+                        description=tr(
+                            "{phase} の Stephens 異方的歪み {term}",
+                            phase=pname,
+                            term=monomial_name(mono),
+                        ),
                     )
                     if k in sc.fixed:
                         par.locked = True
@@ -1325,8 +1375,14 @@ class Project:
                     # 空間群や次数を変えた後は基底の数が変わる。黙って捨てずに記録する
                     # (DeepSeek レビュー 2026-10-17 #1)
                     self.log.append(
-                        f"{ppre}: 球面調和関数の係数の数({len(pc.sh_coefficients)})が今の"
-                        f"対称性の基底の数({n_sh})と合わないので、選択配向の係数を 0 に戻しました"
+                        tr(
+                            "{target}: 球面調和関数の係数の数({n_old})が今の"
+                            "対称性の基底の数({n_new})と合わないので、"
+                            "選択配向の係数を 0 に戻しました",
+                            target=ppre,
+                            n_old=len(pc.sh_coefficients),
+                            n_new=n_sh,
+                        )
                     )
                     pc.sh_coefficients = None
                 if pc.sh_coefficients is None:
@@ -1341,7 +1397,9 @@ class Project:
                             max=10.0,
                             step=1e-3,
                             setter=_item_setter(pc.sh_coefficients, k),
-                            description=f"{pname} の集合組織(球面調和関数 l = {ell})",
+                            description=tr(
+                                "{phase} の集合組織(球面調和関数 l = {ell})", phase=pname, ell=ell
+                            ),
                         )
                     )
 
@@ -1354,7 +1412,7 @@ class Project:
                 min=0.0,
                 step=max(1e-3 * abs(g.scale), 1e-6),
                 setter=_attr_setter(g, "scale"),
-                description="PDF データセットのスケール因子",
+                description=tr("PDF データセットのスケール因子"),
             )
         )
         ps.add(
@@ -1366,7 +1424,7 @@ class Project:
                 step=1e-4,
                 setter=_attr_setter(g, "qdamp"),
                 unit="Å⁻¹",
-                description="装置分解能による G(r) の減衰 Q_damp",
+                description=tr("装置分解能による G(r) の減衰 Q_damp"),
             )
         )
         ps.add(
@@ -1378,17 +1436,22 @@ class Project:
                 step=1e-4,
                 setter=_attr_setter(g, "qbroad"),
                 unit="Å⁻¹",
-                description="装置分解能によるピーク幅の広がり Q_broad",
+                description=tr("装置分解能によるピーク幅の広がり Q_broad"),
             )
         )
         for pname, pp in g.phases.items():
             ppre = f"{pre}:{pname}"
             spec: list[tuple[str, str, float, float, float, str, str]] = [
-                ("scale", "scale", 1e-3, 0.0, 1e6, "", f"{pname} の PDF スケール因子(pscale)"),
-                ("delta1", "delta1", 1e-3, 0.0, 10.0, "Å", f"{pname} の相関運動補正 δ1 (1/r)"),
-                ("delta2", "delta2", 1e-3, 0.0, 50.0, "Å²", f"{pname} の相関運動補正 δ2 (1/r²)"),
-                ("sratio", "sratio", 1e-3, 0.1, 2.0, "", f"{pname} の近距離ピーク幅比(r < rcut)"),
-                ("spdiameter", "spdiameter", 1e-2, 0.0, 1e4, "Å", f"{pname} の粒子直径(0=バルク)"),
+                ("scale", "scale", 1e-3, 0.0, 1e6, "",
+                 tr("{phase} の PDF スケール因子(pscale)", phase=pname)),
+                ("delta1", "delta1", 1e-3, 0.0, 10.0, "Å",
+                 tr("{phase} の相関運動補正 δ1 (1/r)", phase=pname)),
+                ("delta2", "delta2", 1e-3, 0.0, 50.0, "Å²",
+                 tr("{phase} の相関運動補正 δ2 (1/r²)", phase=pname)),
+                ("sratio", "sratio", 1e-3, 0.1, 2.0, "",
+                 tr("{phase} の近距離ピーク幅比(r < rcut)", phase=pname)),
+                ("spdiameter", "spdiameter", 1e-2, 0.0, 1e4, "Å",
+                 tr("{phase} の粒子直径(0=バルク)", phase=pname)),
             ]  # fmt: skip
             for nm, attr, step, lo, hi, unit, desc in spec:
                 ps.add(
@@ -1434,7 +1497,11 @@ class Project:
                 p.apply()
                 out.append(p.name)
                 self.log.append(
-                    f"{p.name} は 0(広がりなし)から動かせないので {SIZE_START_UM:g} μm から始めます"
+                    tr(
+                        "{name} は 0(広がりなし)から動かせないので {start:g} μm から始めます",
+                        name=p.name,
+                        start=SIZE_START_UM,
+                    )
                 )
             elif parts[2] == "spdiameter" and parts[0][:1] == "g" and parts[0][1:].isdigit():
                 i = int(parts[0][1:])
@@ -1445,8 +1512,13 @@ class Project:
                 p.apply()
                 out.append(p.name)
                 self.log.append(
-                    f"{p.name} は 0(バルク)から動かせないので {p.value:g} Å"
-                    f"(フィット範囲の上限の {SPDIAMETER_START_FACTOR:g} 倍)から始めます"
+                    tr(
+                        "{name} は 0(バルク)から動かせないので {start:g} Å"
+                        "(フィット範囲の上限の {factor:g} 倍)から始めます",
+                        name=p.name,
+                        start=p.value,
+                        factor=SPDIAMETER_START_FACTOR,
+                    )
                 )
         return out
 
@@ -1830,7 +1902,7 @@ class Project:
             w = g.data.weight[m] * g.weight_factor
             parts.append(np.sqrt(w) * (g.data.g[m] - pres.g_calc[m]))
         if not parts:
-            raise ValueError("ヒストグラムも PDF データもありません")
+            raise ValueError(tr("ヒストグラムも PDF データもありません"))
         return np.concatenate(parts)
 
     # ------------------------------------------------------------------
@@ -1861,7 +1933,7 @@ class Project:
         (`kaisetsu.refine.jacobian`)。Pawley 相があるときは数値微分に戻す。
         """
         if not self.histograms and not self.pdf_datasets:
-            raise ValueError("ヒストグラムも PDF データもありません")
+            raise ValueError(tr("ヒストグラムも PDF データもありません"))
         self._start_size_from_zero()
         self.params.evaluate_ties()
         self.params.apply_all()
@@ -1869,13 +1941,20 @@ class Project:
         n_data = self.n_fit_points()
         if n_free and n_data == 0:
             raise ValueError(
-                "フィットに使えるデータ点がありません。データ範囲(x_min, x_max)と除外領域を"
-                "確認してください"
+                tr(
+                    "フィットに使えるデータ点がありません。データ範囲(x_min, x_max)と除外領域を"
+                    "確認してください"
+                )
             )
         if n_free > n_data:
             raise ValueError(
-                f"動かすパラメータ({n_free} 個)がデータ点({n_data} 点)より多く、"
-                "最小二乗が決まりません。データ範囲・除外領域を広げるか、動かす量を減らしてください"
+                tr(
+                    "動かすパラメータ({n_free} 個)がデータ点({n_data} 点)より多く、"
+                    "最小二乗が決まりません。データ範囲・除外領域を広げるか、"
+                    "動かす量を減らしてください",
+                    n_free=n_free,
+                    n_data=n_data,
+                )
             )
         updating = any(ph.le_bail and ph.f2_update for ph in self.phases.values())
         auto = updating and le_bail_cycles <= 0
@@ -1912,14 +1991,16 @@ class Project:
                     break
                 rwp_prev = rwp
         if result is None:
-            raise ValueError("精密化するパラメータがありません(vary を立ててください)")
+            raise ValueError(tr("精密化するパラメータがありません(vary を立ててください)"))
         if updating:
             self.le_bail_update(max_iter=LE_BAIL_UPDATE_MAX)
             for i in range(len(self.histograms)):
                 self.calculate(i)
         self.last_fit = result
         rf = self.rfactors()
-        self.log.append(f"精密化: {result.names} → {rf['total']}")
+        self.log.append(
+            tr("精密化: {names} → {rfactors}", names=result.names, rfactors=rf["total"])
+        )
         return result
 
     # ------------------------------------------------------------------
@@ -1994,10 +2075,7 @@ class Project:
                 elif p.locked:
                     p.vary = self._scale_vary_before.pop(p.name, p.vary)
                 p.locked = extracted
-                base = f"{phase} のスケール因子"
-                p.description = base + (
-                    "(Le Bail / Pawley では抽出強度に含まれるので固定)" if extracted else ""
-                )
+                p.description = _scale_description(phase, extracted)
 
     def _init_f2_table(
         self, phase: str, hist: int | None = None, from_structure: bool = True
@@ -2246,13 +2324,18 @@ class Project:
             overridden = set(h.scattering_override or {})
             for el in sorted(elements):
                 if el in STRONG_ABSORBERS and el not in h.isotopes and el not in overridden:
-                    choices = "・".join(isotopes_of(el))
-                    hint = f"({choices} が選べます)" if choices else ""
+                    choices = tr("・").join(isotopes_of(el))
+                    hint = tr("({choices} が選べます)", choices=choices) if choices else ""
                     notes.append(
-                        f"h{i}: {el} を天然の組成の散乱長で計算しています。天然の {el} は中性子を"
-                        "よく吸収するので、中性子の試料はふつう同位体で作ります(中性子用の LaB6 "
-                        "標準は ¹¹B)。同位体の試料なら「データ → 中性子の同位体」で選んで"
-                        f"ください{hint}"
+                        tr(
+                            "h{hist}: {element} を天然の組成の散乱長で計算しています。"
+                            "天然の {element} は中性子をよく吸収するので、中性子の試料はふつう"
+                            "同位体で作ります(中性子用の LaB6 標準は ¹¹B)。同位体の試料なら"
+                            "「データ → 中性子の同位体」で選んでください{hint}",
+                            hist=i,
+                            element=el,
+                            hint=hint,
+                        )
                     )
         return notes
 
@@ -2279,11 +2362,15 @@ class Project:
                     moved.append(f"{axis}: {p.initial:.4f} → {p.value:.4f} Å, {100 * rel:+.1f}%")
             if moved:
                 notes.append(
-                    f"相 {name} の格子定数が読み込み時の値から大きく動きました"
-                    f"({'、'.join(moved)})。実際の試料では文献値から数 % 以内に収まります。"
-                    "相の選び間違い(別の相・組成)か、ピークが太いデータで格子定数が流れた"
-                    "可能性があります。格子定数を CIF の値に戻し、固定したまま強度と幅を"
-                    "合わせてから動かしてみてください"
+                    tr(
+                        "相 {phase} の格子定数が読み込み時の値から大きく動きました"
+                        "({changes})。実際の試料では文献値から数 % 以内に収まります。"
+                        "相の選び間違い(別の相・組成)か、ピークが太いデータで格子定数が流れた"
+                        "可能性があります。格子定数を CIF の値に戻し、固定したまま強度と幅を"
+                        "合わせてから動かしてみてください",
+                        phase=name,
+                        changes=tr("、").join(moved),
+                    )
                 )
         return notes
 
@@ -2296,27 +2383,37 @@ class Project:
         from kaisetsu.refine.lsq import convergence_note, position_correlations
 
         notes: list[str] = []
-        unconverged = convergence_note(self.last_fit)
+        # 呼び出し側が「注意:」を付けて出すので、文頭の接頭辞は付けない
+        unconverged = convergence_note(self.last_fit, prefix=False)
         if unconverged:
-            # 呼び出し側が「注意:」を付けて出すので、文頭の接頭辞は外す
-            notes.append(unconverged.removeprefix("注意: "))
+            notes.append(unconverged)
         for i, g in enumerate(self.pdf_datasets):
             if 0.0 < g.qmax < PDF_LOW_QMAX:
                 # 終端効果の扱いは PDFgui / PDFfit2 と同じ(帯域制限 → Q_damp)にしてあるが、Q_max が
                 # 低いと真のパラメータでも Rw で 3〜6% ずれ、格子定数が数百 ppm、U が 1 割以上偏る
                 # (Ni、Q_max 7.5〜8.4。12 で約 2%、17 以上で 1% 未満。レビュー 2026-12-12 PM-4)
                 notes.append(
-                    f"g{i}: Q_max が {g.qmax:.1f} Å⁻¹ と低いので、終端効果(打ち切りのさざ波)の"
-                    "影響で格子定数が数百 ppm、変位パラメータが 1 割ほど偏ることがあります。"
-                    "PDF には Mo・Ag 線源(Q_max 15〜20 Å⁻¹)か放射光のデータを使ってください"
+                    tr(
+                        "g{index}: Q_max が {qmax:.1f} Å⁻¹ と低いので、終端効果(打ち切りのさざ波)の"
+                        "影響で格子定数が数百 ppm、変位パラメータが 1 割ほど偏ることがあります。"
+                        "PDF には Mo・Ag 線源(Q_max 15〜20 Å⁻¹)か放射光のデータを使ってください",
+                        index=i,
+                        qmax=g.qmax,
+                    )
                 )
         notes.extend(self._cell_drift_notes())
         notes.extend(self._isotope_notes())
         for z, d, c in position_correlations(self.last_fit):
             notes.append(
-                f"{z} と {d} の相関が {c:+.3f} と強く、ゼロ点と試料変位は区別できていません"
-                "(2θ 範囲が狭いか反射が少ない)。格子定数の esd が膨らむので、どちらかを固定して"
-                "ください(平板なら試料変位を残し、標準試料で校正したゼロ点があればその値に固定)。"
+                tr(
+                    "{zero} と {displacement} の相関が {rho:+.3f} と強く、ゼロ点と試料変位は"
+                    "区別できていません(2θ 範囲が狭いか反射が少ない)。格子定数の esd が膨らむ"
+                    "ので、どちらかを固定してください(平板なら試料変位を残し、標準試料で校正した"
+                    "ゼロ点があればその値に固定)。",
+                    zero=z,
+                    displacement=d,
+                    rho=c,
+                )
             )
         ps = self.params
         for p in ps.free():
@@ -2328,8 +2425,12 @@ class Project:
                 and 0.0 < p.value < SIZE_COLLAPSE_UM
             ):
                 notes.append(
-                    f"{p.name} が {1000 * p.value:.2f} nm まで小さくなりました。結晶子サイズでは"
-                    "説明できない幅のずれ(U, V, W, X, Y の初期値、装置の幅)を疑ってください。"
+                    tr(
+                        "{name} が {size:.2f} nm まで小さくなりました。結晶子サイズでは"
+                        "説明できない幅のずれ(U, V, W, X, Y の初期値、装置の幅)を疑ってください。",
+                        name=p.name,
+                        size=1000 * p.value,
+                    )
                 )
         adp_tags = ("uiso", "u11", "u22", "u33")
         for p in ps:
@@ -2338,36 +2439,57 @@ class Project:
             # と出て、付属のガーネット(中性子)の Al / Fe 混合サイトで初心者を惑わせていた
             if tail in adp_tags and p.value < -5e-5:
                 notes.append(
-                    f"{p.name} が負({p.value:.4f} Å²)です。平板試料(Bragg-Brentano)なら"
-                    "表面粗さ(sample:rough_a)を、キャピラリなら吸収 μR を動かして"
-                    "みてください。背景が高すぎる、偏光係数が合っていないときにも起こります。"
+                    tr(
+                        "{name} が負({value:.4f} Å²)です。平板試料(Bragg-Brentano)なら"
+                        "表面粗さ(sample:rough_a)を、キャピラリなら吸収 μR を動かして"
+                        "みてください。背景が高すぎる、偏光係数が合っていないときにも起こります。",
+                        name=p.name,
+                        value=p.value,
+                    )
                 )
             elif tail in adp_tags and p.value > 0.1:
                 notes.append(
-                    f"{p.name} が大きすぎます({p.value:.3f} Å²)。"
-                    "そのサイトの元素や占有率、初期モデルの空間群を疑ってください。"
+                    tr(
+                        "{name} が大きすぎます({value:.3f} Å²)。"
+                        "そのサイトの元素や占有率、初期モデルの空間群を疑ってください。",
+                        name=p.name,
+                        value=p.value,
+                    )
                 )
         for p in ps:
             if p.tie is not None and p.name.endswith(":occ") and not -1e-6 <= p.value <= 1.0 + 1e-6:
                 # 混合サイト(3 種以上)の従属側は上下限で守れない(_build_phase_params の注記)
                 notes.append(
-                    f"{p.name} が占有率の範囲 0〜1 の外({p.value:.4f})です。同じ位置の他の種の"
-                    "占有率が大きすぎます。和が合うように初期値を見直すか、どれかを固定してください。"
+                    tr(
+                        "{name} が占有率の範囲 0〜1 の外({value:.4f})です。同じ位置の他の種の"
+                        "占有率が大きすぎます。和が合うように初期値を見直すか、"
+                        "どれかを固定してください。",
+                        name=p.name,
+                        value=p.value,
+                    )
                 )
         notes.extend(self._uiso_outliers())
         for p in ps.free():
             if math.isfinite(p.min) and abs(p.value - p.min) <= 1e-9 * max(1.0, abs(p.min)):
-                notes.append(
-                    f"{p.name} が下限 {p.min:g} に張り付いています。初期値を見直してください"
-                )
+                notes.append(lower_bound_note(p.name, p.min))
             elif math.isfinite(p.max) and abs(p.value - p.max) <= 1e-9 * max(1.0, abs(p.max)):
                 notes.append(
-                    f"{p.name} が上限 {p.max:g} に張り付いています。初期値を見直してください"
+                    tr(
+                        "{name} が上限 {upper:g} に張り付いています。初期値を見直してください",
+                        name=p.name,
+                        upper=p.max,
+                    )
                 )
             elif p.esd is not None and p.esd > max(abs(p.value), 10 * p.step):
                 notes.append(
-                    f"{p.name} は決まっていません(esd {p.esd:.3g} が値 {p.value:.3g} より大きい)。"
-                    "他のパラメータと強く相関しているか、データに感度がありません。固定を検討してください。"
+                    tr(
+                        "{name} は決まっていません(esd {esd:.3g} が値 {value:.3g} より大きい)。"
+                        "他のパラメータと強く相関しているか、データに感度がありません。"
+                        "固定を検討してください。",
+                        name=p.name,
+                        esd=p.esd,
+                        value=p.value,
+                    )
                 )
         fit = self.last_fit
         if fit is not None:
@@ -2375,15 +2497,21 @@ class Project:
             for name in fit.insensitive:
                 if name in free_names:
                     notes.append(
-                        f"{name} はデータに感度がありません(変えても計算パターンが変わらない"
-                        "ので esd を出せません)。ピーク幅が負の範囲で 0 に切られているときに"
-                        "起こります。固定してください。"
+                        tr(
+                            "{name} はデータに感度がありません(変えても計算パターンが変わらない"
+                            "ので esd を出せません)。ピーク幅が負の範囲で 0 に切られているときに"
+                            "起こります。固定してください。",
+                            name=name,
+                        )
                     )
             for group in fit.degenerate:
                 if all(n in free_names for n in group):
                     notes.append(
-                        f"{', '.join(group)} はこのデータでは組み合わせでしか決まりません"
-                        "(最小二乗の行列が特異)。どれか 1 つを固定してください。"
+                        tr(
+                            "{names} はこのデータでは組み合わせでしか決まりません"
+                            "(最小二乗の行列が特異)。どれか 1 つを固定してください。",
+                            names=", ".join(group),
+                        )
                     )
         from kaisetsu.refine.width_check import width_violations
 
@@ -2403,9 +2531,12 @@ class Project:
             rf = self.rfactors()["total"]
             if rf.chi2 > 10.0 and not self.pdf_datasets:
                 notes.append(
-                    f"χ² = {rf.chi2:.1f} と大きめです。計数が多いデータでは普通ですが、"
-                    "差のプロットに系統的な残差があれば、ピーク形状(U, V, W, X, Y)・背景の項数・"
-                    "未同定のピーク(別の相)を確認してください。"
+                    tr(
+                        "χ² = {chi2:.1f} と大きめです。計数が多いデータでは普通ですが、"
+                        "差のプロットに系統的な残差があれば、ピーク形状(U, V, W, X, Y)・"
+                        "背景の項数・未同定のピーク(別の相)を確認してください。",
+                        chi2=rf.chi2,
+                    )
                 )
         return notes
 
@@ -2430,10 +2561,17 @@ class Project:
             for pname, v in vals.items():
                 if v > 4.0 * lo and v > 0.03:
                     notes.append(
-                        f"{pname} = {v:.3f} Å²(B ≈ {8 * math.pi**2 * v:.1f} Å²)は同じ相の"
-                        f"他のサイト(最小 {lo:.3f} Å²)より目立って大きいです。R 因子が良くても、"
-                        "初期モデルの空間群が違う、サイトの元素や占有率が違う可能性があります"
-                        "(変位パラメータの異常は構造モデルの誤りのサインです)。"
+                        tr(
+                            "{name} = {value:.3f} Å²(B ≈ {b:.1f} Å²)は同じ相の"
+                            "他のサイト(最小 {lowest:.3f} Å²)より目立って大きいです。"
+                            "R 因子が良くても、初期モデルの空間群が違う、サイトの元素や占有率が"
+                            "違う可能性があります(変位パラメータの異常は構造モデルの誤りの"
+                            "サインです)。",
+                            name=pname,
+                            value=v,
+                            b=8 * math.pi**2 * v,
+                            lowest=lo,
+                        )
                     )
         return notes
 
@@ -2504,37 +2642,65 @@ class Project:
         2026-12-12 GM-6)。
         """
         self.invalidate_results()
-        lines = [f"プロジェクト {self.name or '(無名)'}"]
+        lines = [tr("プロジェクト {name}", name=self.name or tr("(無名)"))]
         for ph in self.phases.values():
-            lines.append(f"相 {ph.name}: {ph.structure.spacegroup.symbol}, {ph.structure.lattice}")
+            lines.append(
+                tr(
+                    "相 {name}: {spacegroup}, {lattice}",
+                    name=ph.name,
+                    spacegroup=ph.structure.spacegroup.symbol,
+                    lattice=str(ph.structure.lattice),
+                )
+            )
         rf = self.rfactors() if (self.histograms or self.pdf_datasets) else {}
         for i, h in enumerate(self.histograms):
-            lines.append(f"ヒストグラム h{i} ({h.name}): {len(h.data)} 点, {rf[h.name]}")
+            lines.append(
+                tr(
+                    "ヒストグラム h{index} ({name}): {n} 点, {rfactors}",
+                    index=i,
+                    name=h.name,
+                    n=len(h.data),
+                    rfactors=rf[h.name],
+                )
+            )
             for pname, pc in h.contributions.items():
                 rep = self.reflection_report(i, pname)
                 extra = ""
                 if pc.sh_order > 0:
-                    extra = f"  集合組織指数 J = {self.texture_index(i, pname):.3f}"
+                    extra = "  " + tr("集合組織指数 J = {j:.3f}", j=self.texture_index(i, pname))
                 lines.append(
                     f"  {pname}: R_B = {100 * rep.r_bragg:.2f}%  R_F = {100 * rep.r_f:.2f}%{extra}"
                 )
             fractions = self.phase_fractions(i)
             if len(fractions) > 1:
                 lines.append(
-                    "  重量分率: "
-                    + ", ".join(
-                        f"{n} {100 * w:.2f} ± {100 * e:.2f} wt%" for n, (w, e) in fractions.items()
+                    "  "
+                    + tr(
+                        "重量分率: {fractions}",
+                        fractions=", ".join(
+                            f"{n} {100 * w:.2f} ± {100 * e:.2f} wt%"
+                            for n, (w, e) in fractions.items()
+                        ),
                     )
                 )
         for i, g in enumerate(self.pdf_datasets):
             r = rf[f"g{i}"]
             lines.append(
-                f"PDF g{i} ({g.name}): {int(np.count_nonzero(g.mask()))} 点 "
-                f"(r = {g.r_min:.2f}〜{g.r_max:.2f} Å), Rw = {100 * r.rwp:.3f}%  χ² = {r.chi2:.3f}"
+                tr(
+                    "PDF g{index} ({name}): {n} 点 (r = {r_min:.2f}〜{r_max:.2f} Å), "
+                    "Rw = {rw:.3f}%  χ² = {chi2:.3f}",
+                    index=i,
+                    name=g.name,
+                    n=int(np.count_nonzero(g.mask())),
+                    r_min=g.r_min,
+                    r_max=g.r_max,
+                    rw=100 * r.rwp,
+                    chi2=r.chi2,
+                )
             )
         if "total" in rf and len(self.histograms) + len(self.pdf_datasets) > 1:
-            lines.append(f"全体: {rf['total']}")
-        lines.append("パラメータ(* 精密化中, = 拘束):")
+            lines.append(tr("全体: {rfactors}", rfactors=rf["total"]))
+        lines.append(tr("パラメータ(* 精密化中, = 拘束):"))
         lines.append(self.params.summary())
         return "\n".join(lines)
 

@@ -54,6 +54,10 @@ CHECK_TIMEOUT = 5.0
 
 Fetcher = Callable[[], ReleaseInfo]
 
+#: ダウンロードを中止したときにワーカーが送るメッセージ(表示の言語に依らずに比べる印。
+#: 画面には tr("中止しました") を出す)
+_CANCELLED = "cancelled"
+
 #: 終了時に切り離した確認スレッド(走ったまま QThread を壊すと Qt が異常終了するので、
 #: `wait_for_detached()` で終わるのを待ってから壊す)
 _DETACHED: list[tuple[QThread, QObject]] = []
@@ -136,7 +140,7 @@ class _DownloadWorker(QObject):
             )
             self.finished.emit(True, "", str(path))
         except DownloadCancelled:
-            self.finished.emit(False, "中止しました", "")
+            self.finished.emit(False, _CANCELLED, "")
         except DownloadIntegrityError as exc:
             self.finished.emit(False, str(exc), "")
         except Exception as exc:
@@ -183,11 +187,16 @@ class UpdateDialog(QDialog):
         if info.published:
             try:  # GitHub の UTC を手元の日付にする
                 t = _dt.datetime.fromisoformat(info.published.replace("Z", "+00:00"))
-                when = f"({t.astimezone().strftime('%Y-%m-%d')} 公開)"
+                when = tr("({date} 公開)", date=t.astimezone().strftime("%Y-%m-%d"))
             except ValueError:
-                when = f"({info.published[:10]} 公開)"
+                when = tr("({date} 公開)", date=info.published[:10])
         head = QLabel(
-            f"<b>kaisetsu {info.version}</b> が公開されています {when}<br>使用中の版: {__version__}"
+            tr(
+                "<b>kaisetsu {version}</b> が公開されています {when}<br>使用中の版: {current}",
+                version=info.version,
+                when=when,
+                current=__version__,
+            )
         )
         head.setTextFormat(Qt.TextFormat.RichText)
         layout.addWidget(head)
@@ -197,20 +206,20 @@ class UpdateDialog(QDialog):
         if info.notes.strip():
             self.notes.setMarkdown(info.notes)
         else:
-            self.notes.setPlainText("変更点は Release ページで確認してください。")
+            self.notes.setPlainText(tr("変更点は Release ページで確認してください。"))
         layout.addWidget(self.notes, 1)
 
         hint = {
-            "installer": (
+            "installer": tr(
                 "「ダウンロードしてインストール」を押すと、インストーラをダウンロードしてから "
                 "kaisetsu を終了し、インストーラを起動します(管理者権限は要りません)。"
                 "設定とプロジェクトファイルはそのまま残ります。"
             ),
-            "portable": (
+            "portable": tr(
                 "zip 版をお使いです。Release ページから kaisetsu-windows.zip をダウンロードして展開し、"
                 "フォルダごと差し替えてください。設定とプロジェクトファイルはそのまま残ります。"
             ),
-            "python": (
+            "python": tr(
                 "Python 環境に入っています。ターミナルで `uv tool upgrade kaisetsu` を実行してください"
                 "(開発版は `git pull` のあと `uv sync --extra gui`)。"
             ),
@@ -274,17 +283,23 @@ class UpdateDialog(QDialog):
         self.later_btn.setEnabled(False)
         self.progress.setValue(0)
         self.progress.show()
-        self.status.setText(f"ダウンロード中: {dest}")
+        self.status.setText(tr("ダウンロード中: {path}", path=dest))
         self._thread.start()
 
     def _on_progress(self, done: int, total: int) -> None:
         if total > 0:
             self.progress.setRange(0, 1000)
             self.progress.setValue(int(1000 * done / total))
-            self.status.setText(f"ダウンロード中: {done / 1e6:.0f} / {total / 1e6:.0f} MB")
+            self.status.setText(
+                tr(
+                    "ダウンロード中: {done:.0f} / {total:.0f} MB",
+                    done=done / 1e6,
+                    total=total / 1e6,
+                )
+            )
         else:
             self.progress.setRange(0, 0)
-            self.status.setText(f"ダウンロード中: {done / 1e6:.0f} MB")
+            self.status.setText(tr("ダウンロード中: {done:.0f} MB", done=done / 1e6))
 
     def _on_downloaded(self, ok: bool, message: str, path: str) -> None:
         if self._closed:
@@ -296,14 +311,18 @@ class UpdateDialog(QDialog):
         self.later_btn.setEnabled(True)
         self.progress.hide()
         if not ok:
+            if message == _CANCELLED:
+                self.status.setText(tr("中止しました"))
+                return
             self.status.setText(message)
-            if message != "中止しました":
-                QMessageBox.warning(
-                    self, tr("更新の確認"), f"ダウンロードできませんでした:\n{message}"
-                )
+            QMessageBox.warning(
+                self,
+                tr("更新の確認"),
+                tr("ダウンロードできませんでした:\n{error}", error=message),
+            )
             return
         self.installer_path = Path(path)
-        self.status.setText(f"ダウンロードしました: {path}")
+        self.status.setText(tr("ダウンロードしました: {path}", path=path))
         self.run_installer()
 
     def run_installer(self) -> None:
@@ -315,7 +334,10 @@ class UpdateDialog(QDialog):
             QMessageBox.information(
                 self,
                 tr("更新の確認"),
-                f"インストーラを保存しました:\n{path}\n\nあとで実行すると新しい版に入れ替わります。",
+                tr(
+                    "インストーラを保存しました:\n{path}\n\nあとで実行すると新しい版に入れ替わります。",
+                    path=path,
+                ),
             )
             return
         try:
@@ -324,7 +346,11 @@ class UpdateDialog(QDialog):
             QMessageBox.warning(
                 self,
                 tr("更新の確認"),
-                f"インストーラを起動できませんでした:\n{exc}\n\n保存先: {path}",
+                tr(
+                    "インストーラを起動できませんでした:\n{error}\n\n保存先: {path}",
+                    error=exc,
+                    path=path,
+                ),
             )
             return
         self.accept()
@@ -402,7 +428,7 @@ class UpdateChecker(QObject):
         # 止まっている wait_for_detached() の中でスレッドが終われず、待ち時間を使い切る)
         self._worker.finished.connect(self._thread.quit, Qt.ConnectionType.DirectConnection)
         if manual and self.log is not None:
-            self.log("新しい版があるか GitHub に問い合わせています…")
+            self.log(tr("新しい版があるか GitHub に問い合わせています…"))
         self._thread.start()
         return True
 
@@ -443,21 +469,31 @@ class UpdateChecker(QObject):
                 QMessageBox.warning(
                     self.widget,
                     tr("更新の確認"),
-                    f"新しい版を確認できませんでした(ネットワークに繋がっていますか?):\n{error}",
+                    tr(
+                        "新しい版を確認できませんでした(ネットワークに繋がっていますか?):\n{error}",
+                        error=error,
+                    ),
                 )
             elif self.log is not None:
-                self.log(f"更新の確認: 問い合わせできませんでした({error})")
+                self.log(tr("更新の確認: 問い合わせできませんでした({error})", error=error))
             return
         if self.last_info is None:
             if self._manual:
                 QMessageBox.information(
-                    self.widget, tr("更新の確認"), f"kaisetsu {__version__} は最新版です。"
+                    self.widget,
+                    tr("更新の確認"),
+                    tr("kaisetsu {version} は最新版です。", version=__version__),
                 )
             return
         skipped = str(self.settings.value(SETTING_SKIPPED, ""))
         if not self._manual and skipped == self.last_info.version:
             if self.log is not None:
-                self.log(f"更新の確認: {self.last_info.version} は知らせない設定です")
+                self.log(
+                    tr(
+                        "更新の確認: {version} は知らせない設定です",
+                        version=self.last_info.version,
+                    )
+                )
             return
         self.show_dialog(self.last_info)
 

@@ -21,6 +21,7 @@ from pathlib import Path
 import gemmi
 import numpy as np
 
+from kaisetsu.i18n import tr
 from kaisetsu.pattern.histogram import PowderData
 
 INTENSITY_TAGS = (
@@ -86,8 +87,11 @@ def read_pdcif(path: str | Path) -> PowderData:
                     break
         if x is None:
             raise ValueError(
-                f"pdCIF {p.name}: 2θ の情報(_pd_meas_2theta_scan か "
-                "_pd_meas_2theta_range_min/inc)がありません"
+                tr(
+                    "pdCIF {name}: 2θ の情報(_pd_meas_2theta_scan か "
+                    "_pd_meas_2theta_range_min/inc)がありません",
+                    name=p.name,
+                )
             )
         w = _column(block, "_pd_proc_ls_weight")
         keep = np.isfinite(x) & np.isfinite(y)
@@ -123,8 +127,11 @@ def read_pdcif(path: str | Path) -> PowderData:
         weight = w[keep][order] if w is not None else None
         return PowderData(x[order], y[order], weight, p.name, meta)
     raise ValueError(
-        f"{p.name}: 粉末データの loop(_pd_meas_counts_total など)がありません。"
-        "構造だけの CIF は「データ → CIF から相を追加」で読んでください"
+        tr(
+            "{name}: 粉末データの loop(_pd_meas_counts_total など)がありません。"
+            "構造だけの CIF は「データ → CIF から相を追加」で読んでください",
+            name=p.name,
+        )
     )
 
 

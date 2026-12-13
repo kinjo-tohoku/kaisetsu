@@ -19,6 +19,7 @@ import numpy as np
 import numpy.typing as npt
 
 from kaisetsu.crystal.lattice import CrystalSystem, Lattice
+from kaisetsu.i18n import tr
 
 IntArray = npt.NDArray[np.int64]
 FloatArray = npt.NDArray[np.float64]
@@ -58,7 +59,7 @@ class SymOp:
     def from_gemmi(cls, op: gemmi.Op) -> SymOp:
         rot = np.asarray(op.rot, dtype=np.float64) / _DEN
         if not np.allclose(rot, np.round(rot)):
-            raise ValueError(f"整数でない回転行列は扱えません: {op.triplet()}")
+            raise ValueError(tr("整数でない回転行列は扱えません: {triplet}", triplet=op.triplet()))
         return cls(np.round(rot).astype(np.int64), np.asarray(op.tran, dtype=np.float64) / _DEN)
 
     @classmethod
@@ -109,7 +110,7 @@ class SpaceGroup:
         )
         self._ops: tuple[SymOp, ...] = tuple(SymOp.from_gemmi(op) for op in ops)
         if not self._ops:
-            raise ValueError("対称操作が 1 つもありません")
+            raise ValueError(tr("対称操作が 1 つもありません"))
 
     # ------------------------------------------------------------------
     # 構築
@@ -120,8 +121,11 @@ class SpaceGroup:
         sg = gemmi.find_spacegroup_by_name(symbol)
         if sg is None:
             raise ValueError(
-                f"空間群記号を解釈できません: {symbol!r}。"
-                "例: 'P n m a', 'Fd-3m', 'P 63/m m c', 'R -3 c:H'"
+                tr(
+                    "空間群記号を解釈できません: {symbol!r}。"
+                    "例: 'P n m a', 'Fd-3m', 'P 63/m m c', 'R -3 c:H'",
+                    symbol=symbol,
+                )
             )
         return cls(sg.operations(), sg)
 
@@ -130,7 +134,7 @@ class SpaceGroup:
         """国際番号(1-230)から構築する。設定は gemmi の既定(通常は標準設定)。"""
         sg = gemmi.find_spacegroup_by_number(number)
         if sg is None:
-            raise ValueError(f"空間群番号は 1〜230 で指定してください: {number}")
+            raise ValueError(tr("空間群番号は 1〜230 で指定してください: {number}", number=number))
         return cls(sg.operations(), sg)
 
     @classmethod
@@ -233,13 +237,13 @@ class SpaceGroup:
     @property
     def laue_class(self) -> str:
         if self._gemmi_sg is None:
-            raise ValueError("既知の空間群に対応しない対称操作のためラウエ群を決められません")
+            raise ValueError(tr("既知の空間群に対応しない対称操作のためラウエ群を決められません"))
         return str(self._gemmi_sg.laue_str())
 
     @property
     def point_group(self) -> str:
         if self._gemmi_sg is None:
-            raise ValueError("既知の空間群に対応しない対称操作のため点群を決められません")
+            raise ValueError(tr("既知の空間群に対応しない対称操作のため点群を決められません"))
         return str(self._gemmi_sg.point_group_hm())
 
     @property
@@ -288,11 +292,11 @@ class SpaceGroup:
         """
         h = np.atleast_2d(np.asarray(hkl, dtype=np.int64))
         absent = np.zeros(len(h), dtype=bool)
-        for rot, tr in zip(self.rotations, self.translations, strict=True):
+        for rot, trans in zip(self.rotations, self.translations, strict=True):
             same = np.all(h @ rot == h, axis=1)
             if not same.any():
                 continue
-            phase = h @ tr
+            phase = h @ trans
             frac = np.abs(phase - np.round(phase))
             absent |= same & (frac > 1e-6)
         return absent

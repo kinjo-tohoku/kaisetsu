@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 import numpy as np
 import numpy.typing as npt
 
+from kaisetsu.i18n import tr
+
 FloatArray = npt.NDArray[np.float64]
 BoolArray = npt.NDArray[np.bool_]
 
@@ -33,14 +35,14 @@ class PowderData:
         self.x = np.asarray(self.x, dtype=np.float64).ravel()
         self.y = np.asarray(self.y, dtype=np.float64).ravel()
         if self.x.shape != self.y.shape:
-            raise ValueError("x と y の長さが一致しません")
+            raise ValueError(tr("x と y の長さが一致しません"))
         if len(self.x) < 2:
-            raise ValueError("データ点が少なすぎます")
+            raise ValueError(tr("データ点が少なすぎます"))
         if not np.all(np.isfinite(self.x)):
             # NaN は比較が全部偽になるので、下の単調増加の検査を素通りする
-            raise ValueError("x(2θ)に数値でない値(NaN / inf)があります")
+            raise ValueError(tr("x(2θ)に数値でない値(NaN / inf)があります"))
         if np.any(np.diff(self.x) <= 0):
-            raise ValueError("x(2θ)は単調増加でなければなりません")
+            raise ValueError(tr("x(2θ)は単調増加でなければなりません"))
         if self.weight is None:
             with np.errstate(divide="ignore", invalid="ignore"):
                 w = np.where(self.y > 0, 1.0 / np.maximum(self.y, 1e-300), 0.0)
@@ -48,7 +50,7 @@ class PowderData:
         else:
             self.weight = np.asarray(self.weight, dtype=np.float64).ravel()
             if self.weight.shape != self.x.shape:
-                raise ValueError("weight の長さが x と一致しません")
+                raise ValueError(tr("weight の長さが x と一致しません"))
         # 数値でない強度・重み(2 次元検出器の積分でマスクされた点の NaN など)は、重み 0 にして
         # フィットにも R 因子にも使わない。そのまま通すと χ² も Rwp も NaN になる(レビュー
         # 2026-12-12 GM-13 / IO-7)。強度は 0 に置き換え、何点あったかを metadata に残す

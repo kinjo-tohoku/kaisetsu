@@ -15,6 +15,7 @@ from xml.etree import ElementTree
 
 import numpy as np
 
+from kaisetsu.i18n import tr
 from kaisetsu.pattern.histogram import PowderData
 
 _NUM_LINE = re.compile(r"^\s*[-+]?\d")
@@ -22,7 +23,7 @@ _NUM_LINE = re.compile(r"^\s*[-+]?\d")
 
 def _powder(x: list[float], y: list[float], name: str, meta: dict[str, object]) -> PowderData:
     if len(x) < 2:
-        raise ValueError("数値データが読めませんでした")
+        raise ValueError(tr("数値データが読めませんでした"))
     xa = np.asarray(x, dtype=float)
     ya = np.asarray(y, dtype=float)
     order = np.argsort(xa, kind="stable")
@@ -122,7 +123,10 @@ def read_rasx(path: str | Path) -> PowderData:
         profiles = sorted(n for n in names if re.search(r"Profile\d*\.txt$", n))
         if not profiles:
             raise ValueError(
-                f"{p.name}: Profile*.txt が見つかりません(.rasx ではないかもしれません)"
+                tr(
+                    "{name}: Profile*.txt が見つかりません(.rasx ではないかもしれません)",
+                    name=p.name,
+                )
             )
         # BOM 付きだと最初の 1 点が落ちていた(レビュー 2026-12-12 IO-5)
         text = zf.read(profiles[0]).decode("utf-8-sig", errors="replace")
@@ -204,7 +208,7 @@ def _xrdml_from_root(root: ElementTree.Element, name: str) -> PowderData:
         meta["monochromatic"] = True
     scans = [el for el in root.iter() if _local(el.tag) == "scan"]
     if not scans:
-        raise ValueError(f"{name}: <scan> が見つかりません")
+        raise ValueError(tr("{name}: <scan> が見つかりません", name=name))
     scan = scans[0]
     # 複数のスキャンがあるファイルは 1 つ目だけ読む。黙って読まずに数を残して知らせる(IO-13)
     meta["n_scans"] = len(scans)
@@ -227,7 +231,7 @@ def _xrdml_from_root(root: ElementTree.Element, name: str) -> PowderData:
             inten = np.array([float(v) for v in c.text.split()])
             break
     if inten is None or start is None or end is None:
-        raise ValueError(f"{name}: 2θ の範囲か強度が見つかりません")
+        raise ValueError(tr("{name}: 2θ の範囲か強度が見つかりません", name=name))
     x = np.linspace(start, end, len(inten))
     return _powder(list(x), list(inten), name, meta)
 

@@ -29,6 +29,7 @@ import numpy as np
 import numpy.typing as npt
 
 from kaisetsu.crystal.structure import Structure
+from kaisetsu.i18n import tr
 from kaisetsu.mem.core import MEMInput, MEMResult, run_mem
 from kaisetsu.pdf.calculator import scattering_lengths
 from kaisetsu.refine.project import Project
@@ -441,7 +442,7 @@ def run_mpf(
             progress(msg)
 
     rwp0 = project.rfactors()[project.histograms[hist].name].rwp
-    say(f"MPF 開始: Rwp = {100 * rwp0:.3f}%(Rietveld)")
+    say(tr("MPF 開始: Rwp = {rwp:.3f}%(Rietveld)", rwp=100 * rwp0))
     densities: list[MEMResult] = []
     rwp_hist = [rwp0]
     chi2_hist: list[float] = []
@@ -453,8 +454,13 @@ def run_mpf(
         densities.append(mem)
         chi2_hist.append(mem.chi2)
         say(
-            f"サイクル {cycle}: MEM C = {mem.chi2:.3f}, R_F(MEM) = {100 * mem.r_factor():.2f}%"
-            f"({mem.message})"
+            tr(
+                "サイクル {cycle}: MEM C = {chi2:.3f}, R_F(MEM) = {rf:.2f}%({message})",
+                cycle=cycle,
+                chi2=mem.chi2,
+                rf=100 * mem.r_factor(),
+                message=mem.message,
+            )
         )
         f_mem = {
             (int(a), int(b), int(c)): complex(f)
@@ -490,10 +496,16 @@ def run_mpf(
             project.refine(max_cycles=max_cycles_fit)
         rwp = project.rfactors()[project.histograms[hist].name].rwp
         rwp_hist.append(rwp)
-        say(f"サイクル {cycle}: パターンフィッティング Rwp = {100 * rwp:.3f}%")
+        say(
+            tr(
+                "サイクル {cycle}: パターンフィッティング Rwp = {rwp:.3f}%",
+                cycle=cycle,
+                rwp=100 * rwp,
+            )
+        )
         phases = f_mem
         if abs(rwp_hist[-2] - rwp) < rwp_tol and cycle > 1:
-            say("Rwp の変化が小さいので終了")
+            say(tr("Rwp の変化が小さいので終了"))
             break
     for p in project.params:
         if p.name in saved_vary and p.tie is None and not p.locked:

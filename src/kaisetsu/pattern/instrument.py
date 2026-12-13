@@ -25,6 +25,7 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
+from kaisetsu.i18n import tr
 from kaisetsu.profile.corrections import bragg_brentano_shift, debye_scherrer_shift
 from kaisetsu.scattering.radiation import Radiation
 
@@ -160,7 +161,11 @@ class CWInstrument:
         vals = read_instprm_lines(p, bank)
         if "C" not in vals.get("Type", ""):
             raise ValueError(
-                f"{p.name}: 定波長(CW)の装置パラメータではありません(Type {vals.get('Type')})"
+                tr(
+                    "{name}: 定波長(CW)の装置パラメータではありません(Type {type})",
+                    name=p.name,
+                    type=vals.get("Type"),
+                )
             )
         nums: dict[str, Any] = {k: float(v) for k, v in vals.items() if _is_number(v)}
         nums["Type"] = vals["Type"]
@@ -186,13 +191,19 @@ class CWInstrument:
         htype = recs.get("INS   HTYPE ", "").strip()[:3]
         if not htype or "C" not in htype:
             raise ValueError(
-                f"{p.name}: 定波長(CW)の GSAS 装置ファイルではありません(HTYPE {htype!r})"
+                tr(
+                    "{name}: 定波長(CW)の GSAS 装置ファイルではありません(HTYPE {htype!r})",
+                    name=p.name,
+                    htype=htype,
+                )
             )
         pre = f"INS{bank:3d}"
         try:
             s = recs[pre + " ICONS"]
         except KeyError as exc:
-            raise ValueError(f"{p.name}: バンク {bank} の ICONS 行がありません") from exc
+            raise ValueError(
+                tr("{name}: バンク {bank} の ICONS 行がありません", name=p.name, bank=bank)
+            ) from exc
         lam1 = _sfloat(s[:10])
         lam2 = _sfloat(s[10:20])
         zero = _sfloat(s[20:30]) / 100.0
@@ -232,9 +243,11 @@ class CWInstrument:
         p = Path(path)
         z = parse_zdiffractometer(p)
         if z.is_tof:
-            raise ValueError(f"{p.name}: TOF の装置ファイルです(TOF 装置の設定で読んでください)")
+            raise ValueError(
+                tr("{name}: TOF の装置ファイルです(TOF 装置の設定で読んでください)", name=p.name)
+            )
         if not z.wavelengths:
-            raise ValueError(f"{p.name}: 波長 [Wave length] がありません")
+            raise ValueError(tr("{name}: 波長 [Wave length] がありません", name=p.name))
         lam = z.wavelengths
         if z.is_neutron:
             rad = Radiation.neutron(lam[0])
@@ -320,8 +333,12 @@ def read_instprm_lines(path: str | Path, bank: int = 1) -> dict[str, str]:
         return {}
     if not 1 <= bank <= len(banks):
         raise ValueError(
-            f"{Path(path).name}: バンク {bank} の装置パラメータがありません"
-            f"(このファイルは {len(banks)} バンク分)"
+            tr(
+                "{name}: バンク {bank} の装置パラメータがありません(このファイルは {n} バンク分)",
+                name=Path(path).name,
+                bank=bank,
+                n=len(banks),
+            )
         )
     return banks[bank - 1]
 

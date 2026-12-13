@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from kaisetsu.crystal.lattice import CrystalSystem
+from kaisetsu.i18n import tr
 from kaisetsu.pattern.instrument import CWInstrument, GeometryKind
 from kaisetsu.profile.background import ChebyshevBackground
 
@@ -61,9 +62,9 @@ class Move:
     combo"""
     args: tuple[Any, ...] = ()
     title: str = ""
-    """ログに出す名前(日本語)"""
+    """ログに出す名前(作ったときの表示の言語。key には使わない)"""
     reason: str = ""
-    """この手を試す理由(どの問題・状態から出したか)"""
+    """この手を試す理由(どの問題・状態から出したか。表示の言語)"""
 
     @property
     def key(self) -> str:
@@ -97,8 +98,8 @@ def _po_moves(project: Project, free: set[str]) -> list[Move]:
                     Move(
                         "po",
                         (i, pname, axis),
-                        f"選択配向 ({hkl})(h{i} の {pname})",
-                        "板・針状の粒子は平板試料で特定の面が揃い、強度が系統的にずれる",
+                        tr("選択配向 ({hkl})(h{hist} の {phase})", hkl=hkl, hist=i, phase=pname),
+                        tr("板・針状の粒子は平板試料で特定の面が揃い、強度が系統的にずれる"),
                     )
                 )
             ext = f"h{i}:{pname}:ext"
@@ -107,8 +108,8 @@ def _po_moves(project: Project, free: set[str]) -> list[Move]:
                     Move(
                         "extinction",
                         (i, pname),
-                        f"消衰(Sabine、h{i} の {pname})",
-                        "結晶粒が大きいと強い反射ほど弱くなる(配向と紛れやすいので比べる)",
+                        tr("消衰(Sabine、h{hist} の {phase})", hist=i, phase=pname),
+                        tr("結晶粒が大きいと強い反射ほど弱くなる(配向と紛れやすいので比べる)"),
                     )
                 )
     return out
@@ -122,7 +123,12 @@ def _instrument_moves(project: Project, free: set[str], neg_adp: bool) -> list[M
         sh = f"h{i}:inst:sh_l"
         if _has(project, sh) and sh not in free:
             out.append(
-                Move("asymmetry", (i,), f"非対称(軸発散 SH/L、h{i})", "低角のピークの裾の非対称")
+                Move(
+                    "asymmetry",
+                    (i,),
+                    tr("非対称(軸発散 SH/L、h{hist})", hist=i),
+                    tr("低角のピークの裾の非対称"),
+                )
             )
         if not neg_adp:
             continue
@@ -131,16 +137,33 @@ def _instrument_moves(project: Project, free: set[str], neg_adp: bool) -> list[M
         rough = f"h{i}:sample:rough_a"
         if kind is GeometryKind.BRAGG_BRENTANO and _has(project, rough) and rough not in free:
             out.append(
-                Move("roughness", (i,), f"表面粗さ(h{i})", "負の U(平板の表面粗さを U が吸う)")
+                Move(
+                    "roughness",
+                    (i,),
+                    tr("表面粗さ(h{hist})", hist=i),
+                    tr("負の U(平板の表面粗さを U が吸う)"),
+                )
             )
         mu = f"h{i}:sample:mu_r"
         if kind is GeometryKind.DEBYE_SCHERRER and _has(project, mu) and mu not in free:
-            out.append(Move("absorption", (i,), f"吸収 μR(h{i})", "負の U(吸収を U が吸う)"))
+            out.append(
+                Move(
+                    "absorption",
+                    (i,),
+                    tr("吸収 μR(h{hist})", hist=i),
+                    tr("負の U(吸収を U が吸う)"),
+                )
+            )
         pol = f"h{i}:inst:pol"
         rad = h.instrument.radiation
         if rad.is_xray and _has(project, pol) and pol not in free:
             out.append(
-                Move("polarization", (i,), f"偏光(h{i})", "負の U(偏光の仮定の誤りを U が吸う)")
+                Move(
+                    "polarization",
+                    (i,),
+                    tr("偏光(h{hist})", hist=i),
+                    tr("負の U(偏光の仮定の誤りを U が吸う)"),
+                )
             )
     return out
 
@@ -158,8 +181,8 @@ def _background_moves(project: Project, a: Assessment) -> list[Move]:
             Move(
                 "background",
                 (i, BACKGROUND_STEP),
-                f"背景の項を {n} → {n + BACKGROUND_STEP}(h{i})",
-                "背景の形が合っていない",
+                tr("背景の項を {n} → {m}(h{hist})", n=n, m=n + BACKGROUND_STEP, hist=i),
+                tr("背景の形が合っていない"),
             )
         )
     for issue in a.of_kind("hump"):
@@ -168,8 +191,8 @@ def _background_moves(project: Project, a: Assessment) -> list[Move]:
             Move(
                 "hump",
                 (int(hist), round(center, 3), round(fwhm, 3), round(height, 3), round(lower, 4)),
-                f"非晶質のこぶ({issue.message})",
-                "残差に広いこぶ(ガラスキャピラリ・非晶質成分)",
+                tr("非晶質のこぶ({issue})", issue=issue.message),
+                tr("残差に広いこぶ(ガラスキャピラリ・非晶質成分)"),
             )
         )
     return out
@@ -182,7 +205,7 @@ def _fix_moves(project: Project, a: Assessment, free: set[str]) -> list[Move]:
     def add(name: str, why: str) -> None:
         if name in free and name not in seen:
             seen.add(name)
-            out.append(Move("fix", (name,), f"{name} を固定", why))
+            out.append(Move("fix", (name,), tr("{name} を固定", name=name), why))
 
     for issue in a.of_kind("undetermined", "insensitive", "at_bound"):
         add(issue.target, issue.message)

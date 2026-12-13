@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt
@@ -50,6 +51,35 @@ if TYPE_CHECKING:
 ) = range(9)
 
 
+def _kind_label(kind: str) -> str:
+    """行の種類(識別子。checked() などで比べるので日本語のまま持つ)の表示名。"""
+    labels = {
+        "未同定ピーク": tr("未同定ピーク"),
+        "強度の不一致": tr("強度の不一致"),
+        "こぶ": tr("こぶ"),
+    }
+    return labels.get(kind, kind)
+
+
+def _peak_list_label(text: str) -> str:
+    """ピーク一覧(`format_unexplained_peaks` の日本語版)の列名と種類の表示名。"""
+    labels = {
+        "データ": tr("データ"),
+        "種類": tr("種類"),
+        "位置": tr("位置"),
+        "単位": tr("単位"),
+        "高さ": tr("高さ"),
+        "最大比 (%)": tr("最大比 (%)"),
+        "高さ/σ": tr("高さ/σ"),
+        "近い反射": tr("近い反射"),
+        "範囲(下)": tr("範囲(下)"),
+        "範囲(上)": tr("範囲(上)"),
+        "未同定": tr("未同定"),
+        "強度の不一致": tr("強度の不一致"),
+    }
+    return labels.get(text, text)
+
+
 class ResidualDialog(QDialog):
     """残差の点検ダイアログ。"""
 
@@ -65,27 +95,29 @@ class ResidualDialog(QDialog):
         self.resize(900, 520)
         layout = QVBoxLayout(self)
         intro = QLabel(
-            "差のプロット(観測 − 計算)に残った、相の反射で説明できないピークと広いこぶの候補です。"
-            "不純物や試料台のピークはチェックして「除外領域に追加」、非晶質のこぶは"
-            "「背景のハンプに追加」で背景に足せます。「強度の不一致」は反射の位置に観測ピークがあるのに"
-            "強度が合わないもので、除外ではなく占有率・選択配向・第二相を疑ってください。"
-            "第二相を他のソフトで探すときは「ピーク一覧をコピー」か「CSV に書き出す」で、"
-            "d 値と相対強度の一覧を持ち出せます。"
+            tr(
+                "差のプロット(観測 − 計算)に残った、相の反射で説明できないピークと広いこぶの候補です。"
+                "不純物や試料台のピークはチェックして「除外領域に追加」、非晶質のこぶは"
+                "「背景のハンプに追加」で背景に足せます。「強度の不一致」は反射の位置に観測ピークがあるのに"
+                "強度が合わないもので、除外ではなく占有率・選択配向・第二相を疑ってください。"
+                "第二相を他のソフトで探すときは「ピーク一覧をコピー」か「CSV に書き出す」で、"
+                "d 値と相対強度の一覧を持ち出せます。"
+            )
         )
         intro.setWordWrap(True)
         layout.addWidget(intro)
         self.table = QTableWidget(0, 9)
         self.table.setHorizontalHeaderLabels(
             [
-                "適用",
-                "種類",
-                "データ",
-                "位置",
+                tr("適用"),
+                tr("種類"),
+                tr("データ"),
+                tr("位置"),
                 "d (Å)",
-                "幅 / 範囲",
-                "高さ(最大比)",
-                "近い反射",
-                "判定",
+                tr("幅 / 範囲"),
+                tr("高さ(最大比)"),
+                tr("近い反射"),
+                tr("判定"),
             ]
         )
         self.table.horizontalHeader().setSectionResizeMode(COL_NOTE, QHeaderView.ResizeMode.Stretch)
@@ -107,14 +139,16 @@ class ResidualDialog(QDialog):
         row.addStretch(1)
         self.copy_btn = QPushButton(tr("ピーク一覧をコピー"))
         self.copy_btn.setToolTip(
-            "未同定ピークと強度の不一致の一覧(位置、d 値、高さ、最大比)をタブ区切りで"
-            "クリップボードに入れます。表計算ソフトや検索・同定プログラムに貼れます"
+            tr(
+                "未同定ピークと強度の不一致の一覧(位置、d 値、高さ、最大比)をタブ区切りで"
+                "クリップボードに入れます。表計算ソフトや検索・同定プログラムに貼れます"
+            )
         )
         self.copy_btn.clicked.connect(self.copy_peaks)
         row.addWidget(self.copy_btn)
         self.export_btn = QPushButton(tr("ピーク一覧を CSV に書き出す…"))
         self.export_btn.setToolTip(
-            "同じ一覧を CSV ファイルに書きます(コマンドラインは --unexplained)"
+            tr("同じ一覧を CSV ファイルに書きます(コマンドラインは --unexplained)")
         )
         self.export_btn.clicked.connect(self.export_csv)
         row.addWidget(self.export_btn)
@@ -132,7 +166,7 @@ class ResidualDialog(QDialog):
             try:
                 self.features.append(find_residual_features(self.project, i))
             except (ValueError, IndexError) as exc:
-                self.status.setText(f"h{i}: 調べられませんでした({exc})")
+                self.status.setText(tr("h{hist}: 調べられませんでした({error})", hist=i, error=exc))
         self._fill()
 
     def _features_of(self, hist: int) -> ResidualFeatures:
@@ -149,9 +183,9 @@ class ResidualDialog(QDialog):
             for j, p in enumerate(f.peaks):
                 kind = "未同定ピーク" if p.unindexed else "強度の不一致"
                 note = (
-                    "相の反射で説明できない(不純物・試料台・第二相)"
+                    tr("相の反射で説明できない(不純物・試料台・第二相)")
                     if p.unindexed
-                    else "反射はあるが観測が計算より強い(占有率・配向・第二相の重なり)"
+                    else tr("反射はあるが観測が計算より強い(占有率・配向・第二相の重なり)")
                 )
                 self._add_row(
                     kind,
@@ -159,7 +193,7 @@ class ResidualDialog(QDialog):
                     j,
                     f"{p.position:.3f}{u}",
                     f"{p.d:.4f}" if p.d == p.d else "—",
-                    f"{p.lo:.2f}〜{p.hi:.2f}{u}",
+                    tr("{lo:.2f}〜{hi:.2f}{unit}", lo=p.lo, hi=p.hi, unit=u),
                     f"{p.height:.0f} ({100 * p.height / f.net_max:.0f}%)",
                     f"{p.nearest_reflection:.3f}{u}" if p.nearest_reflection is not None else "—",
                     note,
@@ -176,17 +210,22 @@ class ResidualDialog(QDialog):
                     j,
                     f"{hm.center:.2f}{u}",
                     "—",
-                    f"幅 {hm.fwhm:.2f}{u}",
+                    tr("幅 {fwhm:.2f}{unit}", fwhm=hm.fwhm, unit=u),
                     f"{hm.height:.0f} ({100 * hm.height / f.net_max:.0f}%)",
                     "—",
-                    "広い山(非晶質成分、または背景の項数不足)",
+                    tr("広い山(非晶質成分、または背景の項数不足)"),
                     checkable=True,
                 )
                 n_hump += 1
         self.status.setText(
-            f"未同定ピーク {n_unidx}、強度の不一致 {n_misfit}、こぶ {n_hump}"
+            tr(
+                "未同定ピーク {unindexed}、強度の不一致 {misfit}、こぶ {humps}",
+                unindexed=n_unidx,
+                misfit=n_misfit,
+                humps=n_hump,
+            )
             if self._rows
-            else "残差に目立つ特徴はありません"
+            else tr("残差に目立つ特徴はありません")
         )
         self.exclude_btn.setEnabled(n_unidx > 0)
         self.hump_btn.setEnabled(n_hump > 0)
@@ -217,7 +256,7 @@ class ResidualDialog(QDialog):
             apply.setFlags(Qt.ItemFlag.ItemIsEnabled)
         self.table.setItem(r, COL_APPLY, apply)
         for c, text in (
-            (COL_KIND, kind),
+            (COL_KIND, _kind_label(kind)),
             (COL_HIST, f"h{hist}"),
             (COL_POS, pos),
             (COL_D, d),
@@ -250,21 +289,24 @@ class ResidualDialog(QDialog):
         chosen = self.checked("未同定ピーク")
         if not chosen:
             QMessageBox.information(
-                self, tr("残差の点検"), "除外するピークにチェックを入れてください"
+                self, tr("残差の点検"), tr("除外するピークにチェックを入れてください")
             )
             return 0
         by_hist: dict[int, list[tuple[float, float]]] = {}
         for hist, idx in chosen:
             p = self._features_of(hist).peaks[idx]
             by_hist.setdefault(hist, []).append((p.lo, p.hi))
+        added: list[str] = []
         for hist, ranges in by_hist.items():
             h = self.project.histograms[hist]
             h.set_excluded([*h.excluded, *ranges])
-            self.project.log.append(
-                f"h{hist}: 残差の点検から除外領域を追加: "
-                + ", ".join(f"{lo:.2f}〜{hi:.2f}" for lo, hi in ranges)
+            text = ", ".join(
+                tr("{lo:.2f}〜{hi:.2f}{unit}", lo=lo, hi=hi, unit="") for lo, hi in ranges
             )
-        self._refresh_main()
+            line = tr("h{hist}: 残差の点検から除外領域を追加: {ranges}", hist=hist, ranges=text)
+            self.project.log.append(line)
+            added.append(line)
+        self._refresh_main(added)
         self.detect()
         return len(chosen)
 
@@ -273,23 +315,42 @@ class ResidualDialog(QDialog):
         chosen = self.checked("こぶ")
         if not chosen:
             QMessageBox.information(
-                self, tr("残差の点検"), "ハンプにするこぶにチェックを入れてください"
+                self, tr("残差の点検"), tr("ハンプにするこぶにチェックを入れてください")
             )
             return 0
+        added: list[str] = []
         for hist, idx in chosen:
             hm = self._features_of(hist).humps[idx]
             self.project.add_hump(hist, hm.center, hm.fwhm, hm.height)
-            self.project.log.append(
-                f"h{hist}: 残差の点検から背景にハンプを追加: 中心 {hm.center:.2f}、幅 {hm.fwhm:.2f}、"
-                f"高さ {hm.height:.0f}(パラメータ h{hist}:hump*:* を動かして精密化してください)"
+            line = tr(
+                "h{hist}: 残差の点検から背景にハンプを追加: 中心 {center:.2f}、幅 {fwhm:.2f}、"
+                "高さ {height:.0f}(パラメータ h{hist}:hump*:* を動かして精密化してください)",
+                hist=hist,
+                center=hm.center,
+                fwhm=hm.fwhm,
+                height=hm.height,
             )
-        self._refresh_main()
+            self.project.log.append(line)
+            added.append(line)
+        self._refresh_main(added)
         self.detect()
         return len(chosen)
 
     def peak_list_text(self) -> str:
-        """表と同じ未同定ピーク・強度の不一致の一覧(タブ区切り、先頭行は列名)。"""
-        return format_unexplained_peaks(self.features)
+        """表と同じ未同定ピーク・強度の不一致の一覧(タブ区切り、先頭行は列名)。
+
+        列名と種類(2 列目)だけ表示の言語にする。列の順と数値の書式は変えない。
+        """
+        lines = format_unexplained_peaks(self.features).splitlines()
+        out: list[str] = []
+        for i, line in enumerate(lines):
+            cells = line.split("\t")
+            if i == 0:
+                cells = [_peak_list_label(c) for c in cells]
+            elif len(cells) > 1:
+                cells[1] = _peak_list_label(cells[1])
+            out.append("\t".join(cells))
+        return "\n".join(out) + "\n"
 
     def copy_peaks(self) -> int:
         """一覧をクリップボードに入れる。返り値は本数。"""
@@ -297,8 +358,11 @@ class ResidualDialog(QDialog):
         n = max(len(text.splitlines()) - 1, 0)
         QApplication.clipboard().setText(text)
         self.status.setText(
-            f"ピーク {n} 本の一覧(位置、d 値、高さ、最大比)をクリップボードに入れました。"
-            "表計算ソフトや検索・同定プログラムに貼れます"
+            tr(
+                "ピーク {n} 本の一覧(位置、d 値、高さ、最大比)をクリップボードに入れました。"
+                "表計算ソフトや検索・同定プログラムに貼れます",
+                n=n,
+            )
         )
         return n
 
@@ -307,7 +371,7 @@ class ResidualDialog(QDialog):
         if not path:
             start = last_dir(self.main.settings) if self.main is not None else ""
             path, _ = QFileDialog.getSaveFileName(
-                self, "説明できないピークの一覧を書き出す", start, "CSV (*.csv)"
+                self, tr("説明できないピークの一覧を書き出す"), start, "CSV (*.csv)"
             )
             if not path:
                 return None
@@ -315,13 +379,16 @@ class ResidualDialog(QDialog):
                 remember_dir(path, self.main.settings)
         out = write_unexplained_peaks_csv(self.project, path, features=self.features)
         n = max(len(out.read_text(encoding="utf-8").splitlines()) - 1, 0)
-        self.project.log.append(f"説明できないピークの一覧({n} 本)を書き出しました: {out}")
-        self.status.setText(f"ピーク {n} 本の一覧を書き出しました: {out}")
+        self.project.log.append(
+            tr("説明できないピークの一覧({n} 本)を書き出しました: {path}", n=n, path=out)
+        )
+        self.status.setText(tr("ピーク {n} 本の一覧を書き出しました: {path}", n=n, path=out))
         if self.main is not None:
             self.main.log(self.project.log[-1])
         return str(out)
 
-    def _refresh_main(self) -> None:
+    def _refresh_main(self, lines: Sequence[str] = ()) -> None:
+        """メインウィンドウの表・図・未保存の印を更新し、このダイアログが足したログ(lines)を出す。"""
         if self.main is not None:
             # add_hump は build_parameters() で ParameterSet を作り直すので、表には新しい集合を
             # 渡す(refresh() は古い集合を並べ直すだけだった)。変更は未保存の印にも反映する
@@ -329,9 +396,10 @@ class ResidualDialog(QDialog):
             self.main._refresh_params()
             self.main._refresh_plot()
             self.main.mark_dirty()
-            for line in self.project.log[-3:]:
-                if "残差の点検から" in line:
-                    self.main.log(line)
+            # 足した行そのものを渡してもらう(以前はログの末尾から「残差の点検から」を含む行を
+            # 探していたが、表示の言語によって文が変わる)
+            for line in lines:
+                self.main.log(line)
 
 
 __all__ = ["ResidualDialog"]

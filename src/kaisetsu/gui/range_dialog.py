@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from kaisetsu.gui.dialog_utils import fit_dialog_to_screen
+from kaisetsu.gui.i18n import tr
 from kaisetsu.refine.project import HistogramEntry
 
 
@@ -29,7 +30,7 @@ class RangeDialog(QDialog):
 
     def __init__(self, hist: HistogramEntry, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("データ範囲と除外領域")
+        self.setWindowTitle(tr("データ範囲と除外領域"))
         x = hist.data.x
         self._x0, self._x1 = float(x[0]), float(x[-1])
         self._unit = "μs" if hist.is_tof else "deg"
@@ -51,29 +52,33 @@ class RangeDialog(QDialog):
         self._shown = (self.x_min.value(), self.x_max.value())
         row = QHBoxLayout()
         row.addWidget(self.x_min)
-        row.addWidget(QLabel("〜"))
+        row.addWidget(QLabel(tr("〜")))
         row.addWidget(self.x_max)
         row.addWidget(QLabel(self._unit))
         row.addStretch(1)
-        form.addRow("フィットに使う範囲", row)
+        form.addRow(tr("フィットに使う範囲"), row)
         layout.addLayout(form)
 
         layout.addWidget(
             QLabel(
-                "除外領域(この範囲の点は精密化と R 因子から外します。試料ホルダや不純物のピークなどに)"
+                tr(
+                    "除外領域(この範囲の点は精密化と R 因子から外します。試料ホルダや不純物のピークなどに)"
+                )
             )
         )
         self.table = QTableWidget(0, 2)
-        self.table.setHorizontalHeaderLabels([f"開始 [{self._unit}]", f"終了 [{self._unit}]"])
+        self.table.setHorizontalHeaderLabels(
+            [tr("開始 [{unit}]", unit=self._unit), tr("終了 [{unit}]", unit=self._unit)]
+        )
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.verticalHeader().setVisible(False)
         for lo, hi in hist.excluded:
             self._append_row(lo, hi)
         layout.addWidget(self.table, 1)
         btns = QHBoxLayout()
-        self.btn_add = QPushButton("追加")
-        self.btn_remove = QPushButton("選択した行を削除")
-        self.btn_clear = QPushButton("全部削除")
+        self.btn_add = QPushButton(tr("追加"))
+        self.btn_remove = QPushButton(tr("選択した行を削除"))
+        self.btn_clear = QPushButton(tr("全部削除"))
         self.btn_add.clicked.connect(self._add_row)
         self.btn_remove.clicked.connect(self._remove_selected)
         self.btn_clear.clicked.connect(lambda: self.table.setRowCount(0))
@@ -83,8 +88,10 @@ class RangeDialog(QDialog):
         btns.addStretch(1)
         layout.addLayout(btns)
         hint = QLabel(
-            "図の上で Shift を押しながらドラッグしても除外領域を作れます。"
-            "帯はドラッグで動かせ、右クリックで削除できます。"
+            tr(
+                "図の上で Shift を押しながらドラッグしても除外領域を作れます。"
+                "帯はドラッグで動かせ、右クリックで削除できます。"
+            )
         )
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #444;")

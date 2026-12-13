@@ -21,6 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
+from kaisetsu.i18n import tr
 from kaisetsu.io.readers.xy import decode_text
 from kaisetsu.pattern.histogram import PowderData
 
@@ -212,7 +213,9 @@ def read_fullprof(path: str | Path) -> PowderData:
     lines = text.splitlines()
     kind = detect_fullprof(text[:6000])
     if kind is None:
-        raise ValueError(f"{p.name}: FullProf の強度データ形式として認識できませんでした")
+        raise ValueError(
+            tr("{name}: FullProf の強度データ形式として認識できませんでした", name=p.name)
+        )
     meta: dict[str, object] = {"format": f"fullprof-{kind}"}
     n_expected: int | None = None
     if kind == "ill_d1a":
@@ -247,7 +250,7 @@ def read_fullprof(path: str | Path) -> PowderData:
     if n_expected is not None and len(y) > n_expected:
         y, w = y[:n_expected], w[:n_expected]
     if len(y) < 2:
-        raise ValueError(f"{p.name}: 強度が読めませんでした")
+        raise ValueError(tr("{name}: 強度が読めませんでした", name=p.name))
     x = start + step * np.arange(len(y), dtype=float)
     return PowderData(
         x, np.asarray(y, dtype=float), np.asarray(w, dtype=float), name=p.stem, metadata=meta

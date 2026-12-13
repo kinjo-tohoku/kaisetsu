@@ -21,6 +21,7 @@ import numpy.typing as npt
 from scipy.optimize import least_squares
 
 from kaisetsu.errors import InvalidLatticeError, PatternSizeError
+from kaisetsu.i18n import tr
 from kaisetsu.refine.parameters import ParameterSet
 
 FloatArray = npt.NDArray[np.float64]
@@ -68,23 +69,39 @@ class FitResult:
 
     def summary(self) -> str:
         lines = [
-            f"収束: {'成功' if self.success else '未収束'}({self.message})",
-            f"χ² = {self.chi2:.4f}, データ点 {self.n_data}, 変数 {self.n_params}, "
-            f"関数評価 {self.n_evaluations} 回, {self.elapsed:.1f} 秒",
+            (
+                tr("収束: 成功({message})", message=self.message)
+                if self.success
+                else tr("収束: 未収束({message})", message=self.message)
+            ),
+            tr(
+                "χ² = {chi2:.4f}, データ点 {n_data}, 変数 {n_params}, "
+                "関数評価 {n_eval} 回, {elapsed:.1f} 秒",
+                chi2=self.chi2,
+                n_data=self.n_data,
+                n_params=self.n_params,
+                n_eval=self.n_evaluations,
+                elapsed=self.elapsed,
+            ),
         ]
         for n, v, e in zip(self.names, self.values, self.esd, strict=True):
             lines.append(f"  {n:32s} = {v:14.6g} ± {e:.3g}")
         hc = self.high_correlations()
         if hc:
-            lines.append("相関の強い組 (|ρ| ≥ 0.9):")
+            lines.append(tr("相関の強い組 (|ρ| ≥ 0.9):"))
             for a, b, c in hc[:10]:
                 lines.append(f"  {a} – {b}: {c:+.3f}")
         if self.insensitive:
             lines.append(
-                "データに感度が無い変数(微分が 0、esd は出せない): " + ", ".join(self.insensitive)
+                tr(
+                    "データに感度が無い変数(微分が 0、esd は出せない): {names}",
+                    names=", ".join(self.insensitive),
+                )
             )
         for group in self.degenerate:
-            lines.append("組み合わせでしか決まらない変数(行列が特異): " + ", ".join(group))
+            lines.append(
+                tr("組み合わせでしか決まらない変数(行列が特異): {names}", names=", ".join(group))
+            )
         return "\n".join(lines)
 
 
@@ -163,7 +180,7 @@ def refine_least_squares(
     """
     free = params.free()
     if not free:
-        raise ValueError("精密化するパラメータがありません(vary を立ててください)")
+        raise ValueError(tr("精密化するパラメータがありません(vary を立ててください)"))
     lower, upper = params.bounds()
     x0 = np.clip(params.vector(), lower, upper)
     n_eval = 0
@@ -236,7 +253,8 @@ def refine_least_squares(
     jac_final = np.zeros_like(j_first)
     if not alive.any():
         # どの変数もデータに感度を持たない。動かすものが無いので何もしない
-        success, message, status = True, "動かせる変数がありません(どの変数も微分が 0)", 1
+        success, status = True, 1
+        message = tr("動かせる変数がありません(どの変数も微分が 0)")
     else:
         # 感度の無い変数は、この精密化の間だけ自由変数から外す(終わったらフラグを戻す)。
         # fun / jac / jacobian_fn は params.free() を見るので、残りの変数だけの問題になる
@@ -395,23 +413,28 @@ def position_correlations(
     return out
 
 
-def convergence_note(fit: FitResult | None, *, short: bool = False) -> str:
+def convergence_note(fit: FitResult | None, *, short: bool = False, prefix: bool = True) -> str:
     """未収束の精密化に添える注意(収束していれば空文字)。
 
     scipy の least_squares は関数評価回数の上限(max_nfev)で止まると success=False を返すが
     例外にはならない。GUI の「完了」、逐次精密化の行、`Project.diagnostics()`(結果の要約、
     CLI)はこの文を添えて利用者に知らせる(レビュー 2026-10-17 #5)。上限で止まったかは
     scipy のメッセージ文字列ではなく `FitResult.status`(0)で判定する。short は表の備考向けの
-    短い形。
+    短い形。prefix が偽なら文頭の「注意: 」を付けない(呼び出し側が自分で付けるとき。訳した文から
+    日本語の接頭辞を removeprefix しても外れないので、こちらで付けないようにする)。
     """
     if fit is None or fit.success:
         return ""
     capped = fit.hit_evaluation_limit
     if short:
-        return "未収束(評価回数の上限で停止)" if capped else f"未収束({fit.message})"
+        if capped:
+            return tr("未収束(評価回数の上限で停止)")
+        return tr("未収束({message})", message=fit.message)
     if capped:
-        return (
-            "注意: 評価回数の上限で止まり、収束していません(値は途中のものです)。"
+        body = tr(
+            "評価回数の上限で止まり、収束していません(値は途中のものです)。"
             "「精密化を実行」をもう一度押すと続きから動きます"
         )
-    return f"注意: 収束していません({fit.message})"
+    else:
+        body = tr("収束していません({message})", message=fit.message)
+    return tr("注意: {note}", note=body) if prefix else body

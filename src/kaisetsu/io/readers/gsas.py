@@ -24,6 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
+from kaisetsu.i18n import tr
 from kaisetsu.pattern.histogram import PowderData
 
 
@@ -84,9 +85,16 @@ def read_gsas(path: str | Path, bank: int = 1) -> PowderData:
     title = lines[0].strip() if lines else ""
     bank_lines = [i for i, line in enumerate(lines) if line.startswith("BANK")]
     if not bank_lines:
-        raise ValueError(f"{p.name}: BANK 行がありません(GSAS 形式ではありません)")
+        raise ValueError(tr("{name}: BANK 行がありません(GSAS 形式ではありません)", name=p.name))
     if not 1 <= bank <= len(bank_lines):
-        raise ValueError(f"{p.name}: BANK {bank} はありません(BANK 数 {len(bank_lines)})")
+        raise ValueError(
+            tr(
+                "{name}: BANK {bank} はありません(BANK 数 {n})",
+                name=p.name,
+                bank=bank,
+                n=len(bank_lines),
+            )
+        )
     start_idx = bank_lines[bank - 1]
     end_idx = bank_lines[bank] if bank < len(bank_lines) else len(lines)
     header = lines[start_idx].split()
@@ -107,10 +115,21 @@ def read_gsas(path: str | Path, bank: int = 1) -> PowderData:
         if last > 180.0 + 1e-6:
             is_tof = True
     if is_tof and fmt not in ("FXYE", "FXY", "ALT", "STD", "ESD"):
-        raise ValueError(f"{p.name}: TOF の {binning} ビニングで {fmt} 形式は読めません")
+        raise ValueError(
+            tr(
+                "{name}: TOF の {binning} ビニングで {fmt} 形式は読めません",
+                name=p.name,
+                binning=binning,
+                fmt=fmt,
+            )
+        )
     if is_tof and fmt in ("STD", "ESD") and not binning.startswith("CONS"):
         raise ValueError(
-            f"{p.name}: ビニング {binning} は FXYE/FXY/ALT 形式(x の値を含む)のときだけ読めます"
+            tr(
+                "{name}: ビニング {binning} は FXYE/FXY/ALT 形式(x の値を含む)のときだけ読めます",
+                name=p.name,
+                binning=binning,
+            )
         )
     if is_tof:
         # CONST の TOF は μs のまま(ALT / FXYE では各点の x を使う)
@@ -184,7 +203,7 @@ def read_gsas(path: str | Path, bank: int = 1) -> PowderData:
                 y.append(yi)
                 w.append(1.0 / ei**2 if ei > 0 else 0.0)
     else:
-        raise ValueError(f"{p.name}: データ形式 {fmt} は未対応です")
+        raise ValueError(tr("{name}: データ形式 {fmt} は未対応です", name=p.name, fmt=fmt))
 
     if len(x) > nchan:
         x, y, w = x[:nchan], y[:nchan], w[:nchan]

@@ -19,6 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
+from kaisetsu.i18n import tr
 from kaisetsu.io.readers.vendors import _powder
 from kaisetsu.io.readers.xy import decode_text
 from kaisetsu.pattern.histogram import PowderData
@@ -94,7 +95,7 @@ def read_rietan_block(path: str | Path) -> PowderData:
     text = decode_text(p.read_bytes())
     lines = _body_lines(text)
     if len(lines) < 2:
-        raise ValueError(f"{p.name}: 数値データが読めませんでした")
+        raise ValueError(tr("{name}: 数値データが読めませんでした", name=p.name))
     first = lines[0].replace(",", " ").split()
     n = int(float(first[0]))
     start = float(first[1])
@@ -108,7 +109,14 @@ def read_rietan_block(path: str | Path) -> PowderData:
         if len(vals) >= n:
             break
     if len(vals) < n:
-        raise ValueError(f"{p.name}: 強度が {n} 点あるはずが {len(vals)} 点しかありません")
+        raise ValueError(
+            tr(
+                "{name}: 強度が {expected} 点あるはずが {n} 点しかありません",
+                name=p.name,
+                expected=n,
+                n=len(vals),
+            )
+        )
     x = (start + step * np.arange(n, dtype=np.float64)).tolist()
     meta: dict[str, object] = {"format": "rietan", "n_points": n, "step": step}
     if lines and text.lstrip().startswith(("*", "#")):

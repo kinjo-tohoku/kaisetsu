@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QWidget
 
 from kaisetsu.crystal.atoms import split_species
 from kaisetsu.crystal.structure import Structure
+from kaisetsu.gui.i18n import tr
 
 # 元素の色(VESTA/Jmol 風の代表的なもの。無い元素は灰色)
 _COLORS: dict[str, str] = {
@@ -59,7 +60,7 @@ class StructureView(QWidget):
         self._cell_edges: list[tuple[np.ndarray, np.ndarray]] = []
         self.show_bonds = True
         self.show_labels = False
-        self.setToolTip("ドラッグで回転、ホイールで拡大縮小、ダブルクリックで初期視点")
+        self.setToolTip(tr("ドラッグで回転、ホイールで拡大縮小、ダブルクリックで初期視点"))
 
     # ------------------------------------------------------------------
     def set_structure(self, structure: Structure | None) -> None:
@@ -159,7 +160,7 @@ class StructureView(QWidget):
         if self._structure is None or not len(self._atoms):
             painter.setPen(QColor("#666"))
             painter.drawText(
-                self.rect(), Qt.AlignmentFlag.AlignCenter, "相を選ぶと構造を表示します"
+                self.rect(), Qt.AlignmentFlag.AlignCenter, tr("相を選ぶと構造を表示します")
             )
             painter.end()
             return
@@ -199,8 +200,10 @@ class StructureView(QWidget):
         lat = self._structure.lattice
         painter.drawText(
             8, self.height() - 8,
-            f"{self._structure.spacegroup.hm}  a={lat.a:.4f} b={lat.b:.4f} c={lat.c:.4f} Å  "
-            f"{len(self._atoms)} 原子",
+            tr(
+                "{sg}  a={a:.4f} b={b:.4f} c={c:.4f} Å  {n} 原子",
+                sg=self._structure.spacegroup.hm, a=lat.a, b=lat.b, c=lat.c, n=len(self._atoms),
+            ),
         )  # fmt: skip
         painter.end()
 

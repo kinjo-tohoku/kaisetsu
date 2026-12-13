@@ -19,48 +19,88 @@ from PySide6.QtWidgets import (
 )
 
 from kaisetsu.gui.dialog_utils import fit_dialog_to_screen
+from kaisetsu.gui.i18n import tr
 from kaisetsu.gui.paths import last_dir, remember_dir
 from kaisetsu.pattern.instrument import GeometryKind, SampleGeometry
 from kaisetsu.pattern.tof import TOFInstrument
 
-_FIELDS: tuple[tuple[str, str, int, float, float, str], ...] = (
-    # (属性, 表示名, 小数桁, 下限, 上限, 説明)
-    (
-        "difc",
-        "DIFC [μs/Å]",
-        4,
-        1.0,
-        1e6,
-        "TOF = DIFC d + DIFA d² + DIFB/d + ZERO。Mantid の出力ヘッダや .instprm にある",
-    ),
-    ("difa", "DIFA [μs/Å²]", 5, -1e4, 1e4, "d² の係数(通常は小さい)"),
-    ("difb", "DIFB [μs·Å]", 5, -1e4, 1e4, "1/d の係数(通常は小さい)"),
-    ("zero", "ZERO [μs]", 4, -1e4, 1e4, "ゼロ点"),
-    ("two_theta", "検出器バンクの 2θ [deg]", 2, 1.0, 179.0, "Lorentz 因子 d⁴ sinθ と d 範囲に使う"),
-    ("alpha", "alpha", 6, 1e-4, 10.0, "立ち上がり α = alpha / d [1/μs]"),
-    ("beta0", "beta-0", 6, 0.0, 10.0, "減衰 β = beta-0 + beta-1/d⁴ + beta-q/d²"),
-    ("beta1", "beta-1", 6, 0.0, 10.0, ""),
-    ("betaq", "beta-q", 6, 0.0, 10.0, ""),
-    ("sig0", "sig-0 [μs²]", 3, -1e6, 1e6, "ガウス分散 σ² = sig-0 + sig-1 d² + sig-2 d⁴ + sig-q d"),
-    ("sig1", "sig-1 [μs²/Å²]", 3, -1e6, 1e6, ""),
-    ("sig2", "sig-2 [μs²/Å⁴]", 3, -1e6, 1e6, ""),
-    ("sigq", "sig-q [μs²/Å]", 3, -1e6, 1e6, ""),
-    ("x", "X [μs/Å]", 4, 0.0, 1e4, "ローレンツ幅 γ = X d + Y d² + Z"),
-    ("y", "Y [μs/Å²]", 4, 0.0, 1e4, ""),
-    ("z", "Z [μs]", 4, -1e4, 1e4, ""),
-)
+#: 欄の定義 (属性, 表示名, 小数桁, 下限, 上限, 説明)
+_Field = tuple[str, str, int, float, float, str]
+
+
+def _fields() -> tuple[_Field, ...]:
+    """換算係数と GSAS type 3 のプロファイルの欄。表示名と説明はダイアログを作る時点の言語で作る。"""
+    return (
+        (
+            "difc",
+            "DIFC [μs/Å]",
+            4,
+            1.0,
+            1e6,
+            tr("TOF = DIFC d + DIFA d² + DIFB/d + ZERO。Mantid の出力ヘッダや .instprm にある"),
+        ),
+        ("difa", "DIFA [μs/Å²]", 5, -1e4, 1e4, tr("d² の係数(通常は小さい)")),
+        ("difb", "DIFB [μs·Å]", 5, -1e4, 1e4, tr("1/d の係数(通常は小さい)")),
+        ("zero", "ZERO [μs]", 4, -1e4, 1e4, tr("ゼロ点")),
+        (
+            "two_theta",
+            tr("検出器バンクの 2θ [deg]"),
+            2,
+            1.0,
+            179.0,
+            tr("Lorentz 因子 d⁴ sinθ と d 範囲に使う"),
+        ),
+        ("alpha", "alpha", 6, 1e-4, 10.0, tr("立ち上がり α = alpha / d [1/μs]")),
+        ("beta0", "beta-0", 6, 0.0, 10.0, tr("減衰 β = beta-0 + beta-1/d⁴ + beta-q/d²")),
+        ("beta1", "beta-1", 6, 0.0, 10.0, ""),
+        ("betaq", "beta-q", 6, 0.0, 10.0, ""),
+        (
+            "sig0",
+            "sig-0 [μs²]",
+            3,
+            -1e6,
+            1e6,
+            tr("ガウス分散 σ² = sig-0 + sig-1 d² + sig-2 d⁴ + sig-q d"),
+        ),
+        ("sig1", "sig-1 [μs²/Å²]", 3, -1e6, 1e6, ""),
+        ("sig2", "sig-2 [μs²/Å⁴]", 3, -1e6, 1e6, ""),
+        ("sigq", "sig-q [μs²/Å]", 3, -1e6, 1e6, ""),
+        ("x", "X [μs/Å]", 4, 0.0, 1e4, tr("ローレンツ幅 γ = X d + Y d² + Z")),
+        ("y", "Y [μs/Å²]", 4, 0.0, 1e4, ""),
+        ("z", "Z [μs]", 4, -1e4, 1e4, ""),
+    )
+
+
 #: GSAS type 3 だけで使う(Type0m では無効にする)
 _GSAS3_ONLY = ("alpha", "beta0", "beta1", "betaq")
-_ZR_FIELDS: tuple[tuple[str, str, int, float, float, str], ...] = (
-    ("zr_alpha1", "Alpha1", 5, 1e-3, 100.0, "立ち上がり 1/α' = Alpha1 + Alpha2 d"),
-    ("zr_alpha2", "Alpha2", 5, -50.0, 50.0, ""),
-    ("zr_beta1", "Beta1_0", 5, 1e-3, 100.0, "短い裾の減衰 β₁'(定数)。時定数 = 係数 × ピークの FWHM"),
-    ("zr_beta0_0", "Beta0_0", 5, 1e-3, 100.0, "長い裾の減衰 β₀' = Beta0_0 + Beta0_1 / d"),
-    ("zr_beta0_1", "Beta0_1", 5, -100.0, 100.0, ""),
-    ("zr_r01", "r01", 5, 0.0, 1.0, "長い裾の割合 R = r01 exp(−r02 / d^r03)"),
-    ("zr_r02", "r02", 5, 0.0, 100.0, ""),
-    ("zr_r03", "r03", 5, 0.0, 20.0, ""),
-)  # fmt: skip
+
+
+def _zr_fields() -> tuple[_Field, ...]:
+    """Z-Rietveld Type0m のプロファイルの欄(装置ファイルの値)。説明は作る時点の言語で作る。"""
+    return (
+        ("zr_alpha1", "Alpha1", 5, 1e-3, 100.0, tr("立ち上がり 1/α' = Alpha1 + Alpha2 d")),
+        ("zr_alpha2", "Alpha2", 5, -50.0, 50.0, ""),
+        (
+            "zr_beta1",
+            "Beta1_0",
+            5,
+            1e-3,
+            100.0,
+            tr("短い裾の減衰 β₁'(定数)。時定数 = 係数 × ピークの FWHM"),
+        ),
+        (
+            "zr_beta0_0",
+            "Beta0_0",
+            5,
+            1e-3,
+            100.0,
+            tr("長い裾の減衰 β₀' = Beta0_0 + Beta0_1 / d"),
+        ),
+        ("zr_beta0_1", "Beta0_1", 5, -100.0, 100.0, ""),
+        ("zr_r01", "r01", 5, 0.0, 1.0, tr("長い裾の割合 R = r01 exp(−r02 / d^r03)")),
+        ("zr_r02", "r02", 5, 0.0, 100.0, ""),
+        ("zr_r03", "r03", 5, 0.0, 20.0, ""),
+    )
 
 
 class TOFInstrumentDialog(QDialog):
@@ -76,36 +116,37 @@ class TOFInstrumentDialog(QDialog):
         sample: SampleGeometry | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("TOF 装置パラメータ")
+        self.setWindowTitle(tr("TOF 装置パラメータ"))
         inst = inst or TOFInstrument(difc=20000.0)
         #: 元の装置(変えていない欄は表示桁で丸める前の値を保つため)
         self._inst = inst
         self._sample = sample or SampleGeometry(kind=GeometryKind.DEBYE_SCHERRER)
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel(
+        layout.addWidget(QLabel(tr(
             "パルス中性子(J-PARC、SNS、ISIS)の飛行時間データ。装置の .instprm(GSAS-II)か"
             " .zDiffractometer(Z-Rietveld)があれば読み込んでください。\n"
             "幅のパラメータは GSAS-II の TOF プロファイル(type 3)と同じ定義です。Z-Rietveld の"
             "Type0m(J-PARC)は換算係数・σ²・γ・α・β・R をすべて取り込み、同じ関数で計算します。"
-        ))  # fmt: skip
+        )))  # fmt: skip
         row = QHBoxLayout()
-        b = QPushButton("装置ファイルを読む(.instprm / .zDiffractometer)…")
+        b = QPushButton(tr("装置ファイルを読む(.instprm / .zDiffractometer)…"))
         b.clicked.connect(self.load_instprm)
         row.addWidget(b)
         row.addStretch(1)
         layout.addLayout(row)
         krow = QHBoxLayout()
-        krow.addWidget(QLabel("プロファイル関数"))
+        krow.addWidget(QLabel(tr("プロファイル関数")))
         self.kind = QComboBox()
-        self.kind.addItem("GSAS type 3(両側指数 α, β ⊗ 擬 Voigt)", "gsas3")
-        self.kind.addItem("Z-Rietveld Type0m(J-PARC の装置ファイル)", "zrietveld")
+        # 表示は訳し、itemData の種類(言語によらない)で判断する
+        self.kind.addItem(tr("GSAS type 3(両側指数 α, β ⊗ 擬 Voigt)"), "gsas3")
+        self.kind.addItem(tr("Z-Rietveld Type0m(J-PARC の装置ファイル)"), "zrietveld")
         self.kind.currentIndexChanged.connect(self._update_enabled)
         krow.addWidget(self.kind, 1)
         layout.addLayout(krow)
-        box = QGroupBox("パラメータ")
+        box = QGroupBox(tr("パラメータ"))
         form = QFormLayout(box)
         self.spins: dict[str, QDoubleSpinBox] = {}
-        for attr, label, decimals, lo, hi, tip in _FIELDS:
+        for attr, label, decimals, lo, hi, tip in _fields():
             sp = QDoubleSpinBox()
             sp.setRange(lo, hi)
             sp.setDecimals(decimals)
@@ -115,10 +156,10 @@ class TOFInstrumentDialog(QDialog):
             form.addRow(label, sp)
             self.spins[attr] = sp
         layout.addWidget(box)
-        self.zr_box = QGroupBox("Z-Rietveld Type0m のパラメータ(装置ファイルの値)")
+        self.zr_box = QGroupBox(tr("Z-Rietveld Type0m のパラメータ(装置ファイルの値)"))
         zf = QFormLayout(self.zr_box)
         self.zr_spins: dict[str, QDoubleSpinBox] = {}
-        for attr, label, decimals, lo, hi, tip in _ZR_FIELDS:
+        for attr, label, decimals, lo, hi, tip in _zr_fields():
             sp = QDoubleSpinBox()
             sp.setRange(lo, hi)
             sp.setDecimals(decimals)
@@ -130,7 +171,7 @@ class TOFInstrumentDialog(QDialog):
         layout.addWidget(self.zr_box)
         self.kind.setCurrentIndex(max(self.kind.findData(inst.profile_kind), 0))
         self._update_enabled()
-        smp = QGroupBox("試料")
+        smp = QGroupBox(tr("試料"))
         sf = QFormLayout(smp)
         self.mu_r = QDoubleSpinBox()
         self.mu_r.setRange(0.0, 20.0)
@@ -138,10 +179,12 @@ class TOFInstrumentDialog(QDialog):
         self.mu_r.setSingleStep(0.01)
         self.mu_r.setValue(float(self._sample.mu_r))
         self.mu_r.setToolTip(
-            "円筒試料(バナジウム缶)の μR を λ = 1 Å で与える。反射ごとに λ = 2 d sinθ に比例させて"
-            "透過率を補正する。0 で補正なし。精密化は h0:sample:mu_r"
+            tr(
+                "円筒試料(バナジウム缶)の μR を λ = 1 Å で与える。反射ごとに λ = 2 d sinθ に比例させて"
+                "透過率を補正する。0 で補正なし。精密化は h0:sample:mu_r"
+            )
         )
-        sf.addRow("吸収 μR(λ = 1 Å)", self.mu_r)
+        sf.addRow(tr("吸収 μR(λ = 1 Å)"), self.mu_r)
         layout.addWidget(smp)
         self.buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -154,16 +197,16 @@ class TOFInstrumentDialog(QDialog):
     def load_instprm(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,
-            "装置パラメータ(GSAS-II .instprm / Z-Rietveld .zDiffractometer)",
+            tr("装置パラメータ(GSAS-II .instprm / Z-Rietveld .zDiffractometer)"),
             last_dir(),
-            "装置パラメータ (*.instprm *.zDiffractometer);;すべて (*)",
+            tr("装置パラメータ") + " (*.instprm *.zDiffractometer);;" + tr("すべて") + " (*)",
         )
         if not path:
             return
         try:
             inst = TOFInstrument.from_instrument_file(path, bank=self.bank)
         except Exception as exc:
-            QMessageBox.critical(self, "読み込みエラー", str(exc))
+            QMessageBox.critical(self, tr("読み込みエラー"), str(exc))
             return
         remember_dir(path)
         self.set_instrument(inst)

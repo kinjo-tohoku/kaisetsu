@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 import numpy as np
 import numpy.typing as npt
 
+from kaisetsu.i18n import tr
+
 FloatArray = npt.NDArray[np.float64]
 
 
@@ -32,7 +34,7 @@ class Tie:
 
     def __post_init__(self) -> None:
         if len(self.masters) != len(self.coeffs):
-            raise ValueError("拘束の主パラメータと係数の数が一致しません")
+            raise ValueError(tr("拘束の主パラメータと係数の数が一致しません"))
 
 
 @dataclass
@@ -121,7 +123,7 @@ class ParameterSet:
     # ------------------------------------------------------------------
     def add(self, param: Parameter) -> Parameter:
         if param.name in self._params:
-            raise ValueError(f"パラメータ名が重複しています: {param.name}")
+            raise ValueError(tr("パラメータ名が重複しています: {name}", name=param.name))
         self._params[param.name] = param
         return param
 
@@ -129,7 +131,7 @@ class ParameterSet:
         try:
             return self._params[name]
         except KeyError:
-            raise KeyError(f"パラメータ {name!r} はありません") from None
+            raise KeyError(tr("パラメータ {name!r} はありません", name=name)) from None
 
     def __contains__(self, name: object) -> bool:
         return name in self._params
@@ -161,7 +163,9 @@ class ParameterSet:
         """パターンに一致するパラメータの vary を設定し、対象の名前を返す。"""
         hit = self.select(*patterns)
         if not hit:
-            raise KeyError(f"パターン {patterns} に一致するパラメータがありません")
+            raise KeyError(
+                tr("パターン {patterns} に一致するパラメータがありません", patterns=patterns)
+            )
         names = []
         for p in hit:
             if p.tie is None and not p.locked:
@@ -202,9 +206,11 @@ class ParameterSet:
         )
         for mm in m:
             if mm not in self._params:
-                raise KeyError(f"主パラメータ {mm!r} はありません")
+                raise KeyError(tr("主パラメータ {name!r} はありません", name=mm))
             if self._params[mm].tie is not None:
-                raise ValueError(f"拘束の連鎖はできません: {mm!r} はすでに従属パラメータです")
+                raise ValueError(
+                    tr("拘束の連鎖はできません: {name!r} はすでに従属パラメータです", name=mm)
+                )
         p = self[name]
         p.tie = Tie(m, c, offset)
         p.vary = False

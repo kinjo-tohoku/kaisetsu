@@ -17,6 +17,8 @@ from typing import Protocol
 import numpy as np
 import numpy.typing as npt
 
+from kaisetsu.i18n import tr
+
 FloatArray = npt.NDArray[np.float64]
 
 
@@ -53,9 +55,9 @@ class ChebyshevBackground:
     def __post_init__(self) -> None:
         self.coefficients = np.asarray(self.coefficients, dtype=np.float64).ravel()
         if len(self.coefficients) == 0:
-            raise ValueError("Chebyshev 背景の係数は 1 個以上必要です")
+            raise ValueError(tr("Chebyshev 背景の係数は 1 個以上必要です"))
         if self.x_max <= self.x_min:
-            raise ValueError("x_max は x_min より大きくなければなりません")
+            raise ValueError(tr("x_max は x_min より大きくなければなりません"))
 
     @property
     def order(self) -> int:
@@ -79,7 +81,7 @@ class ChebyshevBackground:
     def with_domain(self, x_min: float, x_max: float) -> ChebyshevBackground:
         """同じ多項式を定義域 [x_min, x_max] の Chebyshev 展開に書き直す(曲線は変わらない)。"""
         if x_max <= x_min:
-            raise ValueError("x_max は x_min より大きくなければなりません")
+            raise ValueError(tr("x_max は x_min より大きくなければなりません"))
         series = np.polynomial.Chebyshev(self.coefficients, domain=[self.x_min, self.x_max])
         new = series.convert(domain=[x_min, x_max], kind=np.polynomial.Chebyshev)
         coeffs = np.zeros(self.order)
@@ -104,9 +106,9 @@ class InterpolatedBackground:
         self.points_x = np.asarray(self.points_x, dtype=np.float64).ravel()
         self.coefficients = np.asarray(self.coefficients, dtype=np.float64).ravel()
         if len(self.points_x) < 2 or np.any(np.diff(self.points_x) <= 0):
-            raise ValueError("固定点は昇順に 2 点以上必要です")
+            raise ValueError(tr("固定点は昇順に 2 点以上必要です"))
         if len(self.coefficients) != len(self.points_x):
-            raise ValueError("固定点の数と係数の数が一致しません")
+            raise ValueError(tr("固定点の数と係数の数が一致しません"))
         if not self.x_max > self.x_min:  # NaN(省略)もここで固定点の両端に合わせる
             self.x_min, self.x_max = float(self.points_x[0]), float(self.points_x[-1])
 
@@ -240,7 +242,7 @@ def estimate_chebyshev_background(
     xa = np.asarray(x, dtype=np.float64)
     ya = np.asarray(y, dtype=np.float64)
     if len(xa) < max(n_terms, 2) * 3:
-        raise ValueError("背景を推定するにはデータ点が少なすぎます")
+        raise ValueError(tr("背景を推定するにはデータ点が少なすぎます"))
     window_deg, smooth_deg = _windows_for_axis(xa, window_deg, smooth_deg)
     step = float(np.median(np.diff(xa)))
     window = int(max(3, min(round(window_deg / step), (len(xa) - 1) // 2)))

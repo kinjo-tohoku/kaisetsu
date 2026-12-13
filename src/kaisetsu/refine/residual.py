@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import numpy.typing as npt
 
+from kaisetsu.i18n import tr
 from kaisetsu.pattern.instrument import CWInstrument
 from kaisetsu.pattern.tof import TOFInstrument
 
@@ -102,26 +103,51 @@ class ResidualFeatures:
         u = self.unit
         for p in self.unindexed[:max_items]:
             out.append(
-                f"{tag}: {p.position:.2f}{u} に相の反射で説明できないピークがあります"
-                f"(高さは最大ピークの {100 * p.height / self.net_max:.0f}%)。不純物や試料台なら"
-                "「精密化 → 残差の点検」で除外領域にできます(自動では除外しません)。"
-                "第二相なら CIF を追加してください"
+                tr(
+                    "{hist}: {position:.2f}{unit} に相の反射で説明できないピークがあります"
+                    "(高さは最大ピークの {height:.0f}%)。不純物や試料台なら"
+                    "「精密化 → 残差の点検」で除外領域にできます(自動では除外しません)。"
+                    "第二相なら CIF を追加してください",
+                    hist=tag,
+                    position=p.position,
+                    unit=u,
+                    height=100 * p.height / self.net_max,
+                )
             )
         rest = len(self.unindexed) - max_items
         if rest > 0:
-            out.append(f"{tag}: ほかにも説明できないピークが {rest} 本あります(残差の点検を参照)")
+            out.append(
+                tr(
+                    "{hist}: ほかにも説明できないピークが {n} 本あります(残差の点検を参照)",
+                    hist=tag,
+                    n=rest,
+                )
+            )
         for p in self.misfit[:2]:
             out.append(
-                f"{tag}: {p.position:.2f}{u} の反射は観測が計算より強いです(残差は最大ピークの "
-                f"{100 * p.height / self.net_max:.0f}%)。占有率・選択配向・第二相の重なりを"
-                "疑ってください"
+                tr(
+                    "{hist}: {position:.2f}{unit} の反射は観測が計算より強いです"
+                    "(残差は最大ピークの {height:.0f}%)。占有率・選択配向・第二相の重なりを"
+                    "疑ってください",
+                    hist=tag,
+                    position=p.position,
+                    unit=u,
+                    height=100 * p.height / self.net_max,
+                )
             )
         for h in self.humps[:max_items]:
             out.append(
-                f"{tag}: {h.center:.1f}{u} を中心に幅 {h.fwhm:.1f}{u} のこぶが残っています"
-                f"(高さは最大ピークの {100 * h.height / self.net_max:.0f}%)。非晶質成分"
-                "(ガラスキャピラリなど)なら「精密化 → 残差の点検」で背景のハンプにできます。"
-                "背景の項数を増やすのも手です"
+                tr(
+                    "{hist}: {center:.1f}{unit} を中心に幅 {fwhm:.1f}{unit} のこぶが残っています"
+                    "(高さは最大ピークの {height:.0f}%)。非晶質成分"
+                    "(ガラスキャピラリなど)なら「精密化 → 残差の点検」で背景のハンプにできます。"
+                    "背景の項数を増やすのも手です",
+                    hist=tag,
+                    center=h.center,
+                    unit=u,
+                    fwhm=h.fwhm,
+                    height=100 * h.height / self.net_max,
+                )
             )
         return out
 
@@ -161,6 +187,7 @@ UNEXPLAINED_COLUMNS = (
     "lo",
     "hi",
 )
+#: 一覧の見出し(日本語。表示するときは `tr` で今の言語にする)
 UNEXPLAINED_LABELS_JA = (
     "データ",
     "種類",
@@ -231,14 +258,18 @@ def format_unexplained_peaks(
     include_misfit: bool = True,
     japanese: bool = True,
 ) -> str:
-    """一覧を区切り文字で並べた文字列(先頭行は列名)。既定はタブ区切りで表計算ソフトに貼れる。"""
+    """一覧を区切り文字で並べた文字列(先頭行は列名)。既定はタブ区切りで表計算ソフトに貼れる。
+
+    japanese が真なら見出しと種類を表示の言語で書く(名前は以前のまま。日本語のときは日本語)。
+    偽なら英字の列名と kind の値(CSV と同じ)。
+    """
     rows = unexplained_peak_rows(features, include_misfit=include_misfit)
-    labels = UNEXPLAINED_LABELS_JA if japanese else UNEXPLAINED_COLUMNS
+    labels = tuple(tr(s) for s in UNEXPLAINED_LABELS_JA) if japanese else UNEXPLAINED_COLUMNS
     lines = [sep.join(labels)]
     for r in rows:
         cells = [_fmt_cell(k, r[k]) for k in UNEXPLAINED_COLUMNS]
         if japanese:
-            cells[1] = "未同定" if r["kind"] == "unindexed" else "強度の不一致"
+            cells[1] = tr("未同定") if r["kind"] == "unindexed" else tr("強度の不一致")
         lines.append(sep.join(cells))
     return "\n".join(lines) + "\n"
 

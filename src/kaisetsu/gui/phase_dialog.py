@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from kaisetsu.gui.dialog_utils import fit_dialog_to_screen
+from kaisetsu.gui.i18n import tr
 from kaisetsu.refine.project import Project
 
 
@@ -42,31 +43,33 @@ class PhaseDialog(QDialog):
         self.phase = phase
         self.hist = hist
         ph = project.phases[phase]
-        self.setWindowTitle(f"相の設定: {phase}")
+        self.setWindowTitle(tr("相の設定: {phase}", phase=phase))
         layout = QVBoxLayout(self)
 
-        mode = QGroupBox("反射強度の扱い")
+        mode = QGroupBox(tr("反射強度の扱い"))
         mf = QFormLayout(mode)
         self.mode = QComboBox()
-        self.mode.addItem("構造モデルから計算(Rietveld)", "structure")
-        self.mode.addItem("Le Bail 法(構造を使わず強度を抽出)", "le_bail")
-        self.mode.addItem("Pawley 法(強度を最小二乗で解く。σ と相関が出る)", "pawley")
+        self.mode.addItem(tr("構造モデルから計算(Rietveld)"), "structure")
+        self.mode.addItem(tr("Le Bail 法(構造を使わず強度を抽出)"), "le_bail")
+        self.mode.addItem(tr("Pawley 法(強度を最小二乗で解く。σ と相関が出る)"), "pawley")
         self.mode.setCurrentIndex(
             {"structure": 0, "le_bail": 1, "pawley": 2}[
                 "pawley" if ph.pawley else ("le_bail" if ph.le_bail else "structure")
             ]
         )
-        mf.addRow("モード", self.mode)
-        self.reset_table = QCheckBox("抽出強度を初期化し直す(構造モデルから。構造が無ければ一様)")
+        mf.addRow(tr("モード"), self.mode)
+        self.reset_table = QCheckBox(
+            tr("抽出強度を初期化し直す(構造モデルから。構造が無ければ一様)")
+        )
         mf.addRow(self.reset_table)
-        mf.addRow(QLabel(
+        mf.addRow(QLabel(tr(
             "Le Bail / Pawley は格子定数とプロファイルを先に決めるときや、\n"
             "未知構造の強度抽出(MEM の入力)に使います。"
-        ))  # fmt: skip
+        )))  # fmt: skip
         layout.addWidget(mode)
 
         pc = project.histograms[hist].contributions[phase] if project.histograms else None
-        po = QGroupBox(f"選択配向とサイズ・歪み(ヒストグラム h{hist})")
+        po = QGroupBox(tr("選択配向とサイズ・歪み(ヒストグラム h{hist})", hist=hist))
         pf = QFormLayout(po)
         axis = pc.march_dollase_axis if pc is not None else (0, 0, 1)
         self.axis = [QSpinBox() for _ in range(3)]
@@ -77,36 +80,43 @@ class PhaseDialog(QDialog):
             row.addWidget(QLabel(lab))
             row.addWidget(sb)
         row.addStretch(1)
-        pf.addRow("March-Dollase の配向軸 (hkl)", row)
+        pf.addRow(tr("March-Dollase の配向軸 (hkl)"), row)
         pf.addRow(
-            QLabel("板状結晶なら劈開面の法線(例 001)、針状なら伸びる方向。r は h0:相:md_r で動かす")
+            QLabel(
+                tr("板状結晶なら劈開面の法線(例 001)、針状なら伸びる方向。r は h0:相:md_r で動かす")
+            )
         )
-        self.sh_enable = QCheckBox("球面調和関数の集合組織を使う(March-Dollase より一般的)")
+        self.sh_enable = QCheckBox(tr("球面調和関数の集合組織を使う(March-Dollase より一般的)"))
         self.sh_enable.setChecked(pc is not None and pc.sh_order > 0)
         self.sh_order = QSpinBox()
         self.sh_order.setRange(2, 10)
         self.sh_order.setSingleStep(2)
         self.sh_order.setValue(int(pc.sh_order) if pc is not None and pc.sh_order > 0 else 4)
+        # 差し込みなしで tr を呼ぶので sh{l}_{j} の { } はそのまま出る(format しない)
         self.sh_order.setToolTip(
-            "偶数。4 が目安、強い配向なら 6〜8。係数 h0:相:sh{l}_{j} が 0(無配向)から始まる。\n"
-            "併用するときは md_r を 1 に固定しておく"
+            tr(
+                "偶数。4 が目安、強い配向なら 6〜8。係数 h0:相:sh{l}_{j} が 0(無配向)から始まる。\n"
+                "併用するときは md_r を 1 に固定しておく"
+            )
         )
         row_sh = QHBoxLayout()
         row_sh.addWidget(self.sh_enable)
-        row_sh.addWidget(QLabel("最大次数 L"))
+        row_sh.addWidget(QLabel(tr("最大次数 L")))
         row_sh.addWidget(self.sh_order)
         row_sh.addStretch(1)
         pf.addRow(row_sh)
         self.stephens = QCheckBox(
-            "歪み広がりを異方的にする(Stephens。hkl ごとの幅、係数 S_HKL を精密化)"
+            tr("歪み広がりを異方的にする(Stephens。hkl ごとの幅、係数 S_HKL を精密化)")
         )
         self.stephens.setChecked(pc is not None and pc.stephens is not None)
         pf.addRow(self.stephens)
-        self.size_uniaxial = QCheckBox("結晶子サイズを一軸異方的にする(板状・針状)")
+        self.size_uniaxial = QCheckBox(tr("結晶子サイズを一軸異方的にする(板状・針状)"))
         self.size_uniaxial.setChecked(pc is not None and pc.size_axial_um is not None)
         self.size_uniaxial.setToolTip(
-            "軸方向のサイズは h0:相:size_ax、軸に垂直な方向は h0:相:size。\n"
-            "板状なら軸は板の法線(size_ax < size)、針状なら針の方向(size_ax > size)"
+            tr(
+                "軸方向のサイズは h0:相:size_ax、軸に垂直な方向は h0:相:size。\n"
+                "板状なら軸は板の法線(size_ax < size)、針状なら針の方向(size_ax > size)"
+            )
         )
         pf.addRow(self.size_uniaxial)
         size_axis = pc.size_axis if pc is not None else (0, 0, 1)
@@ -118,29 +128,31 @@ class PhaseDialog(QDialog):
             row_sa.addWidget(QLabel(lab))
             row_sa.addWidget(sb)
         row_sa.addStretch(1)
-        pf.addRow("サイズの軸 (hkl)", row_sa)
+        pf.addRow(tr("サイズの軸 (hkl)"), row_sa)
         self.size_lf = _spin(pc.size_lorentz_fraction if pc else 1.0, 0.0, 1.0, 4, 0.1)
         self.strain_lf = _spin(pc.strain_lorentz_fraction if pc else 1.0, 0.0, 1.0, 4, 0.1)
         # 触っていない欄は精密化した値を丸めずに残す(以前は 2 桁に丸めていた。GD-小)
         self._lf_shown = (self.size_lf.value(), self.strain_lf.value())
-        pf.addRow("サイズ広がりのローレンツ成分の割合", self.size_lf)
-        pf.addRow("歪み広がりのローレンツ成分の割合", self.strain_lf)
+        pf.addRow(tr("サイズ広がりのローレンツ成分の割合"), self.size_lf)
+        pf.addRow(tr("歪み広がりのローレンツ成分の割合"), self.strain_lf)
         po.setEnabled(pc is not None)
         layout.addWidget(po)
 
-        br = QGroupBox("Brindley 微小吸収補正(重量分率の補正)")
+        br = QGroupBox(tr("Brindley 微小吸収補正(重量分率の補正)"))
         bf = QFormLayout(br)
         self.radius = _spin(ph.brindley_radius_um, 0.0, 1000.0, 2, 1.0)
         self.radius.setToolTip(
-            "粒子半径 [μm]。0 で補正なし。重い相と軽い相の混合で分率が系統的にずれるときに使う"
+            tr("粒子半径 [μm]。0 で補正なし。重い相と軽い相の混合で分率が系統的にずれるときに使う")
         )
-        bf.addRow("粒子半径 [μm]", self.radius)
+        bf.addRow(tr("粒子半径 [μm]"), self.radius)
         layout.addWidget(br)
 
-        adp = QGroupBox("サイトの変位パラメータ")
+        adp = QGroupBox(tr("サイトの変位パラメータ"))
         af = QVBoxLayout(adp)
         af.addWidget(
-            QLabel("チェックしたサイトを異方性(U11〜U23)にします。外すと等方性(U_iso)に戻します。")
+            QLabel(
+                tr("チェックしたサイトを異方性(U11〜U23)にします。外すと等方性(U_iso)に戻します。")
+            )
         )
         self.site_boxes: dict[str, QCheckBox] = {}
         for site in ph.structure.sites:
@@ -181,7 +193,13 @@ class PhaseDialog(QDialog):
                 else:
                     ph.pawley, ph.le_bail = True, False
                     proj._lock_extracted_scale(self.phase)
-            notes.append(f"{self.phase}: 強度の扱いを {self.mode.currentText()} にしました")
+            notes.append(
+                tr(
+                    "{phase}: 強度の扱いを {mode} にしました",
+                    phase=self.phase,
+                    mode=self.mode.currentText(),
+                )
+            )
         if proj.histograms:
             pc = proj.histograms[self.hist].contributions[self.phase]
             axis = tuple(int(sb.value()) for sb in self.axis)
@@ -189,7 +207,9 @@ class PhaseDialog(QDialog):
                 axis = (0, 0, 1)
             if axis != pc.march_dollase_axis:
                 pc.march_dollase_axis = axis
-                notes.append(f"{self.phase}: 選択配向の軸を {axis} にしました")
+                notes.append(
+                    tr("{phase}: 選択配向の軸を {axis} にしました", phase=self.phase, axis=axis)
+                )
             if self.size_lf.value() != self._lf_shown[0]:
                 pc.size_lorentz_fraction = float(self.size_lf.value())
             if self.strain_lf.value() != self._lf_shown[1]:
@@ -198,7 +218,9 @@ class PhaseDialog(QDialog):
             if want != (pc.stephens is not None):
                 proj.enable_stephens(self.hist, self.phase, want)
                 notes.append(
-                    f"{self.phase}: 歪み広がりを {'Stephens の異方的モデル' if want else '等方'} にしました"
+                    tr("{phase}: 歪み広がりを Stephens の異方的モデル にしました", phase=self.phase)
+                    if want
+                    else tr("{phase}: 歪み広がりを 等方 にしました", phase=self.phase)
                 )
             want_sh = self.sh_enable.isChecked()
             order = int(self.sh_order.value())
@@ -208,13 +230,14 @@ class PhaseDialog(QDialog):
                 proj.enable_texture(self.hist, self.phase, order, want_sh)
                 n_sh = 0 if pc.sh_coefficients is None else len(pc.sh_coefficients)
                 notes.append(
-                    f"{self.phase}: 集合組織を "
-                    + (
-                        f"球面調和関数(L = {order}、係数 {n_sh} 個)"
-                        if want_sh
-                        else "March-Dollase のみ"
+                    tr(
+                        "{phase}: 集合組織を 球面調和関数(L = {order}、係数 {n} 個) にしました",
+                        phase=self.phase,
+                        order=order,
+                        n=n_sh,
                     )
-                    + " にしました"
+                    if want_sh
+                    else tr("{phase}: 集合組織を March-Dollase のみ にしました", phase=self.phase)
                 )
             want_ua = self.size_uniaxial.isChecked()
             s_axis = tuple(int(sb.value()) for sb in self.size_axis)
@@ -223,14 +246,22 @@ class PhaseDialog(QDialog):
             if want_ua != (pc.size_axial_um is not None) or (want_ua and s_axis != pc.size_axis):
                 proj.enable_uniaxial_size(self.hist, self.phase, s_axis, want_ua)
                 notes.append(
-                    f"{self.phase}: 結晶子サイズを "
-                    + (f"一軸異方的(軸 {s_axis})" if want_ua else "等方")
-                    + " にしました"
+                    tr(
+                        "{phase}: 結晶子サイズを 一軸異方的(軸 {axis}) にしました",
+                        phase=self.phase,
+                        axis=s_axis,
+                    )
+                    if want_ua
+                    else tr("{phase}: 結晶子サイズを 等方 にしました", phase=self.phase)
                 )
         if abs(ph.brindley_radius_um - float(self.radius.value())) > 1e-9:
             ph.brindley_radius_um = float(self.radius.value())
             notes.append(
-                f"{self.phase}: Brindley 補正の粒子半径を {ph.brindley_radius_um:g} μm にしました"
+                tr(
+                    "{phase}: Brindley 補正の粒子半径を {radius:g} μm にしました",
+                    phase=self.phase,
+                    radius=ph.brindley_radius_um,
+                )
             )
         changed = False
         for site in ph.structure.sites:
@@ -240,12 +271,24 @@ class PhaseDialog(QDialog):
                 # 非直交格子では非対角も要る(六方晶の U12 = U/2 など。レビュー 2026-12-12 C-15)
                 site.u_aniso = ph.structure.lattice.isotropic_uij(u)
                 changed = True
-                notes.append(f"{site.label} を異方性にしました(等方の U = {u:g} と同じ形)")
+                notes.append(
+                    tr(
+                        "{site} を異方性にしました(等方の U = {u:g} と同じ形)",
+                        site=site.label,
+                        u=u,
+                    )
+                )
             elif not want and site.u_aniso is not None:
                 site.u_iso = ph.structure.lattice.u_equivalent(site.u_aniso)
                 site.u_aniso = None
                 changed = True
-                notes.append(f"{site.label} を等方性に戻しました(U_iso = {site.u_iso:.4f})")
+                notes.append(
+                    tr(
+                        "{site} を等方性に戻しました(U_iso = {u:.4f})",
+                        site=site.label,
+                        u=site.u_iso,
+                    )
+                )
         if changed or notes:
             proj.build_parameters()
         return notes
