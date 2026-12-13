@@ -93,7 +93,7 @@ def test_scan_cell_does_not_repeat_the_same_span(monkeypatch: pytest.MonkeyPatch
         return f, np.full(len(f), 0.3)  # 改善なし
 
     monkeypatch.setattr(cell_scan_mod, "_scan_1d", fake_scan)
-    # Rwp が悪い → 広げる
+    # 断面が平ら(谷が無い)→ 広げる
     monkeypatch.setattr(cell_scan_mod, "analytic_rwp", lambda project, frozen=None: 0.3)
     scan_cell(proj, "Ni", span=0.01)
     assert len(calls) == 2  # ±1% の後に ±3%

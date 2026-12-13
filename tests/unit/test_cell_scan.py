@@ -5,7 +5,8 @@
     走査は正しい倍率を採ること、
 (2) 走査付きの標準手順は ±3% のずれからでも真値に戻ること(走査無しでは発散する)、
 (3) 初期値が正しければ何も変えないこと、
-(4) 逐次精密化で格子定数が 1.5% 跳んだデータも、振り直しで成功すること
+(4) 逐次精密化で格子定数が 1.5% 跳んだデータも、振り直しで成功すること、
+(5) ±3% に広げるかを Rwp の大きさではなく断面の谷の有無で決めること(2026-12-13)
 を確かめる。
 """
 
@@ -25,17 +26,21 @@ from kaisetsu.refine.sequential import refine_sequence
 ROOT = Path(__file__).resolve().parents[2]
 LAB6_CIF = ROOT / "data" / "public" / "lab6" / "LaB6_COD1000055.cif"
 SHARP = {"u": 0.001, "v": -0.001, "w": 0.0015, "x": 0.005, "y": 0.005}
+#: 実験室級の幅(FWHM 約 0.1°)。裾が広く、±1% の外の谷にも裾が掛かる
+LAB = {"u": 0.004, "v": -0.002, "w": 0.003, "x": 0.02, "y": 0.02}
 A_TRUE = Structure.from_cif(str(LAB6_CIF)).lattice.a
 
 
-def _synthetic(a_factor: float = 1.0, seed: int = 3) -> PowderData:
+def _synthetic(
+    a_factor: float = 1.0, seed: int = 3, *, widths: dict[str, float] = SHARP, bkg: float = 0.0
+) -> PowderData:
     st = Structure.from_cif(str(LAB6_CIF)).copy()
     sim = Project("sim")
     sim.add_phase(st, name="L")
     x = np.arange(20.0, 120.0, 0.01)
     sim.add_histogram(
         PowderData(x, np.ones_like(x)),
-        CWInstrument(Radiation.xray(1.54056, 1.5444, 0.5), **SHARP),
+        CWInstrument(Radiation.xray(1.54056, 1.5444, 0.5), **widths),
         SampleGeometry(),
         n_background=2,
     )
@@ -45,17 +50,17 @@ def _synthetic(a_factor: float = 1.0, seed: int = 3) -> PowderData:
     sim.params.evaluate_ties()
     sim.params.apply_all()
     y_peaks = sim.calculate(0).y_bragg
-    y_true = 20000.0 * y_peaks / y_peaks.max() + 30.0 + 0.3 * x
+    y_true = 20000.0 * y_peaks / y_peaks.max() + 30.0 + 0.3 * x + bkg * (1.0 + 0.01 * x)
     y = np.random.default_rng(seed).poisson(y_true).astype(np.float64)
     return PowderData(x, y)
 
 
-def _project(data: PowderData, a_factor: float) -> Project:
+def _project(data: PowderData, a_factor: float, *, widths: dict[str, float] = SHARP) -> Project:
     proj = Project("fit")
     proj.add_phase(Structure.from_cif(str(LAB6_CIF)).copy(), name="L")
     proj.add_histogram(
         data,
-        CWInstrument(Radiation.xray(1.54056, 1.5444, 0.5), **SHARP),
+        CWInstrument(Radiation.xray(1.54056, 1.5444, 0.5), **widths),
         SampleGeometry(),
         n_background=6,
     )
@@ -152,6 +157,58 @@ def test_sequence_without_scan_fails_after_jump(tmp_path: Path) -> None:
     res = refine_sequence(proj, paths, params=["L:cell:a"], max_cycles=10, cell_scan=False)
     a = res.column("L:cell:a")
     assert not res.rows[1].ok or abs(a[1] - A_TRUE * 1.017) > 1e-3
+
+
+@pytest.mark.parametrize("a_factor", [1.015, 0.985])
+def test_scan_widens_when_the_minimum_is_at_the_edge(a_factor: float) -> None:
+    """裾の広い幅では ±1% の端に向かって下がるだけ。以前は端(±1% ちょうど)を採って止まり、
+    0.5% ずれたまま精密化に入った。端の最小は谷ではないので広げる。"""
+    proj = _project(_synthetic(widths=LAB), a_factor, widths=LAB)
+    step, _ = scan_step(proj)
+    r = scan_cell(proj, "L")
+    assert r.adopted and "±3.0%" in r.message
+    assert abs(proj.params["L:cell:a"].value / A_TRUE - 1.0) < 2 * step
+
+
+def test_scan_does_not_widen_when_the_start_is_in_a_valley() -> None:
+    """幅が合っていない(背景や幅を合わせる前の実データと同じ)と、初期値が正しくても Rwp は
+    25% を超える。以前はそれで毎回 ±3% まで振り直していた(点数が 4 倍)。"""
+    proj = _project(_synthetic(widths=LAB), 1.0)
+    _, half = scan_step(proj)
+    r = scan_cell(proj, "L")
+    assert r.rwp_before > 0.25
+    assert not r.adopted and "±1.0%" in r.message and "初期値のままが最良" in r.message
+    assert r.n_points == 2 * half + 1
+
+
+@pytest.mark.parametrize("a_factor", [1.02, 0.975])
+def test_scan_widens_with_a_high_background_even_if_rwp_is_low(a_factor: float) -> None:
+    """背景が高いと、ピークがまったく重ならなくても Rwp は 7% 程度。以前は「Rwp が 25% より
+    悪いときだけ広げる」ので、2〜3% ずれたまま精密化に入った。"""
+    proj = _project(_synthetic(bkg=3000.0), a_factor)
+    step, _ = scan_step(proj)
+    r = scan_cell(proj, "L")
+    assert r.rwp_before < 0.25
+    assert r.adopted and "±3.0%" in r.message
+    assert abs(proj.params["L:cell:a"].value / A_TRUE - 1.0) < 2 * step
+
+
+def test_valley_index_rules() -> None:
+    from kaisetsu.refine.cell_scan import _valley_index
+
+    flat = np.full(21, 0.7)
+    assert _valley_index(flat) is None
+    dip = flat.copy()
+    dip[10] = 0.3
+    assert _valley_index(dip) == 10
+    shallow = flat.copy()
+    shallow[12] = 0.66  # 中央値の 6% 下: 谷とみなさない
+    assert _valley_index(shallow) is None
+    edge = flat.copy()
+    edge[0], edge[1] = 0.3, 0.5  # 端に向かって下がるだけ
+    assert _valley_index(edge) is None
+    edge[1] = 0.2  # 端から 1 刻み以内も端
+    assert _valley_index(edge) is None
 
 
 def test_scan_all_cells_handles_le_bail_phase() -> None:
