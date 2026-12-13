@@ -141,7 +141,7 @@ engine. The interface is available in Japanese, English and Simplified Chinese.
 
 ## 中文
 
-kaisetsu 是面向初学者的粉末衍射分析程序，用同一个结构模型和同一个精修引擎完成 Rietveld 精修、PDF（对分布函数）
+kaisetsu 是面向初学者的粉末衍射分析程序，用同一个结构模型和同一个精修引擎完成 Rietveld 精修、PDF（原子对分布函数）
 分析和 MEM（最大熵法）密度分析。界面支持日语、英语和简体中文。
 
 - Windows：**[kaisetsu-windows-setup.exe](https://github.com/kinjo-tohoku/kaisetsu/releases/latest/download/kaisetsu-windows-setup.exe)**（安装程序，无需管理员权限）
