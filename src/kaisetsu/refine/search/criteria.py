@@ -7,6 +7,9 @@
   足した変数 1 つあたり 3% の実用上の下限(PRACTICAL_GAIN)を設ける。
 - 変数の数が同じ手(向きの取り替えなど): Σw(y_o − y_c)² が 0.1% 以上下がれば採る。
 - 変数を減らす手(決まらない変数の固定など): 悪化が有意でなく、問題が 1 つ以上解けたときだけ採る。
+- 前に採った手をやめる手(drop。r が 1 に戻った選択配向など): 悪化が「その変数を今足すなら要る
+  改善」(上の検定と実用上の下限)に届かなければ採る。問題が解けなくてもよい(後から採った別の補正で
+  要らなくなった変数を外す。変数を足す手の採否と同じ物差しで、足したり外したりが行き来しない)。
 - どの手でも、物理的にあり得ない値・決まらない変数(`Issue.hard`)が新しく出たら採らない。
   ただし前から動かしていた変数の「決まらない」は除く(境目を行き来するだけのことが多い)。
 
@@ -59,8 +62,23 @@ class Verdict:
     new_problems: tuple[str, ...] = ()
 
 
-def judge(before: Assessment, after: Assessment, *, alpha: float = ALPHA) -> Verdict:
-    """試行の前 (before) と後 (after) を比べて採否を決める。"""
+def thresholds(
+    before: Assessment, after: Assessment, b: int, alpha: float = ALPHA
+) -> tuple[float, float]:
+    """変数を b 個足す手に要る Σw(y_o − y_c)² の相対改善(検定だけの値, 実用上の下限も入れた値)。"""
+    dof = max(min(before.n_eff, after.n_eff) - max(before.n_free, after.n_free), MIN_DOF)
+    need_stat = f_critical(b, dof, alpha) * b / dof
+    return need_stat, max(need_stat, PRACTICAL_GAIN * b)
+
+
+def judge(
+    before: Assessment, after: Assessment, *, alpha: float = ALPHA, drop: bool = False
+) -> Verdict:
+    """試行の前 (before) と後 (after) を比べて採否を決める。
+
+    drop: 前に採った手をやめる手(変数を減らす)。悪化が、その変数を今足すなら要る改善に届かなければ
+        採る(問題が解けなくてもよい)。
+    """
     if not math.isfinite(after.ssq) or after.ssq <= 0.0:
         return Verdict(False, tr("計算が壊れた(残差が数でない)"), 0, float("nan"))
     b = after.n_free - before.n_free
@@ -80,8 +98,7 @@ def judge(before: Assessment, after: Assessment, *, alpha: float = ALPHA) -> Ver
         return Verdict(False, reason, resolved, gain, msgs)
     dof = max(min(before.n_eff, after.n_eff) - max(before.n_free, after.n_free), MIN_DOF)
     if b > 0:
-        need_stat = f_critical(b, dof, alpha) * b / dof
-        need = max(need_stat, PRACTICAL_GAIN * b)
+        need_stat, need = thresholds(before, after, b, alpha)
         if gain >= need:
             reason = tr(
                 "有意に改善(残差 {gain:.2f}% 減、必要 {need:.2f}%)",
@@ -109,6 +126,21 @@ def judge(before: Assessment, after: Assessment, *, alpha: float = ALPHA) -> Ver
         reason = tr("良くならない(残差 {gain:+.2f}%)", gain=100 * gain)
         return Verdict(False, reason, resolved, gain)
     loss = -gain * after.ssq / before.ssq  # = (after − before) / before
+    if drop:
+        _stat, keep = thresholds(after, before, -b, alpha)
+        if loss < keep:
+            reason = tr(
+                "やめても有意に悪くならない(残差 {loss:+.2f}%、足すなら要る改善 {need:.2f}%)",
+                loss=100 * loss,
+                need=100 * keep,
+            )
+            return Verdict(True, reason, resolved, gain)
+        reason = tr(
+            "やめると悪くなる(残差 {loss:+.2f}%、足すなら要る改善 {need:.2f}%)",
+            loss=100 * loss,
+            need=100 * keep,
+        )
+        return Verdict(False, reason, resolved, gain)
     need = f_critical(-b, dof, alpha) * (-b) / dof
     if resolved > 0 and loss < need:
         reason = tr(

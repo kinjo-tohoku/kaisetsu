@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -51,6 +52,15 @@ MAX_FIX_PER_GROUP = 3
 #: 0 になって動かない(cos²α の等価反射の平均が 1/3 になり、dP/dr ∝ 3cos²α − 1 が消える。
 #: DyAl2 の (111)・(110) で esd が値の 83・22 倍)。少しずらして始める
 MD_START = 0.9
+#: 選択配向は板(r < 1)と針(r > 1)の両側から試す。同じ軸でも両側が別の谷になる(LaB6 の表面粗さ
+#: a のあと: (111) は 0.9 からだと r = 0.83・Rwp 4.03%、1.1 からだと r = 1.23・3.98%。(110) は
+#: 0.75・3.99% と 1.30・4.12%。収束条件を厳しくしても同じ谷に落ちる)。片側だけだと軸の順位が
+#: 初期値で決まってしまう(外部の検討 2026-12-14)
+MD_STARTS = (MD_START, 1.1)
+#: 採った選択配向をやめる手を出す範囲: r と 1 の差が esd の DROP_PO_SIGMA 倍以内か DROP_PO_TOL 以内
+#: (後から採った別の補正で配向が要らなくなった。LaB6 で表面粗さ b を足すと r は 0.998)
+DROP_PO_SIGMA = 2.0
+DROP_PO_TOL = 0.02
 
 
 @dataclass(frozen=True)
@@ -58,8 +68,8 @@ class Move:
     """探索の手 1 つ(データだけ)。"""
 
     kind: str
-    """po, extinction, asymmetry, roughness, absorption, polarization, hump, background, fix,
-    combo"""
+    """po, drop_po, extinction, asymmetry, roughness, roughness_b, absorption, polarization, hump,
+    background, fix, combo"""
     args: tuple[Any, ...] = ()
     title: str = ""
     """ログに出す名前(作ったときの表示の言語。key には使わない)"""
@@ -94,14 +104,24 @@ def _po_moves(project: Project, free: set[str]) -> list[Move]:
             system = ph.structure.spacegroup.crystal_system
             for axis in PO_AXES.get(system, PO_AXES[CrystalSystem.TRICLINIC]):
                 hkl = "".join(str(v) for v in axis)
-                out.append(
-                    Move(
-                        "po",
-                        (i, pname, axis),
-                        tr("選択配向 ({hkl})(h{hist} の {phase})", hkl=hkl, hist=i, phase=pname),
-                        tr("板・針状の粒子は平板試料で特定の面が揃い、強度が系統的にずれる"),
+                # 名前は初期値で呼ぶ。立方晶以外では r の微分が r = 1 で消えないので、0.9 から
+                # 始めて 1 を越えることがある(Ba(ClO4)2 の (010): 0.9 から r = 1.038)。板・針は
+                # 結果の r で言う
+                for r0 in MD_STARTS:
+                    out.append(
+                        Move(
+                            "po",
+                            (i, pname, axis, r0),
+                            tr(
+                                "選択配向 ({hkl})、r = {r0} から(h{hist} の {phase})",
+                                hkl=hkl,
+                                r0=f"{r0:g}",
+                                hist=i,
+                                phase=pname,
+                            ),
+                            tr("板・針状の粒子は平板試料で特定の面が揃い、強度が系統的にずれる"),
+                        )
                     )
-                )
             ext = f"h{i}:{pname}:ext"
             if _has(project, ext) and ext not in free:
                 out.append(
@@ -130,11 +150,32 @@ def _instrument_moves(project: Project, free: set[str], neg_adp: bool) -> list[M
                     tr("低角のピークの裾の非対称"),
                 )
             )
+        kind = h.sample.kind
+        rough = f"h{i}:sample:rough_a"
+        rough_b = f"h{i}:sample:rough_b"
+        # 表面粗さ a を採ったあと(負の U は解けている)も、角度依存の鋭さ b を試す。b = 1 のままだと
+        # 形が合わず、残ったずれを選択配向が吸うことがある(LaB6: a のあと (110) の配向で Rwp 3.99%、
+        # b を足すと配向なしで 3.86%、そこに配向を足しても r は 1 に戻る。外部の検討 2026-12-14)
+        if (
+            kind is GeometryKind.BRAGG_BRENTANO
+            and rough in free
+            and _has(project, rough_b)
+            and rough_b not in free
+        ):
+            out.append(
+                Move(
+                    "roughness_b",
+                    (i,),
+                    tr("表面粗さの角度依存 b(h{hist})", hist=i),
+                    tr(
+                        "表面粗さ a だけでは強度の角度依存の形が合わないことがある"
+                        "(b は a と強く相関する)"
+                    ),
+                )
+            )
         if not neg_adp:
             continue
         # 負の U は強度の角度依存の誤り(表面粗さ・吸収・偏光)を U が吸っていることが多い
-        kind = h.sample.kind
-        rough = f"h{i}:sample:rough_a"
         if kind is GeometryKind.BRAGG_BRENTANO and _has(project, rough) and rough not in free:
             out.append(
                 Move(
@@ -198,9 +239,38 @@ def _background_moves(project: Project, a: Assessment) -> list[Move]:
     return out
 
 
-def _fix_moves(project: Project, a: Assessment, free: set[str]) -> list[Move]:
+def _drop_moves(project: Project, free: set[str]) -> list[Move]:
+    """採った選択配向のうち、r が 1(配向なし)とほとんど変わらなくなったものをやめる手。"""
     out: list[Move] = []
-    seen: set[str] = set()
+    for i, h in enumerate(project.histograms):
+        for pname in h.contributions:
+            name = f"h{i}:{pname}:md_r"
+            if name not in free:
+                continue
+            p = project.params[name]
+            esd = p.esd if p.esd is not None and math.isfinite(p.esd) else 0.0
+            if abs(p.value - 1.0) <= max(DROP_PO_SIGMA * esd, DROP_PO_TOL):
+                out.append(
+                    Move(
+                        "drop_po",
+                        (i, pname),
+                        tr(
+                            "選択配向をやめる(h{hist} の {phase}、r = {r:.3f})",
+                            hist=i,
+                            phase=pname,
+                            r=p.value,
+                        ),
+                        tr("r が 1(配向なし)とほとんど変わらない"),
+                    )
+                )
+    return out
+
+
+def _fix_moves(
+    project: Project, a: Assessment, free: set[str], skip: set[str] | None = None
+) -> list[Move]:
+    out: list[Move] = []
+    seen: set[str] = set(skip or ())
 
     def add(name: str, why: str) -> None:
         if name in free and name not in seen:
@@ -219,7 +289,10 @@ def propose(project: Project, a: Assessment) -> list[Move]:
     """今の状態と問題の一覧から、試す手の候補を出す(順番は試す順)。"""
     free = _free_names(project)
     neg_adp = bool(a.of_kind("neg_adp"))
-    moves = _fix_moves(project, a, free)
+    moves = _drop_moves(project, free)
+    # やめる手を出した配向の r は「決まらない」でも固定の手を重ねて出さない(r が 1 のまま残るだけ)
+    dropped = {f"h{m.args[0]}:{m.args[1]}:md_r" for m in moves}
+    moves += _fix_moves(project, a, free, dropped)
     moves += _instrument_moves(project, free, neg_adp)
     moves += _po_moves(project, free)
     moves += _background_moves(project, a)
@@ -234,13 +307,21 @@ def apply_move(project: Project, move: Move) -> None:
             apply_move(project, m)
         return
     if k == "po":
-        i, pname, axis = args
+        i, pname, axis = args[:3]
+        r0 = float(args[3]) if len(args) > 3 else MD_START
         pc = project.histograms[i].contributions[pname]
         pc.march_dollase_axis = (int(axis[0]), int(axis[1]), int(axis[2]))
         name = f"h{i}:{pname}:md_r"
-        project.params[name].value = MD_START
+        project.params[name].value = r0
         project.params.apply_all()
         project.vary(name)
+        return
+    if k == "drop_po":
+        i, pname = args
+        name = f"h{i}:{pname}:md_r"
+        project.params[name].value = 1.0
+        project.params.apply_all()
+        project.fix(name)
         return
     if k == "extinction":
         i, pname = args
@@ -249,11 +330,12 @@ def apply_move(project: Project, move: Move) -> None:
         project.params.apply_all()
         project.vary(name)
         return
-    if k in ("asymmetry", "roughness", "absorption", "polarization"):
+    if k in ("asymmetry", "roughness", "roughness_b", "absorption", "polarization"):
         (i,) = args
         tail = {
             "asymmetry": "inst:sh_l",
             "roughness": "sample:rough_a",
+            "roughness_b": "sample:rough_b",
             "absorption": "sample:mu_r",
             "polarization": "inst:pol",
         }[k]
