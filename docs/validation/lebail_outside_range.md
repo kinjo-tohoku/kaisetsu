@@ -1,9 +1,9 @@
 # 検証記録: Le Bail の分配更新でデータ範囲外の反射が暴走する不具合
 
 - 日付: 2026-10-16(kaisetsu 0.1.9 → 0.1.10 開発版)
-- きっかけ: ユーザー「Le Bail で強度合わないのなんでだよ」
-- スクリプト: `scratchpad/lebail_repro.py`(PbSO4 の再現)、`lebail_debug.py`(反射ごとの追跡)、
-  `avm_lebail_redo.py`(COD 比較の Le Bail 下限の出し直し)(セッション一時領域)
+- きっかけ: Le Bail で強度が合わない
+- スクリプト: `lebail_repro.py`(PbSO4 の再現)、`lebail_debug.py`(反射ごとの追跡)、
+  `avm_lebail_redo.py`(COD 比較の Le Bail 下限の出し直し)(作業用、リポジトリには入れていない)
 - テスト: `tests/unit/test_lebail_outside_range.py`
 
 ## 1. 現象(PbSO4 CuKα、`data/public/pbso4/PBSO4.XRA`、10–160°、6001 点)

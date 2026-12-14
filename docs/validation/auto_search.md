@@ -2,7 +2,7 @@
 
 - 対象: `kaisetsu.refine.search.auto_search`(設計は `docs/ROADMAP.md` の Phase 8)、CLI `kaisetsu search`
 - 手順: ウィザードの既定(背景 12 項、標準手順)を初期精密化にして、探索を最後まで回す(時間の上限 900 秒、
-  候補は順に試す)。スクリプトはセッションの一時領域(`scratchpad/search/search_smoke.py`)。
+  候補は順に試す)。スクリプトは作業用で、リポジトリには入れていない。
 - データ: `data/public` と、実データでの確認(`realdata_2026-12-12.md` 7 節)の Zenodo のもの。
 - テスト: `tests/unit/test_search.py`(採否の判定、評価、手、通し 3 本: 合成 LaB6 の配向あり・なし、CLI)
 
