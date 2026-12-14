@@ -1,7 +1,9 @@
 """じっくり自動探索(`kaisetsu.refine.search`、ROADMAP Phase 8)。
 
-採否の判定(Hamilton の比検定を有効データ数で)、評価の問題の一覧、手の当て方、探索の通し
-(合成 LaB6: 選択配向のあるデータでは配向を採って r を取り戻し、無いデータでは何も採らない)。
+採否の判定(Hamilton の比検定を有効データ数で)、評価の問題の一覧、手の当て方、説明(改善の多い
+反射、配向の向きを特定できないときの注意)、探索の通し(合成 LaB6: 選択配向のあるデータでは配向を
+採って r を取り戻し、無いデータでは何も採らない。実データの LaB6: 表面粗さ a のあと配向より b を
+採る)。
 """
 
 from __future__ import annotations
@@ -66,6 +68,16 @@ def test_removing_parameters_needs_a_resolved_problem() -> None:
     assert v.accepted and v.resolved == 1
     assert not judge(_a(1000.0, 10), _a(1001.0, 9)).accepted  # 解ける問題が無い
     assert not judge(before, _a(1200.0, 9, dw=0.2)).accepted  # 有意に悪くなる
+
+
+def test_dropping_an_adopted_move_uses_the_threshold_for_adding_it() -> None:
+    before = _a(1000.0, 11)
+    # 1% 悪化: 今その変数を足すなら要る 3%(実用上の下限)に届かないのでやめる。問題は解けなくてよい
+    v = judge(before, _a(1010.0, 10), drop=True)
+    assert v.accepted and "やめても" in v.reason
+    assert not judge(before, _a(1100.0, 10), drop=True).accepted  # 10% 悪化
+    # 固定の手(drop でない)は問題が解けないと採らない
+    assert not judge(before, _a(1010.0, 10)).accepted
 
 
 def test_undetermined_blocks_only_newly_freed_parameters() -> None:
@@ -165,10 +177,15 @@ def test_propose_and_apply_moves() -> None:
     proj = _refined(_synthetic())
     moves = propose(proj, assess(proj))
     keys = {m.key for m in moves}
-    # 立方晶の配向の軸の候補 3 つ、非対称、背景の項
-    assert {"po:0:L:(1, 0, 0)", "po:0:L:(1, 1, 1)", "po:0:L:(1, 1, 0)"} <= keys
+    # 立方晶の配向の軸の候補 3 つを板(r < 1)と針(r > 1)の両側から、非対称、背景の項
+    for axis in ("(1, 0, 0)", "(1, 1, 1)", "(1, 1, 0)"):
+        assert {f"po:0:L:{axis}:0.9", f"po:0:L:{axis}:1.1"} <= keys
     assert "asymmetry:0" in keys and "background:0:4" in keys and "extinction:0:L" in keys
-    po = next(m for m in moves if m.key == "po:0:L:(1, 1, 1)")
+    assert "roughness_b:0" not in keys  # 表面粗さ a を動かしていなければ b は出さない
+    needle = next(m for m in moves if m.key == "po:0:L:(1, 1, 1):1.1")
+    assert "選択配向 (111)、r = 1.1 から" in needle.title
+    po = next(m for m in moves if m.key == "po:0:L:(1, 1, 1):0.9")
+    assert "r = 0.9 から" in po.title
     apply_move(proj, po)
     assert proj.histograms[0].contributions["L"].march_dollase_axis == (1, 1, 1)
     assert proj.params["h0:L:md_r"].vary and proj.params["h0:L:md_r"].value == 0.9
@@ -180,6 +197,115 @@ def test_propose_and_apply_moves() -> None:
     assert proj.params["h0:bkg:9"].vary
     apply_move(proj, Move("fix", ("h0:inst:w",)))
     assert not proj.params["h0:inst:w"].vary
+
+
+def test_roughness_b_is_tried_once_roughness_a_is_refined() -> None:
+    proj = _refined(_synthetic())
+    proj.params["h0:sample:rough_a"].value = 0.5
+    proj.params.apply_all()
+    proj.vary("h0:sample:rough_a")
+    proj.invalidate_results()
+    moves = propose(proj, assess(proj))  # 負の U が無くても出す(a を採ると負の U は解けている)
+    mb = next(m for m in moves if m.key == "roughness_b:0")
+    apply_move(proj, mb)
+    assert proj.params["h0:sample:rough_b"].vary
+    assert "roughness_b:0" not in {m.key for m in propose(proj, assess(proj))}
+
+
+def test_drop_preferred_orientation_when_r_is_back_at_one() -> None:
+    proj = _refined(_synthetic())
+    name = "h0:L:md_r"
+    apply_move(proj, Move("po", (0, "L", (1, 0, 0), 0.9)))
+    proj.params[name].value = 0.998
+    proj.params[name].esd = 3.0  # 立方晶で r が 1 に戻ると微分が消えて決まらない
+    proj.params.apply_all()
+    proj.invalidate_results()
+    keys = {m.key for m in propose(proj, assess(proj))}
+    assert "drop_po:0:L" in keys
+    assert f"fix:{name}" not in keys  # やめる手と固定の手を重ねない
+    proj.params[name].value = 0.8  # はっきり配向している
+    proj.params[name].esd = 0.005
+    assert "drop_po:0:L" not in {m.key for m in propose(proj, assess(proj))}
+    apply_move(proj, Move("drop_po", (0, "L")))
+    assert proj.params[name].value == 1.0 and not proj.params[name].vary
+
+
+def test_hkl_label() -> None:
+    from kaisetsu.refine.search.explain import hkl_label
+
+    assert hkl_label((2, 2, 0)) == "(220)" and hkl_label((1, -1, 0)) == "(1-10)"
+    assert hkl_label((10, 0, 0)) == "(10,0,0)"
+
+
+def test_improvement_shares_point_at_the_reflection_that_got_better() -> None:
+    from kaisetsu.io.project import clone_project
+    from kaisetsu.refine.search.explain import improvement_shares, reflection_groups
+
+    proj = _refined(_synthetic())
+    after = clone_project(proj)
+    after.histograms[0].result = after.calculate(0)
+    owner, groups = reflection_groups(after, 0)
+    labels = [g[0] for g in groups]
+    assert labels[:3] == ["(100)", "(110)", "(111)"]
+    assert "(221)+(300)" in labels  # d の等しい反射は 1 組(名前は並べ替える)
+    # before は (110) の強度だけ 30% 低い: 改善はほぼ全部 (110)
+    before = clone_project(proj)
+    res = before.calculate(0)
+    k = labels.index("(110)")
+    sel = owner == k
+    y = res.y_calc.copy()
+    y[sel] -= 0.3 * (res.y_calc - res.y_background)[sel]
+    res.y_calc = y
+    before.histograms[0].result = res
+    shares = improvement_shares(before, after)
+    assert shares[0].label == "(110)" and shares[0].share > 0.95
+    assert shares[0].position == pytest.approx(30.4, abs=0.2)
+
+
+def test_po_ambiguity_note_when_another_direction_fits_as_well() -> None:
+    from kaisetsu.io.project import clone_project
+    from kaisetsu.refine.search.criteria import Verdict
+    from kaisetsu.refine.search.engine import _po_ambiguity, _Trial
+
+    proj = _refined(_synthetic())
+
+    def t(axis: tuple[int, int, int], r0: float, r: float, ssq: float) -> _Trial:
+        c = clone_project(proj)
+        c.params["h0:L:md_r"].value = r
+        move = Move("po", (0, "L", axis, r0))
+        return _Trial(move, c, _a(ssq, 11), Verdict(True, "", 0, 0.1), 0.0)
+
+    before = _a(1300.0, 10)
+    best = t((1, 1, 1), 1.1, 1.23, 1000.0)
+    near = t((1, 1, 0), 0.9, 0.75, 1004.0)  # 0.4% 差(1 変数の基準 3%): 区別できない
+    near_too = t((1, 1, 0), 1.1, 0.75, 1004.0)  # 反対側から始めて同じ谷: 1 つにまとめる
+    same = t((1, 1, 1), 0.9, 1.23, 1000.0)  # 同じ軸の同じ側(同じ谷)は比べない
+    other_side = t((1, 1, 1), 0.9, 0.83, 1020.0)  # 同じ軸の板の側、2% 差
+    far = t((1, 0, 0), 0.9, 0.95, 1100.0)  # 10% 差: 区別できる
+    note = _po_ambiguity(best, [best, near, near_too, same, other_side, far], before)
+    assert note is not None and "(111) r = 1.230" in note
+    assert note.count("(110) r = 0.750") == 1 and "(111) r = 0.830" in note
+    assert "(100)" not in note
+    assert _po_ambiguity(best, [best, same, far], before) is None
+
+
+def test_value_note_names_the_shape_of_the_orientation() -> None:
+    from kaisetsu.refine.search.engine import _value_note
+
+    assert _value_note("h0:L:md_r", 0.749) == "h0:L:md_r = 0.749(板状)"
+    assert _value_note("h0:L:md_r", 1.232) == "h0:L:md_r = 1.232(針状)"
+    assert _value_note("h0:L:md_r", 1.0) == "h0:L:md_r = 1"
+    assert _value_note("h0:inst:sh_l", 0.02) == "h0:inst:sh_l = 0.02"
+
+
+def test_step_line_shows_the_notes() -> None:
+    from kaisetsu.refine.search import SearchStep
+
+    move = Move("asymmetry", (0,), "非対称")
+    s = SearchStep(0, move, 0.05, 0.04, 10, 11, True, False, "理由", 1.0)
+    assert "理由(" in s.line()
+    s.notes = ("h0:inst:sh_l = 0.02", "改善の多い反射: (100) 21.4° 40%")
+    assert "理由 [h0:inst:sh_l = 0.02; 改善の多い反射: (100) 21.4° 40%]" in s.line()
 
 
 def test_adopt_keeps_the_callers_object_and_log() -> None:
@@ -223,6 +349,32 @@ def test_cli_search(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert "じっくり自動探索の結果" in out and "選択配向 (100)" in out
     saved = load_project(tmp_path / "po_refined.kaisetsu.json")
     assert saved.params["h0:L:md_r"].value == pytest.approx(0.75, abs=0.03)
+
+
+@pytest.mark.slow
+def test_search_on_lab6_prefers_roughness_b_over_orientation() -> None:
+    """実データの LaB6(GSAS-II チュートリアルの D8、`data/public/lab6`)。
+
+    v0.1.19 は表面粗さ a のあと (110) の配向を採っていた(Rwp 3.99%)。a のあとに b も候補にすると、
+    配向なしで 3.86% になり、そこに配向を足しても r は 1 に戻る(外部の検討 2026-12-14)。
+    """
+    from kaisetsu.api import read_powder_data
+    from kaisetsu.pattern.presets import instrument_from_preset
+
+    inst, smp = instrument_from_preset("cu-filter")
+    proj = Project("lab6")
+    raw = read_powder_data(ROOT / "data" / "public" / "lab6" / "LaB6_Jan2018.raw")
+    proj.add_histogram(raw, inst, smp, n_background=12)
+    proj.add_phase(Structure.from_cif(str(LAB6_CIF)), name="LaB6")
+    proj.build_parameters()
+    res = auto_search(proj, time_budget=300)
+    kinds = [s.move.kind for s in res.adopted]
+    assert kinds == ["roughness", "roughness_b"], res.summary()
+    assert res.final.rwp == pytest.approx(0.0386, abs=0.001)
+    assert not proj.params["h0:LaB6:md_r"].vary
+    # 通った手の説明: b と a の強い相関
+    b_step = res.adopted[1]
+    assert any("rough_a" in n and "相関" in n for n in b_step.notes), b_step.notes
 
 
 @pytest.mark.slow
