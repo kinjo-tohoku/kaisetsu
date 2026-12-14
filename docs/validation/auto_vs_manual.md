@@ -20,7 +20,7 @@
   Kα2 なし・ハンプの試行、軽原子 U 共通化、座標と U)。点数は先頭 15,000 点に制限(著者の計算パターンも
   同じ範囲で評価)。分子性の相(C と H を含み独立サイト 13 以上)は座標を動かさない。
   Le Bail は自動解析の解から構造を外して精密化した下限(2026-10-16 の Le Bail の修正後に出し直した値。修正前は範囲外の反射の暴走で Rietveld より悪い行があった。`lebail_outside_range.md`)。
-- スクリプト(セッション一時領域): `cod_head_sweep.py`(篩い分け)、`cod_fetch_pdcif.py`(索引)、
+- スクリプト(作業用、リポジトリには入れていない): `cod_head_sweep.py`(篩い分け)、`cod_fetch_pdcif.py`(索引)、
   `cod_auto_vs_manual.py`(一括)、`avm_probe.py` / `avm_model.py` / `avm_weights.py`(原因の切り分け)
 
 ## 1. 結果(自動 − 著者。正なら著者が良い。単位 %)
