@@ -188,6 +188,10 @@ def test_instprm_banks_and_semicolons(tmp_path: Path) -> None:
     assert t2.difc == 5000.0 and t2.two_theta == 150.0
     with pytest.raises(ValueError, match="バンク 3"):
         TOFInstrument.from_instrument_file(p, bank=3)
+    # 1 バンク分のファイル(バンクごとに別ファイルで配られる形)は、データのバンク番号によらず使う
+    one = tmp_path / "bank3.instprm"
+    one.write_text(_tof_bank(3, 7000.0, 120.0), encoding="utf-8")
+    assert TOFInstrument.from_instrument_file(one, bank=3).difc == 7000.0
     s = tmp_path / "semi.instprm"
     s.write_text(
         "#GSAS-II instrument parameter file; do not add/delete items!\n"
