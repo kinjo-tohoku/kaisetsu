@@ -7,10 +7,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFileDialog,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -18,6 +20,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QRadioButton,
+    QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -36,6 +39,11 @@ from kaisetsu.refine.recipe import standard_recipe
 
 if TYPE_CHECKING:
     from kaisetsu.gui.main_window import MainWindow
+
+#: ウィザードの窓の大きさ = 装置ページに埋め込む欄の大きさ + これ(ページの余白、見出し、
+#: 「次へ」の行、スクロールバーの分)[px]
+WIZARD_EXTRA_WIDTH = 70
+WIZARD_EXTRA_HEIGHT = 215
 
 #: 標準手順のピーク位置の補正(position)→ Le Bail 並走 `refine_lattice` の position
 LATTICE_POSITION = {"auto": "auto", "zero": "zero", "displacement": "distance", "both": "both"}
@@ -198,10 +206,18 @@ class InstrumentPage(QWizardPage):
         self.tof_note.setStyleSheet("color: #b02020; font-weight: bold;")
         self.tof_note.hide()
         layout.addWidget(self.tof_note)
-        # ダイアログの中身だけ埋め込む(OK/Cancel ボタンは隠す)
+        # ダイアログの中身だけ埋め込む(OK/Cancel ボタンは隠す)。QDialog は親を付けて作っても
+        # 独立した窓のままで、レイアウトに入れてもページと一緒には表示されない(このページが
+        # 見出しだけになり、プリセットも波長も選べなかった)。窓ではなくページの中の部品にする。
+        # 欄が多いので、画面の低いノート PC ではこのページの中でスクロールさせる
         self.dialog = InstrumentDialog(None, None, self)
+        self.dialog.setWindowFlags(Qt.WindowType.Widget)
         self.dialog.buttons.hide()
-        layout.addWidget(self.dialog)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(self.dialog)
+        layout.addWidget(scroll, 1)
         self.dialog.preset.setCurrentIndex(1)
 
     def set_tof(self, flag: bool) -> None:
@@ -361,14 +377,20 @@ class StartWizard(QWizard):
         super().__init__(main)
         self.main = main
         self.setWindowTitle(tr("はじめての精密化"))
-        # ノート PC(有効 500〜700 px)でも「次へ」が見えるように画面の高さに合わせる
-        self.resize(760, max(420, min(640, available_height(self) - 80)))
         self.page_data = DataPage(self)
         self.page_phase = PhasePage(self)
         self.page_inst = InstrumentPage(self)
         self.page_run = RunPage(self)
         for p in (self.page_data, self.page_phase, self.page_inst, self.page_run):
             self.addPage(p)
+        # 幅は装置ページの欄(2 列)が横に切れないところまで、高さはノート PC(有効 500〜700 px)でも
+        # 「次へ」が見えるように画面に合わせる。収まらない分は装置ページの中でスクロールする
+        wanted = self.page_inst.dialog.sizeHint()
+        screen = self.screen().availableGeometry()
+        self.resize(
+            min(max(760, wanted.width() + WIZARD_EXTRA_WIDTH), screen.width() - 40),
+            max(420, min(wanted.height() + WIZARD_EXTRA_HEIGHT, available_height(self) - 80)),
+        )
         self.setButtonText(QWizard.WizardButton.NextButton, tr("次へ >"))
         self.setButtonText(QWizard.WizardButton.BackButton, tr("< 戻る"))
         self.setButtonText(QWizard.WizardButton.FinishButton, tr("完了(精密化を開始)"))
