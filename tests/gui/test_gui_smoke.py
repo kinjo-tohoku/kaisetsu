@@ -152,6 +152,29 @@ def test_background_dialog_and_reset(qtbot, data_dir: Path) -> None:
     assert len(win.project.params.select("h0:bkg:*")) == 5
 
 
+def test_undo_with_humps_shows_the_rebuilt_parameters(qtbot, data_dir: Path) -> None:
+    """ハンプのあるプロジェクトで Ctrl+Z: 表は作り直された今のパラメータ集合を見る。
+
+    ハンプが変わると戻すときに Project がパラメータ集合を作り直す。表が古い集合のままだと、
+    消えたはずのハンプの行が残り、そこでの編集は次の精密化に入らなかった。
+    """
+    from kaisetsu.profile.background import GaussianHump
+    from kaisetsu.refine.undo import UndoState
+
+    win = _window(qtbot, data_dir)
+    before = UndoState.capture(win.project)  # ハンプ無し
+    win.project.histograms[0].humps.append(GaussianHump(30.0, 8.0, 500.0))
+    win.project.build_parameters()
+    win._refresh_params()
+    assert "h0:hump0:height" in win.project.params
+    win._undo_values = before
+    win.undo_refine()
+    assert win.project.histograms[0].humps == []
+    assert win.param_model._params is win.project.params
+    names = [win.param_model.parameter(r).name for r in range(win.param_model.rowCount())]
+    assert not any(":hump" in n for n in names)
+
+
 def test_undo_and_reset_to_initial(qtbot, data_dir: Path) -> None:
     """Ctrl+Z で精密化前の値に戻り、もう一度で戻す前に戻る。「すべて初期値に戻す」は読込時の値。"""
     win = _window(qtbot, data_dir)
