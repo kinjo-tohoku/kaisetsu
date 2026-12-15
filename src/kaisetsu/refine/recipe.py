@@ -442,8 +442,9 @@ class Recipe:
     def _width_start(self, project: Project, step: Step) -> None:
         """ピーク幅の初期値の桁をデータに合わせる(定波長のヒストグラムだけ)。
 
-        いちばん高い山の見かけの半値全幅を、観測と今のモデルの計算でそれぞれ測り、比 r が 2 倍を
-        超えて違えば、ガウス幅のパラメータ(U, V, W)を r² 倍、ローレンツ幅(X, Y, Z)を r 倍する
+        いちばん目立つ山の見かけの半値全幅(`_apparent_fwhm`)を、観測と今のモデルの計算で
+        それぞれ測り、比 r が 2 倍を超えて違えば、ガウス幅のパラメータ(U, V, W)を r² 倍、
+        ローレンツ幅(X, Y, Z)を r 倍する
         (角度依存の形は保つ)。放射光のプリセット(FWHM 0.03° 程度を想定)で APS 11-BM の高分解能
         データ(0.006°)を読むと、幅が 5〜10 倍太いまま始まり、格子定数も幅も合わずに止まった
         (Rwp 75%。装置ファイル .prm を使えば 20%。レビュー 2026-12-12 RA-5)。比が 2 倍以内なら
@@ -458,12 +459,13 @@ class Recipe:
             if len(x) < 20:
                 continue
             ratio = 1.0
+            yo = _smooth3(h.data.y[m])
+            fo = _apparent_fwhm(x, yo)
             for _round in range(2):  # 見かけの幅は Kα2 などで線形でないので 2 回まで
                 try:
                     yc = project.calculate(i).y_calc[m]
                 except (PatternSizeError, ValueError):
                     break
-                fo = _apparent_fwhm(x, _smooth3(h.data.y[m]))
                 fc = _apparent_fwhm(x, yc)
                 if fo is None or fc is None:
                     break
@@ -1039,30 +1041,46 @@ def _smooth3(y: FloatArray) -> FloatArray:
     return np.asarray(np.convolve(np.pad(y, 1, mode="edge"), np.ones(3) / 3.0, mode="valid"))
 
 
-def _apparent_fwhm(x: FloatArray, y: FloatArray) -> float | None:
-    """いちばん高い山の見かけの半値全幅(背景は 10 パーセンタイルとして引く)。
+#: 見かけの幅を測るとき、山の高さを頂点から左右この範囲 [2θ deg] の中の最小から測る。
+#: 回折ピークより広く、非晶質のこぶ(数度)より狭い
+WIDTH_START_WINDOW_DEG = 1.0
 
-    測れなければ None。
+
+def _apparent_fwhm(x: FloatArray, y: FloatArray) -> float | None:
+    """いちばん目立つ山の見かけの半値全幅。測れなければ None。
+
+    山の高さは、頂点から左右 WIDTH_START_WINDOW_DEG の範囲の最小(左右の高い方)から測る(まわりからの
+    突出)。パターン全体の底から測ると、非晶質のこぶ(ガラスの試料板など)が最強ピークの半分より
+    高いデータで、こぶの幅(数度)を測ってしまう(標準手順が U, V, W を数百倍にして合わないまま
+    終わった)。こぶはこの範囲では数 % しか突出しないので、こぶの上や外の鋭い山が選ばれる。
     """
-    base = float(np.percentile(y, 10))
-    net = np.asarray(y, dtype=np.float64) - base
-    k = int(np.argmax(net))
-    top = float(net[k])
+    ya = np.asarray(y, dtype=np.float64)
+    n = len(ya)
+    if n < 8:
+        return None
+    step = float(np.median(np.abs(np.diff(x))))
+    w = min(max(round(WIDTH_START_WINDOW_DEG / max(step, 1e-9)), 3), n - 1)
+    windows = np.lib.stride_tricks.sliding_window_view(np.pad(ya, w, mode="edge"), w + 1)
+    left = windows[:n].min(axis=1)  # min(y[i − w … i])
+    right = windows[w : w + n].min(axis=1)  # min(y[i … i + w])
+    prominence = ya - np.maximum(left, right)
+    k = int(np.argmax(prominence))
+    top = float(prominence[k])
     if top <= 0.0:
         return None
-    half = 0.5 * top
+    level = ya[k] - 0.5 * top
     i = k
-    while i > 0 and net[i] > half:
+    while i > 0 and ya[i] > level:
         i -= 1
     j = k
-    while j < len(net) - 1 and net[j] > half:
+    while j < n - 1 and ya[j] > level:
         j += 1
-    if i == 0 or j == len(net) - 1:
-        return None
-    xl = x[i] + (half - net[i]) * (x[i + 1] - x[i]) / max(net[i + 1] - net[i], 1e-300)
-    xr = x[j - 1] + (half - net[j - 1]) * (x[j] - x[j - 1]) / min(net[j] - net[j - 1], -1e-300)
-    w = float(xr - xl)
-    return w if w > 0 else None
+    if ya[i] > level or ya[j] > level:
+        return None  # データの端まで半値に下がらない
+    xl = x[i] + (level - ya[i]) * (x[i + 1] - x[i]) / max(ya[i + 1] - ya[i], 1e-300)
+    xr = x[j - 1] + (level - ya[j - 1]) * (x[j] - x[j - 1]) / min(ya[j] - ya[j - 1], -1e-300)
+    width = float(xr - xl)
+    return width if width > 0 else None
 
 
 def _lorentz_culprits(
