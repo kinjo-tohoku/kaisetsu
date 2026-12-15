@@ -102,6 +102,19 @@ def test_integer_csv_is_not_mistaken_for_decimal_comma(tmp_path: Path) -> None:
     assert len(d) == 200 and d.x[0] == 10.0 and d.y[0] == Y[0]
 
 
+def test_csv_rows_with_integer_angle_are_not_read_as_thousands(tmp_path: Path) -> None:
+    """カンマ区切りの「10,128」は 2θ = 10、強度 128(千の位の 10128 と読んで行ごと抜けていた)。"""
+    rows = [(9.0 + 0.25 * i, 100 + 7 * i) for i in range(40)]
+    d = read_powder_data(_write(tmp_path, "c.csv", "".join(f"{x:g},{y}\n" for x, y in rows)))
+    assert len(d) == 40 and list(d.x[:5]) == [9.0, 9.25, 9.5, 9.75, 10.0]
+    assert d.y[4] == 128.0
+    three = "".join(f"{x:g},{y},{14:03d}\n" for x, y in rows)  # 3 列目(σ)も 3 桁
+    assert len(read_powder_data(_write(tmp_path, "c3.csv", three))) == 40
+    # 列が空白・タブで区切られていれば、千の位のカンマはこれまでどおり
+    tab = "".join(f"{x:.2f}\t{5100 + 10 * i:,}\n" for i, (x, _y) in enumerate(rows))
+    assert read_powder_data(_write(tmp_path, "t.txt", tab)).y[0] == 5100.0
+
+
 def test_joined_scans_are_averaged(tmp_path: Path) -> None:
     d = read_powder_data(_write(tmp_path, "p.xy", _xy() * 3))
     assert len(d) == len(X)
