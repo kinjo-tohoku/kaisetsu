@@ -17,7 +17,7 @@ from kaisetsu.api import CWInstrument, Project, Radiation, SampleGeometry, Struc
 from kaisetsu.pattern.histogram import PowderData
 from kaisetsu.profile.background import ChebyshevBackground
 from kaisetsu.refine.search import Assessment, Issue, Move, apply_move, assess, judge, propose
-from kaisetsu.refine.search.criteria import f_critical
+from kaisetsu.refine.search.criteria import f_critical, reduction
 from kaisetsu.refine.search.engine import _adopt, auto_search
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -55,6 +55,22 @@ def test_adding_parameters_needs_a_significant_gain() -> None:
     v = judge(_a(1000.0, 10), _a(985.0, 11))  # 1.5% 減: 有意だが実用上の下限に届かない
     assert not v.accepted and "実用上の下限" in v.reason
     assert not judge(_a(1000.0, 10), _a(950.0, 12)).accepted  # 2 変数で 5.3%(下限 6%)
+
+
+def test_reasons_report_the_reduction_relative_to_the_residual_before() -> None:
+    """理由の「残差 x% 減」は前の残差に対する減り。
+
+    検定に使う比 (前 − 後)/後 のまま出すと、大きく良くなったときに 100% を超える。
+    """
+    v = judge(_a(1000.0, 10), _a(300.0, 11))  # Rwp でいえば 7.8 → 4.3% ほどの大きな改善
+    assert v.accepted and v.gain == pytest.approx(7 / 3)  # 採否に使う比は変えない
+    assert "残差 70.00% 減" in v.reason
+    assert "必要 2.91%" in v.reason  # 基準の 3% も同じ換算(0.03 / 1.03)
+    v = judge(_a(1000.0, 10), _a(985.0, 11))
+    assert not v.accepted and "残差の減少 +1.50%" in v.reason
+    v = judge(_a(1000.0, 11), _a(1010.0, 10), drop=True)
+    assert "残差の増加 +1.00%" in v.reason
+    assert reduction(0.0) == 0.0 and reduction(1.0) == pytest.approx(0.5)
 
 
 def test_new_implausible_values_are_rejected_even_if_better() -> None:
