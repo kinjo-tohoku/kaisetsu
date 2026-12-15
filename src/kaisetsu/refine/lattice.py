@@ -223,7 +223,12 @@ def le_bail_recipe(
     各段階で 3 回ずつ更新する。
     """
     r = Recipe("Le Bail 格子定数")
-    if not is_tof:
+    # 装置のプロファイル(幅の桁、非対称)に手を入れるのは「装置の幅も動かす」のときだけ。
+    # 「動かさない」「試料の広がりだけ(装置の幅は固定)」では、校正した装置の値をそのまま使う
+    # (以前はどのモードでも幅の初期値を縮尺し、W = 0.002 のテンプレートが 0.0125 になって返った。
+    # 試料の広がりが装置のガウス幅に吸われ、X, Y は「広がりなし」と出た)
+    tune_instrument = widths == "instrument" and not is_tof
+    if tune_instrument:
         # 放射光のプリセットで高分解能データを読んだときなど、幅の桁が違うと合わない(RA-5)
         r.add("ピーク幅の初期値をデータに合わせる", [f"{hist}:inst:*"], 1, kind="width_start")
     if cell_scan:
@@ -270,7 +275,7 @@ def le_bail_recipe(
         r.add("Kα2 なしを試す", [], 10, kind="kalpha2_trial")
     if position == "auto" and distance != zero:
         r.add("ピーク位置の補正を選ぶ", ["*:cell:*", zero, distance], 10, kind="position_trial")
-    if not is_tof:
+    if tune_instrument:
         # 放射光(λ < 1.2 Å)の鋭いピークは軸発散の非対称が合わないと最強ピークの残差が Rwp を
         # 決める(標準手順と同じ。プリセットで APS 11-BM を読んだ例で Rwp 44% → 下の値。RA-5)
         from kaisetsu.refine.recipe import _is_synchrotron
@@ -404,15 +409,62 @@ def _diagnostics_for_lattice(project: Project, widths: WidthMode) -> list[str]:
             if name in project.params:
                 floor_notes.add(lower_bound_note(name, project.params[name].min))
     notes: list[str] = []
-    floor_hit = False
+    hits = 0
     for note in project.diagnostics():
         if note in floor_notes:
-            floor_hit = True
+            hits += 1
             continue
         notes.append(note)
-    if floor_hit:
+    # X と Y の両方が下限のときだけ「検出されなかった」と言う(片方だけ下限で、もう片方が
+    # 広がりを拾っているのは正常。以前はそのときも「X, Y はテンプレートの値のまま」と出た)
+    if floor_notes and hits == len(floor_notes):
         notes.append(tr("試料由来の広がりは検出されませんでした(X, Y はテンプレートの値のまま)"))
     return notes
+
+
+def _width_mismatch_note(project: Project, widths: WidthMode) -> list[str]:
+    """装置の幅を固定したまま(widths が none / sample)、見かけの幅が 2 倍以上合わないときの案内。
+
+    校正していない装置(プリセット)で鋭いデータを読んだとき、装置の幅を動かさないと合わない
+    (放射光プリセットと APS 11-BM: 「装置の幅も動かす」で Rwp 10%)。黙って幅を書き換える
+    代わりに知らせる。
+    """
+    if widths == "instrument" or not project.histograms:
+        return []
+    from kaisetsu.refine.recipe import _apparent_fwhm, _smooth3
+
+    h = project.histograms[0]
+    if h.is_tof:
+        return []
+    m = h.mask()
+    x = h.data.x[m]
+    if len(x) < 20:
+        return []
+    fo = _apparent_fwhm(x, _smooth3(h.data.y[m]))
+    fc = _apparent_fwhm(x, project.calculate(0).y_calc[m])
+    if fo is None or fc is None:
+        return []
+    ratio = fo / fc
+    if ratio < 0.5:
+        return [
+            tr(
+                "観測のピークは計算より細いです(見かけの幅が {ratio:.2g} 倍)。装置の幅(U, V, W)が"
+                "このデータに合っていません。校正した装置ファイルを使うか、校正していない装置"
+                "(プリセット)なら「ピーク幅」を「装置の幅も動かす」(--widths instrument)に"
+                "してください",
+                ratio=ratio,
+            )
+        ]
+    if ratio > 2.0:
+        return [
+            tr(
+                "観測のピークは計算より広いです(見かけの幅が {ratio:.2g} 倍)。「ピーク幅」を"
+                "「試料の広がりだけ」(--widths sample)か「装置の幅も動かす」(--widths instrument)に"
+                "してください",
+                ratio=ratio,
+            )
+        ]
+    return []
 
 
 def with_wavelength(instrument: CWInstrument | TOFInstrument, wavelength: float) -> CWInstrument:
@@ -523,6 +575,7 @@ def refine_lattice(
                 n: (proj.params[n].value, proj.params[n].esd) for n in pos_names if n in proj.params
             },
             warnings=_correlation_warnings(proj, pos_names)
+            + _width_mismatch_note(proj, widths)
             + _diagnostics_for_lattice(proj, widths),
             elapsed=time.perf_counter() - t0,
             project=proj if keep_project else None,

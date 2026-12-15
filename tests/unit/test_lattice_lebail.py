@@ -203,6 +203,48 @@ def test_recipe_position_and_width_choices() -> None:
     r3 = le_bail_recipe("h0", position="distance", is_tof=True, widths="none")
     # TOF には幅の初期値合わせと非対称の段は無い
     assert "h0:inst:zero" in step(r3, "格子定数とピーク位置").patterns and len(r3.steps) == 4
+    # 装置のプロファイルに手を入れる段(幅の初期値合わせ、非対称)は「装置の幅も動かす」のときだけ
+    for mode in ("none", "sample"):
+        kinds = [s.kind for s in le_bail_recipe("h0", widths=mode).steps]  # type: ignore[arg-type]
+        names = [s.name for s in le_bail_recipe("h0", widths=mode).steps]  # type: ignore[arg-type]
+        assert "width_start" not in kinds and "非対称(放射光)" not in names
+
+
+def test_fixed_instrument_widths_are_not_rescaled() -> None:
+    """「動かさない」「試料の広がりだけ」では、校正した装置の幅(U, V, W)を書き換えない。
+
+    以前はどのモードでも「ピーク幅の初期値をデータに合わせる」段が入り、鋭い装置テンプレートで
+    幅の広い試料を読むと W が 6 倍になって返った(試料の広がりが装置のガウス幅に吸われた)。
+    """
+    template = _instrument()
+    broad = _instrument()
+    broad.y = 0.12  # 試料の広がり(ローレンツ)で幅が 3 倍ほどになったデータ
+    x = np.arange(4.0, 36.0, 0.01)
+    smp = SampleGeometry(kind=GeometryKind.DEBYE_SCHERRER, radius_mm=300.0)
+    bkg = ChebyshevBackground([200.0, -40.0, 10.0], 4.0, 36.0)
+    y = calculate_pattern(x, [PhaseContribution(_ceo2(A_TRUE), scale=1.0)], broad, smp, bkg).y_calc
+    peaks = y - bkg(x)
+    y = np.random.default_rng(1).poisson(bkg(x) + peaks * (2e4 / peaks.max())).astype(float)
+    data = PowderData(x, y, name="broad")
+    for mode in ("none", "sample"):
+        res = refine_lattice(
+            data,
+            [_ceo2(5.411)],
+            _instrument(),
+            smp,
+            position="none",
+            widths=mode,  # type: ignore[arg-type]
+        )
+        assert res.ok and res.project is not None
+        inst = res.project.histograms[0].instrument
+        assert isinstance(inst, CWInstrument)
+        assert (inst.u, inst.v, inst.w) == (template.u, template.v, template.w)
+        hint = [w for w in res.warnings if "観測のピークは計算より広い" in w]
+        if mode == "none":
+            assert (inst.x, inst.y) == (template.x, template.y) and hint
+        else:
+            assert inst.y > 2 * template.y and not hint  # 広がりは Y が拾う
+            assert not any("検出されませんでした" in w for w in res.warnings)
 
 
 @pytest.mark.slow
