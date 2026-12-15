@@ -10,7 +10,7 @@ import pytest
 pytest.importorskip("PySide6")
 
 from kaisetsu.api import CWInstrument, Project, Radiation, SampleGeometry, Structure
-from kaisetsu.gui.plot_widget import PatternPlot, ReflectionHit
+from kaisetsu.gui.plot_widget import DIFF_OFFSET, PatternPlot, ReflectionHit
 from kaisetsu.io import read_powder_data
 
 WIDTHS = {"u": 0.004, "v": -0.003, "w": 0.004, "x": 0.02, "y": 0.02}
@@ -115,3 +115,31 @@ def test_clear_calc_drops_reflections(pbso4_plot: tuple[PatternPlot, Project]) -
     assert plot.reflections_near(x, 0.02)
     plot.clear_calc()
     assert plot.reflections_near(x, 0.02) == []
+
+
+def test_first_view_shows_the_difference_curve_and_ticks(
+    pbso4_plot: tuple[PatternPlot, Project],
+) -> None:
+    """読み込んだ直後の縦の範囲に、差の曲線を描く高さとティックが入っている。
+
+    以前は観測値だけで範囲を決めていて、差の曲線とティックが図の下端より下になった。
+    """
+    plot, _proj = pbso4_plot
+    lo, hi = plot.plot.getPlotItem().getViewBox().targetRange()[1]
+    ymax = float(plot._y.max())
+    assert lo < -DIFF_OFFSET * ymax < 0.0 < ymax <= hi
+    assert plot._ticks
+    for item in plot._ticks:
+        _x, y = item.getData()
+        assert lo < float(np.min(y))
+
+
+def test_redrawing_the_same_data_keeps_the_vertical_zoom(
+    pbso4_plot: tuple[PatternPlot, Project],
+) -> None:
+    """同じデータの描き直しでは、利用者が決めた縦の範囲を変えない。"""
+    plot, proj = pbso4_plot
+    vb = plot.plot.getPlotItem().getViewBox()
+    vb.setYRange(100.0, 2000.0, padding=0)
+    plot.set_data(proj.histograms[0].data, 1.5406)
+    assert vb.targetRange()[1] == pytest.approx([100.0, 2000.0])

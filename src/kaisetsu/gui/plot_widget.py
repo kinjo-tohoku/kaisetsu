@@ -21,6 +21,11 @@ from kaisetsu.pdf.data import PDFData
 pg.setConfigOptions(antialias=False, background="w", foreground="k")
 
 _TICK_COLORS = ["#2ca02c", "#9467bd", "#ff7f0e", "#17becf", "#8c564b"]
+#: 差の曲線を描く高さ。最大強度のこの割合だけ 0 より下(ティックはその 0.55 倍の高さから並べる)
+DIFF_OFFSET = 0.12
+#: 初めて表示するときの縦の範囲の下端(最大強度に対する割合で 0 より下)。差の曲線と、その下に
+#: 振れる残差が見えるところまで
+VIEW_BOTTOM = 0.20
 
 
 def export_plot_image(plot: pg.PlotWidget, path: str | Path, width: int = 1600) -> Path:
@@ -268,7 +273,26 @@ class PatternPlot(QWidget):
         # 戻った(レビュー 2026-12-12 GM-9)
         if data is not self._last_data:
             self.plot.autoRange()
+            self._show_difference_row()
         self._last_data = data
+
+    def _show_difference_row(self) -> None:
+        """縦の範囲を、差の曲線とティックを描く高さ(0 より下)まで広げる。
+
+        autoRange() は観測値だけを見て範囲を決める(計算の前に呼ぶ)。そのままだと差の曲線と
+        ティックが図の下端より下になり、利用者が自分で縮小するまで見えなかった(合っていない
+        ところの山の先だけが下から出ていた)。
+        """
+        if not self._y.size:
+            return
+        ymax = float(np.nanmax(self._y))
+        if not math.isfinite(ymax) or ymax <= 0:
+            return
+        vb = self.plot.getPlotItem().getViewBox()
+        lo, hi = vb.targetRange()[1]
+        bottom = -VIEW_BOTTOM * ymax
+        if lo > bottom:
+            vb.setYRange(bottom, hi, padding=0)
 
     def clear_calc(self) -> None:
         self._ycalc = None
@@ -301,7 +325,7 @@ class PatternPlot(QWidget):
         self._calc.setData(result.x, result.y_calc)
         self._bkg.setData(result.x, result.y_background)
         ymax = float(np.nanmax(self._y)) if self._y.size else float(np.nanmax(result.y_calc))
-        offset = -0.12 * ymax
+        offset = -DIFF_OFFSET * ymax
         if self._y.size == result.x.size:
             diff = self._y - result.y_calc
             if mask is not None:
@@ -476,7 +500,7 @@ class PatternPlot(QWidget):
         self._bkg.setData(x, y_bkg)
         if self._y.size == x.size:
             ymax = float(np.nanmax(self._y)) if self._y.size else 1.0
-            self._diff.setData(x, self._y - y_calc - 0.12 * ymax)
+            self._diff.setData(x, self._y - y_calc - DIFF_OFFSET * ymax)
 
     def export_image(self, path: str | Path) -> Path:
         return export_plot_image(self.plot, path)
