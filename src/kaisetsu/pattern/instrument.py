@@ -331,6 +331,10 @@ def read_instprm_lines(path: str | Path, bank: int = 1) -> dict[str, str]:
     banks = read_instprm_banks(path)
     if not banks:
         return {}
+    if len(banks) == 1:
+        # 1 バンク分のファイル(バンクごとに別のファイルで配られる形)は、データのバンク番号に
+        # よらずそれを使う(バンク 3 のデータにバンク 3 用の 1 バンクのファイルを読むと断っていた)
+        return banks[0]
     if not 1 <= bank <= len(banks):
         raise ValueError(
             tr(
