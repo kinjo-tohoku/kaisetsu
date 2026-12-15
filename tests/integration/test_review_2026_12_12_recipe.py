@@ -170,3 +170,28 @@ def test_width_start_rescales_widths_far_from_the_data() -> None:
     fc = _apparent_fwhm(h.data.x[m], p.calculate(0).y_calc[m])
     assert fo is not None and fc is not None and 0.5 <= fo / fc <= 2.0
     assert any("縮尺しました" in line for line in p.log)
+
+
+@pytest.mark.parametrize("center", [30.0, 44.0])
+def test_width_start_is_not_fooled_by_a_tall_amorphous_hump(center: float) -> None:
+    """最強ピークより高い非晶質のこぶ(ガラスの試料板など)があっても、こぶの幅を測って幅を広げない。
+
+    以前はパターン全体の底から半値を取っていたので、こぶの幅(数度)を「観測の幅」とみなして
+    U, V, W を数百倍にし、合わないまま終わった(こぶが反射の無い所にあっても、最強の反射の下に
+    あっても)。
+    """
+    from kaisetsu.refine.recipe import Recipe, _apparent_fwhm
+
+    clean = _kalpha1_only_ni(end=90.0)
+    hump = 2.0 * float(clean.y.max()) * np.exp(-0.5 * ((clean.x - center) / 4.0) ** 2)
+    data = PowderData(
+        clean.x, np.random.default_rng(5).poisson(clean.y + hump).astype(float), name="syn"
+    )
+    sharp = _apparent_fwhm(clean.x, clean.y)
+    assert sharp is not None and sharp < 0.2
+    assert _apparent_fwhm(data.x, data.y) == pytest.approx(sharp, rel=0.3)  # こぶではなく反射の幅
+    p = _project(data)
+    before = {k: p.params[f"h0:inst:{k}"].value for k in "uvwxy"}
+    Recipe("t", [Step("幅", ("h0:inst:*",), 1, kind="width_start")]).run(p, reset=False)
+    assert {k: p.params[f"h0:inst:{k}"].value for k in "uvwxy"} == before
+    assert not any("縮尺しました" in line for line in p.log)
