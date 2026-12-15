@@ -238,6 +238,8 @@ T: dict[str, str] = {
     "{name}: Rwp = {rwp:.3f}%  χ² = {chi2:.3f}  {n} 点": "{name}: Rwp = {rwp:.3f}%  χ² = {chi2:.3f}  {n} points",
     "{cell} と {position} の相関が {rho:+.3f} です。反射が少ないか 2θ 範囲が狭いので、位置の補正は標準試料で校正した値に固定するのが安全です": "The correlation between {cell} and {position} is {rho:+.3f}. With few reflections or a narrow 2θ range, it is safer to fix the position correction at a value calibrated with a standard sample",
     "試料由来の広がりは検出されませんでした(X, Y はテンプレートの値のまま)": "No sample broadening was detected (X and Y remain at the template values)",
+    "観測のピークは計算より細いです(見かけの幅が {ratio:.2g} 倍)。装置の幅(U, V, W)がこのデータに合っていません。校正した装置ファイルを使うか、校正していない装置(プリセット)なら「ピーク幅」を「装置の幅も動かす」(--widths instrument)にしてください": 'The observed peaks are narrower than the calculated ones (apparent width ×{ratio:.2g}). The instrument widths (U, V, W) do not fit this data. Use a calibrated instrument file, or, for an uncalibrated instrument (a preset), set "Peak width" to "Also refine instrument widths" (--widths instrument)',
+    "観測のピークは計算より広いです(見かけの幅が {ratio:.2g} 倍)。「ピーク幅」を「試料の広がりだけ」(--widths sample)か「装置の幅も動かす」(--widths instrument)にしてください": 'The observed peaks are broader than the calculated ones (apparent width ×{ratio:.2g}). Set "Peak width" to "Sample broadening only" (--widths sample) or "Also refine instrument widths" (--widths instrument)',
     "TOF の装置には波長の指定はありません(TOF は飛行時間で測るので)": "A wavelength cannot be set for a TOF instrument (TOF measures the time of flight)",
     "波長は正でなければなりません: {wavelength}": "The wavelength must be positive: {wavelength}",
     "相(CIF)がありません": "No phase (CIF) given",
