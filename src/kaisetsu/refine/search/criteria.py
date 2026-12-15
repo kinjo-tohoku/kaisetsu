@@ -41,6 +41,16 @@ MIN_DOF = 10.0
 PRACTICAL_GAIN = 0.03
 
 
+def reduction(gain: float) -> float:
+    """相対改善 (前 − 後) / 後 を、前の残差に対する減りの割合 (前 − 後) / 前 に直す(表示用)。
+
+    検定は (前 − 後) / 後 で比べるが(F 統計量の形)、そのまま「残差 x% 減」と出すと、大きく
+    良くなったときに 100% を超える(Rwp 7.80 → 4.29% で 231%。前に対する減りは 70%)。単調な
+    換算なので、改善と基準の両方をこれで直しても大小は変わらない。
+    """
+    return gain / (1.0 + gain) if gain > -1.0 else gain
+
+
 def f_critical(b: int, dof: float, alpha: float = ALPHA) -> float:
     """F 分布の上側 α 点 F(b, dof; α)。"""
     from scipy.stats import f
@@ -102,41 +112,41 @@ def judge(
         if gain >= need:
             reason = tr(
                 "有意に改善(残差 {gain:.2f}% 減、必要 {need:.2f}%)",
-                gain=100 * gain,
-                need=100 * need,
+                gain=100 * reduction(gain),
+                need=100 * reduction(need),
             )
             return Verdict(True, reason, resolved, gain)
         if need_stat >= PRACTICAL_GAIN * b:
             reason = tr(
-                "改善が足りない(残差 {gain:+.2f}%、有意の基準 {need:.2f}%)",
-                gain=100 * gain,
-                need=100 * need,
+                "改善が足りない(残差の減少 {gain:+.2f}%、有意の基準 {need:.2f}%)",
+                gain=100 * reduction(gain),
+                need=100 * reduction(need),
             )
         else:
             reason = tr(
-                "改善が足りない(残差 {gain:+.2f}%、実用上の下限の基準 {need:.2f}%)",
-                gain=100 * gain,
-                need=100 * need,
+                "改善が足りない(残差の減少 {gain:+.2f}%、実用上の下限の基準 {need:.2f}%)",
+                gain=100 * reduction(gain),
+                need=100 * reduction(need),
             )
         return Verdict(False, reason, resolved, gain)
     if b == 0:
         if gain >= SAME_SIZE_GAIN or (resolved > 0 and gain > -SAME_SIZE_GAIN):
-            reason = tr("良くなった(残差 {gain:.2f}% 減)", gain=100 * gain)
+            reason = tr("良くなった(残差 {gain:.2f}% 減)", gain=100 * reduction(gain))
             return Verdict(True, reason, resolved, gain)
-        reason = tr("良くならない(残差 {gain:+.2f}%)", gain=100 * gain)
+        reason = tr("良くならない(残差の減少 {gain:+.2f}%)", gain=100 * reduction(gain))
         return Verdict(False, reason, resolved, gain)
     loss = -gain * after.ssq / before.ssq  # = (after − before) / before
     if drop:
         _stat, keep = thresholds(after, before, -b, alpha)
         if loss < keep:
             reason = tr(
-                "やめても有意に悪くならない(残差 {loss:+.2f}%、足すなら要る改善 {need:.2f}%)",
+                "やめても有意に悪くならない(残差の増加 {loss:+.2f}%、足すなら要る改善 {need:.2f}%)",
                 loss=100 * loss,
                 need=100 * keep,
             )
             return Verdict(True, reason, resolved, gain)
         reason = tr(
-            "やめると悪くなる(残差 {loss:+.2f}%、足すなら要る改善 {need:.2f}%)",
+            "やめると悪くなる(残差の増加 {loss:+.2f}%、足すなら要る改善 {need:.2f}%)",
             loss=100 * loss,
             need=100 * keep,
         )
@@ -144,12 +154,12 @@ def judge(
     need = f_critical(-b, dof, alpha) * (-b) / dof
     if resolved > 0 and loss < need:
         reason = tr(
-            "変数を減らしても有意に悪くならず、問題が {n} つ解けた(残差 {loss:+.2f}%)",
+            "変数を減らしても有意に悪くならず、問題が {n} つ解けた(残差の増加 {loss:+.2f}%)",
             n=resolved,
             loss=100 * loss,
         )
         return Verdict(True, reason, resolved, gain)
     if resolved == 0:
         return Verdict(False, tr("変数を減らしても解ける問題が無い"), resolved, gain)
-    reason = tr("減らすと有意に悪くなる(残差 {loss:+.2f}%)", loss=100 * loss)
+    reason = tr("減らすと有意に悪くなる(残差の増加 {loss:+.2f}%)", loss=100 * loss)
     return Verdict(False, reason, resolved, gain)
