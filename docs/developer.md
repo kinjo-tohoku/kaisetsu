@@ -1,0 +1,131 @@
+# 開発者向けの説明
+
+コマンドラインと Python からの使い方、ソースからの動かし方をまとめる。画面からの使い方は
+[はじめに](user-guide/getting-started.md)、計画と設計は [ROADMAP](ROADMAP.md)。
+
+## 現在の状態
+
+- Phase 0(基盤)、Phase 1(結晶学コア: 格子・空間群・CIF・散乱因子・反射生成・構造因子)、
+  Phase 2(パターン計算: TCH pseudo-Voigt、FCJ 非対称、Kα 二重線、LP・選択配向・吸収・試料変位、
+  Chebyshev 背景、GSAS/Bruker/Rigaku/PANalytical リーダー)、Phase 3(精密化エンジン: パラメータと対称拘束、
+  最小二乗、R 因子、Le Bail、Pawley、レシピ、プロジェクトファイル、スクリプト API)、
+  Phase 4(日本語 GUI)、Phase 5(PDF: I(Q)→G(r) 変換と PDFfit2 相当の実空間フィット)、
+  Phase 6(MEM 電子密度・核密度、MPF、VESTA 出力)が完了。TOF 中性子(GSAS 型プロファイル、POWGEN データで検証)も使える。
+- 外部ソフトとの突き合わせ: GSAS-II 5.7.4(Rietveld)
+  [Phase 1](validation/phase1_structure_factors.md)、[Phase 2](validation/phase2_pattern.md)、
+  [Phase 3](validation/phase3_refinement.md)、diffpy.pdffit2 1.6.0(PDF)
+  [Phase 5](validation/phase5_pdf.md)、MEM の合成・実データ検証 [Phase 6](validation/phase6_mem.md)
+- 実行例: `uv run python examples/refine_sample_data.py fap|lab6|garnet|nac|ni_pdf`、
+  `uv run python examples/mem_pbso4.py --mpf 2`
+
+## ソースから動かす
+
+```powershell
+uv sync                       # 依存のインストール(GUI の PySide6 / pyqtgraph / matplotlib も入る)
+uv run kaisetsu-gui           # GUI(または uv run python -m kaisetsu.gui)
+uv run kaisetsu-gui --lang en # 英語の表示(zh で中国語。表示 → 言語 でも選べる)
+uv run pytest                 # テスト(GSAS-II 参照値があれば突き合わせも実行)
+uv run ruff check . ; uv run ruff format --check . ; uv run mypy
+uv run python validation/gsas2/run_gsas2.py   # GSAS-II で参照値を再生成(gsas2main が必要)
+./packaging/build_windows.ps1 # PyInstaller + Inno Setup でインストーラと zip を作る(dist/)
+```
+
+Windows のコンソールで日本語が化ける場合は `$env:PYTHONUTF8 = "1"` を設定する。
+GUI の依存(PySide6 / pyqtgraph / matplotlib)だけを足すときは `uv sync --extra gui`。
+
+## コマンドライン
+
+GUI で保存したプロジェクトを端末から精密化できる(インストーラ版は `kaisetsu-cli.exe`、
+Python で入れた場合は `kaisetsu` / `python -m kaisetsu`)。
+
+```
+kaisetsu refine sample.kaisetsu.json --csv pattern.csv --cif refined.cif
+kaisetsu search sample.kaisetsu.json
+kaisetsu lattice map_*.xy --cif CeO2.cif --preset synchrotron --csv cells.csv
+kaisetsu sequence start.kaisetsu.json T*.xy --csv seq.csv
+kaisetsu --help
+```
+
+`--lang en` / `--lang zh`(または環境変数 `KAISETSU_LANG`)で、ログ・注意・要約が英語・中国語になる
+(書き出す CSV の列名は言語によらず同じ)。
+
+## スクリプト例(Rietveld 精密化)
+
+```python
+from kaisetsu.api import (
+    CWInstrument,
+    Project,
+    Radiation,
+    SampleGeometry,
+    Structure,
+    read_powder_data,
+)
+from kaisetsu.refine.recipe import standard_recipe
+
+st = Structure.from_cif("data/public/pbso4/PbSO4-Wyckoff.cif")
+data = read_powder_data("data/public/pbso4/PBSO4.XRA")  # GSAS 形式 / xy / xye
+inst = CWInstrument(
+    Radiation.xray(1.5405, 1.5443, 0.5), w=0.003, s_l=0.01, h_l=0.01, polarization=0.7
+)
+
+proj = Project("PbSO4")
+proj.add_phase(st, name="PbSO4")
+proj.add_histogram(data, inst, SampleGeometry(), n_background=6)
+standard_recipe("PbSO4", "h0").run(proj)  # スケール/背景 → 格子 → 幅 → 座標 → U_iso
+print(proj.summary())  # Rwp, χ², R_Bragg, パラメータと esd
+
+# 個別に動かす場合
+proj.vary("PbSO4:O3:*", "h0:inst:sh_l")
+proj.refine()
+```
+
+パラメータ名は `相:cell:a`、`相:サイト:x|y|z|occ|uiso`、`h0:inst:zero|u|v|w|x|y|sh_l`、
+`h0:bkg:0..`、`h0:相:scale|md_r|size|strain` の形で、glob(`*`)で選べる。
+特殊位置の座標拘束(例 y = x、y = 1/4 固定)と晶系による格子定数拘束は自動で付く。
+
+## スクリプト例(PDF フィットと MEM)
+
+```python
+from kaisetsu.api import Project, Structure, mem_from_project, pdf_recipe, read_pdf_data
+from kaisetsu.mem import write_ccp4
+
+# PDF: Ni の G(r) を PDFfit2 と同じ定式化でフィット
+proj = Project("Ni PDF")
+proj.add_phase(Structure.from_cif("data/public/pdf/Ni.cif"), name="Ni")
+proj.add_pdf(read_pdf_data("data/public/pdf/Ni-xray.gr"), "xray", qdamp=0.06, r_min=1.5, r_max=20)
+pdf_recipe("Ni", "g0").run(proj)  # スケール → 格子 → U と δ2 → Q_damp → 座標 → 最終
+print(proj.summary())  # Rw ≈ 7.1%、a = 3.5316 Å
+
+# MEM: Rietveld 済みのプロジェクト(上の PbSO4)から電子密度
+mem = mem_from_project(proj_rietveld, hist=0, phase="PbSO4", grid=(64, 40, 54))
+print(mem.chi2, mem.maxima(5))  # C ≈ 1、極大は Pb の位置
+write_ccp4(mem.density, mem.lattice, mem.spacegroup, "pbso4_mem.ccp4")  # VESTA で開く
+```
+
+## GUI でできること
+
+「データ → はじめての精密化(ウィザード)」で、回折データ・CIF・装置プリセットを選ぶだけで
+標準の手順(スケールと背景 → 格子定数 → ピーク幅 → 原子座標 → 変位パラメータ)を実行できる。
+パラメータ表では精密化する量をチェックで選び、F9 で精密化、F5 で再計算、Esc で中止。
+PDF データの読み込みと標準手順、I(Q) → G(r) の変換、MEM(断面表示、VESTA への書き出し、MPF)、
+相の設定(Le Bail / Pawley、選択配向軸、球面調和関数の集合組織、異方性 U、Stephens 異方的歪み、
+一軸異方的サイズ)、構造の 3D 表示、χ² の推移、図の PNG/SVG 保存も GUI から使える。
+
+## README の動画を作り直す
+
+README の先頭の動画(`docs/images/demo_*.gif`)は、`tools/make_demo.py` がウィザードを付属の
+サンプルで実際に走らせ、画面を 1 コマずつ撮って作る(窓は画面に出ない)。図・ログ・χ² の推移は
+アプリが描いたもので、下の帯(いまの段階と Rwp)だけをスクリプトが足す。画面の見た目を変えたら
+撮り直す。
+
+```powershell
+uv run python tools/make_demo.py --lang ja        # docs/images/demo_ja.gif
+uv run python tools/make_demo.py --lang en
+uv run python tools/make_demo.py --lang zh
+uv run python tools/make_demo.py --lang ja --mp4  # ffmpeg があれば dist/demo/demo_ja.mp4 も
+```
+
+## ライセンス
+
+MIT([LICENSE](../LICENSE))。依存ライブラリはすべて商用利用可能なライセンス(BSD / MIT / MPL / LGPL / PSF)の
+ものに限定している。散乱因子テーブルは cctbx(BSD-3)から出典を明記して取り込んだ(`tools/gen_scattering_tables.py`)。
