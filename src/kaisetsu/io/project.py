@@ -25,6 +25,7 @@ import json
 import logging
 import math
 import os
+import re
 from collections.abc import Callable
 from dataclasses import asdict, fields
 from pathlib import Path
@@ -571,9 +572,20 @@ def _previous_arrays_file(p: Path) -> Path | None:
             old = json.load(f)
     except (OSError, ValueError):
         return None
-    if isinstance(old, dict) and isinstance(old.get("arrays_file"), str) and old["arrays_file"]:
-        return p.with_name(Path(old["arrays_file"]).name)
+    name = old.get("arrays_file") if isinstance(old, dict) else None
+    # このプロジェクトの世代の名前(<プロジェクト名>.<16 進 12 桁>.npz)のときだけ。保存のあとで
+    # 消すファイルなので、JSON に書かれた名前をそのまま信じない(壊れた・細工されたファイルで
+    # "arrays_file": "thesis.docx" なら同じフォルダの別のファイルを、自分の名前なら保存した
+    # ばかりのプロジェクトを消していた)。名前を変えて複製したプロジェクトの元の .npz も消さない
+    if isinstance(name, str) and _is_generation_name(p, name):
+        return p.with_name(name)
     return None
+
+
+def _is_generation_name(p: Path, name: str) -> bool:
+    """name が p のプロジェクトの世代の .npz の名前か(`_arrays_file_name` の形)。"""
+    pattern = re.escape(_npz_path(p).stem) + r"\.[0-9a-f]{12}\.npz"
+    return re.fullmatch(pattern, name) is not None
 
 
 def _npz_path(p: Path) -> Path:

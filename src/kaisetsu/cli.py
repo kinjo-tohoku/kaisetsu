@@ -96,18 +96,19 @@ def _save_outputs(project: object, args: argparse.Namespace) -> None:
 
             p = write_pdf_csv(project, args.hist, args.csv)
             print(tr("計算 G(r): {path}", path=p))
-    if (args.reflections or args.unexplained) and not project.histograms:
+    has_pattern = bool(project.histograms)
+    if (args.reflections or args.unexplained) and not has_pattern:
+        # この 2 つだけを飛ばす(以前はここで戻り、後ろの --cif も黙って書き出さなかった)
         print(
             tr(
                 "注意: {note}",
                 note=tr("粉末パターンが無いので、反射リストと説明できないピークは書き出しません"),
             )
         )
-        return
-    if args.reflections:
+    if args.reflections and has_pattern:
         p = write_reflections_csv(project, args.hist, args.reflections)
         print(tr("反射リスト: {path}", path=p))
-    if args.unexplained:
+    if args.unexplained and has_pattern:
         p = write_unexplained_peaks_csv(project, args.unexplained, args.hist)
         n = max(len(p.read_text(encoding="utf-8").splitlines()) - 1, 0)
         print(tr("説明できないピークの一覧({n} 本): {path}", n=n, path=p))
@@ -300,10 +301,12 @@ def _instrument_from_args(args: argparse.Namespace) -> tuple[object, object]:
 
                 return TOFInstrument.from_instrument_file(p), SampleGeometry()
         inst = CWInstrument.from_instrument_file(p)
-        # .instprm / .prm には試料の形が無い。放射光(λ < 1.2 Å)はキャピラリ、実験室は平板とみなす
-        # (以前は常にキャピラリ。レビュー 2026-12-12 RA-10)
+        # .instprm / .prm には試料の形が無い。放射光(λ < 1.2 Å)と中性子はキャピラリ(円筒)、
+        # 実験室 X 線は平板とみなす(以前は常にキャピラリ。レビュー 2026-12-12 RA-10。中性子を
+        # 平板にすると、位置の補正が試料の前後のずれではなく高さずれの形で合わせられる)
         synchrotron = inst.radiation.is_xray and inst.radiation.wavelength < 1.2
-        kind = GeometryKind.DEBYE_SCHERRER if synchrotron else GeometryKind.BRAGG_BRENTANO
+        capillary = synchrotron or inst.radiation.is_neutron
+        kind = GeometryKind.DEBYE_SCHERRER if capillary else GeometryKind.BRAGG_BRENTANO
         return inst, SampleGeometry(kind=kind)
     if args.preset:
         return instrument_from_preset(args.preset)

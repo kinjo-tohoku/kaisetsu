@@ -93,6 +93,26 @@ def test_external_arrays_switch_generations_atomically(
     assert np.allclose(load_project(path).histograms[0].data.y, y0 + 100.0)
 
 
+@pytest.mark.parametrize("name", ["thesis.docx", "p.kaisetsu.json", "other.0123456789ab.npz"])
+def test_saving_does_not_delete_files_named_in_the_project(tmp_path: Path, name: str) -> None:
+    """上書き保存で消すのは、このプロジェクトの世代の .npz(<名前>.<16 進 12 桁>.npz)だけ。
+
+    以前は JSON の "arrays_file" に書かれた名前のファイルを確かめずに消した(受け取った壊れた
+    プロジェクトで、同じフォルダの別のファイルや、保存したばかりのプロジェクト自身が消えた)。
+    """
+    path = tmp_path / "p.kaisetsu.json"
+    proj = _powder()
+    save_project(proj, path)
+    d = json.loads(path.read_text(encoding="utf-8"))
+    d["arrays_file"] = name
+    path.write_text(json.dumps(d), encoding="utf-8")
+    victim = tmp_path / name
+    if not victim.exists():
+        victim.write_bytes(b"keep me")
+    save_project(proj, path)
+    assert victim.exists() and path.exists()
+
+
 def test_non_project_json_is_rejected_clearly(tmp_path: Path) -> None:
     """RA-10: JSON の配列などを開いたら、わかる言葉で断る(以前は AttributeError)。"""
     bad = tmp_path / "list.json"
@@ -127,6 +147,31 @@ def test_pdf_only_project_uses_pdf_recipe(
     assert "g0" in out and csv.exists()
     refined = load_project(tmp_path / "pdf_refined.kaisetsu.json")
     assert refined.params["Ni:cell:a"].value == pytest.approx(3.53, abs=2e-3)
+    # 反射リストは書けないと知らせるが、CIF は書く(以前は注意のあと CIF も黙って飛ばした)
+    cif, refl = tmp_path / "out.cif", tmp_path / "r.csv"
+    assert main(["calc", str(path), "-q", "--reflections", str(refl), "--cif", str(cif)]) == 0
+    assert "粉末パターンが無いので" in capsys.readouterr().out
+    assert cif.exists() and not refl.exists()
+
+
+def test_lattice_instrument_file_geometry() -> None:
+    """`lattice --inst`: 装置ファイルに試料の形は無い。中性子と放射光は円筒、実験室 X 線は平板。
+
+    RA-10 で「X 線で λ < 1.2 Å だけ円筒」にしたとき、定波長の中性子(D1A の .prm)が平板になった。
+    """
+    from kaisetsu.cli import _instrument_from_args, build_parser
+    from kaisetsu.pattern.instrument import GeometryKind
+
+    data = Path(__file__).resolve().parents[2] / "data" / "public"
+    parser = build_parser()
+
+    def kind(inst_file: Path) -> GeometryKind:
+        args = parser.parse_args(["lattice", "d.xy", "--cif", "a.cif", "--inst", str(inst_file)])
+        return _instrument_from_args(args)[1].kind  # type: ignore[attr-defined]
+
+    assert kind(data / "pbso4" / "inst_d1a.prm") is GeometryKind.DEBYE_SCHERRER  # 中性子
+    assert kind(data / "nac" / "11bm_gsas.prm") is GeometryKind.DEBYE_SCHERRER  # 放射光
+    assert kind(data / "pbso4" / "INST_XRY.PRM") is GeometryKind.BRAGG_BRENTANO  # 実験室 X 線
 
 
 def test_phase_option_limits_cell_scan_and_light_atom_tying() -> None:
