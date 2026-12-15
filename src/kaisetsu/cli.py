@@ -206,7 +206,8 @@ def cmd_refine(args: argparse.Namespace) -> int:
                 args.quiet,
                 tr(
                     "[{step}] 変数 {n}  Rwp = {rwp:.3f}%  χ² = {chi2:.3f}",
-                    step=getattr(step, "name", ""),
+                    # Step.name は ID(日本語)。表示のときに今の言語にする
+                    step=tr(getattr(step, "name", "")),
                     n=len(project.params.free()),
                     rwp=100 * rf.rwp,
                     chi2=rf.chi2,
