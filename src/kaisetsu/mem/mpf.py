@@ -115,7 +115,7 @@ def observed_structure_factors(
     tbl = res.peaks[k]
     # フィット範囲の点だけで分配し、中心が範囲外の反射は計算値 ± 100% にする
     mask = h.mask()
-    inside = reflections_inside(h.data.x, tbl.two_theta, mask)
+    inside = reflections_inside(h.data.x, tbl.two_theta, h.range_mask())
     i_obs = partition_intensities(
         h.data.y,
         res.y_calc,

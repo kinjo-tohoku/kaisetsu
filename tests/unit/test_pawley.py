@@ -120,6 +120,38 @@ def test_pawley_refinement_recovers_cell_and_intensities() -> None:
     assert len(rep.hkl) == len(hkl)
 
 
+def test_zero_count_point_at_the_center_does_not_put_a_reflection_outside() -> None:
+    """反射の中心に最も近い点の計数が 0(重み 0)でも、その反射は範囲内として解く。
+
+    以前は「中心に近い点がフィットに使われているか」で範囲内を決めていたので、光子計数型検出器の
+    短時間測定などで中心の点が 0 だった反射は Pawley で解かれず(初期の強度のまま)、反射の表でも
+    観測なしになった。
+    """
+    data, inst, st = _synthetic()
+    clean = Project("clean")
+    clean.add_phase(st.copy(), name="rutile")
+    clean.add_histogram(data, inst, SampleGeometry(), n_background=3)
+    clean.start_pawley("rutile", from_structure=False)
+    clean.vary("h0:bkg:*")
+    clean.refine(max_cycles=5)
+    ref = clean.reflection_report(0, "rutile")
+    k = int(np.argmax(np.where(ref.two_theta < 89.0, ref.i_obs, 0.0)))  # いちばん強い反射
+    y = data.y.copy()
+    y[int(np.argmin(np.abs(data.x - ref.two_theta[k])))] = 0.0  # その中心の 1 点だけ計数 0
+    proj = Project("zero")
+    proj.add_phase(st.copy(), name="rutile")
+    h = proj.add_histogram(PowderData(data.x, y, name="z"), inst, SampleGeometry(), n_background=3)
+    assert int((h.range_mask() & ~h.mask()).sum()) == 1
+    proj.start_pawley("rutile", from_structure=False)
+    proj.vary("h0:bkg:*")
+    proj.refine(max_cycles=5)
+    rep = proj.reflection_report(0, "rutile")
+    assert bool(rep.observed[k])
+    assert rep.i_obs[k] == pytest.approx(ref.i_obs[k], rel=0.05)
+    _hkl, f2, sig = proj.pawley_structure_factors(0, "rutile")
+    assert np.isfinite(sig[k]) and f2[k] > 0
+
+
 def test_pawley_roundtrip_flags(tmp_path) -> None:  # type: ignore[no-untyped-def]
     from kaisetsu.io.project import load_project, save_project
 

@@ -376,13 +376,23 @@ class HistogramEntry:
         """除外領域を設定する(逆順は直し、空・重なり・隣接は 1 つにまとめる)。"""
         self.excluded = merge_ranges(ranges)
 
-    def mask(self) -> BoolArray:
+    def range_mask(self) -> BoolArray:
+        """フィット範囲(x_min〜x_max、除外領域の外)の点。重みは見ない。
+
+        反射の中心が範囲の中かどうかはこれで決める。`mask` を使うと、中心に最も近い点がたまたま
+        計数 0(Poisson の重み 0)だった弱い反射が「範囲外」になり、Pawley で解かれず、
+        R_Bragg からも外れた。
+        """
         x = self.data.x
-        assert self.data.weight is not None
-        m = (x >= self.x_min) & (x <= self.x_max) & (self.data.weight > 0)
+        m = (x >= self.x_min) & (x <= self.x_max)
         for lo, hi in self.excluded:
             m &= ~((x >= lo) & (x <= hi))
-        return m
+        return np.asarray(m)
+
+    def mask(self) -> BoolArray:
+        """フィットに使う点(フィット範囲の中で、重みが正)。"""
+        assert self.data.weight is not None
+        return np.asarray(self.range_mask() & (self.data.weight > 0))
 
     @property
     def is_tof(self) -> bool:
@@ -1714,7 +1724,7 @@ class Project:
         insides: list[npt.NDArray[np.bool_]] = []
         for k in idx:
             tbl = res.peaks[k]
-            inside = reflections_inside(h.data.x, tbl.two_theta, mask)
+            inside = reflections_inside(h.data.x, tbl.two_theta, h.range_mask())
             insides.append(inside)
             windows.extend(tbl.windows())
             for (i0, i1), c, it, ok in zip(
@@ -1777,7 +1787,7 @@ class Project:
         tbl = res.peaks[k]
         assert h.data.weight is not None
         mask = h.mask()
-        inside = reflections_inside(h.data.x, tbl.two_theta, mask)
+        inside = reflections_inside(h.data.x, tbl.two_theta, h.range_mask())
         profiles = [
             c / it if ok and it > 0 and len(c) else np.zeros(0)
             for c, it, ok in zip(tbl.contributions, tbl.intensity_total, inside, strict=True)
@@ -2153,7 +2163,7 @@ class Project:
                     if not (ph.le_bail and ph.f2_update):
                         continue
                     tbl = res.peaks[k]
-                    inside = reflections_inside(h.data.x, tbl.two_theta, mask)
+                    inside = reflections_inside(h.data.x, tbl.two_theta, h.range_mask())
                     i_obs = partition_intensities(
                         h.data.y,
                         res.y_calc,
@@ -2263,7 +2273,7 @@ class Project:
         k = names.index(pname)
         tbl = res.peaks[k]
         mask = h.mask()
-        inside = reflections_inside(h.data.x, tbl.two_theta, mask)
+        inside = reflections_inside(h.data.x, tbl.two_theta, h.range_mask())
         i_obs = partition_intensities(
             h.data.y,
             res.y_calc,
