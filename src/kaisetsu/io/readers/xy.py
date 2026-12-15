@@ -173,9 +173,22 @@ def parse_header_counts(text: str, name: str, path: str = "") -> PowderData | No
     return PowderData(x, y, w, name=name, metadata=meta)
 
 
+def _leading_numbers(tokens: list[str]) -> int:
+    """先頭から続く、数として読める欄の数。"""
+    n = 0
+    for t in tokens:
+        try:
+            float(t)
+        except ValueError:
+            break
+        n += 1
+    return n
+
+
 def _tokens(line: str, thousands: bool) -> list[str]:
+    plain = [t for t in _SPLIT.split(line) if t]
     if not thousands:
-        return [t for t in _SPLIT.split(line) if t]
+        return plain
     out: list[str] = []
     for part in _SPLIT_NO_COMMA.split(line):
         if not part:
@@ -184,6 +197,10 @@ def _tokens(line: str, thousands: bool) -> list[str]:
             out.append(part.replace(",", ""))
         else:
             out.extend(t for t in part.split(",") if t)
+    # 千の位と読むと数が 1 つしか残らない行は、カンマが列の区切り(CSV の「10,128」は 2θ = 10、
+    # 強度 128。10128 の 1 列と読むと、角度が整数の行だけが黙って抜けた)
+    if _leading_numbers(out) < 2 <= _leading_numbers(plain):
+        return plain
     return out
 
 
