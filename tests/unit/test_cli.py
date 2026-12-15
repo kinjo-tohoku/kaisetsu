@@ -111,6 +111,22 @@ def test_refine_standard_recipe(tmp_path: Path, capsys: pytest.CaptureFixture[st
     assert rwp < 25.0
 
 
+def test_refine_progress_uses_the_display_language(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """経過の段階名も表示の言語で出す(英語・中国語でも「[スケールと背景]」と日本語のままだった)。"""
+    pf = _project_file(tmp_path)
+    code = main(
+        ["--lang", "en", "refine", str(pf), "--cycles", "3", "--no-coordinates", "--no-adp",
+         "--no-cell-scan", "--no-kalpha2-trial", "--no-humps",
+         "--out", str(tmp_path / "en.kaisetsu.json")]
+    )  # fmt: skip
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "[Scale and background]" in out and "[Final (all parameters)]" in out
+    assert "[スケールと背景]" not in out and "[最終(全パラメータ)]" not in out
+
+
 def test_refine_unconverged_is_reported_even_when_quiet(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
