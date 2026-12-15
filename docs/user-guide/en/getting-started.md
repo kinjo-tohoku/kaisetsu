@@ -106,8 +106,9 @@ second data set or phase to refine together).
 [Displacement parameters]                32 variables  Rwp = 9.9%   χ² = 4.0
 ```
 
-The first stage, "Match initial peak widths to the data", compares the apparent width of the highest
-peak in the data and in the calculation, and rescales all width parameters if they differ by more than a
+The first stage, "Match initial peak widths to the data", compares the apparent width of the most
+prominent peak (the one standing out most from its surroundings; broad amorphous humps do not count)
+in the data and in the calculation, and rescales all width parameters if they differ by more than a
 factor of 2 (for example when high-resolution data are read with the synchrotron preset; nothing is changed
 within a factor of 2). The next stage, "Scan initial lattice parameters", varies the lattice parameters
 from the CIF in fine steps over ±1% (the step is the peak width at the high-angle end) and starts from the
@@ -452,7 +453,10 @@ Points to watch with data integrated from synchrotron area detectors:
   refined. With few reflections or a narrow 2θ range it correlates with the lattice parameters and neither is
   determined; the notes then say so.
 - "Peak widths" refines only the sample broadening (Lorentzian components X, Y) by default and keeps the
-  instrumental U, V, W of the template. For an uncalibrated instrument choose "Also refine instrument widths".
+  instrumental U, V, W of the template. For an uncalibrated instrument choose "Also refine instrument widths"
+  (the stage that matches the initial widths to the data and the asymmetry refinement for synchrotron data
+  are included only in this mode). If the instrument widths are kept fixed and the apparent width is off by
+  more than a factor of 2, a note tells you so.
 - .chi and .xy files from Fit2D / Dioptas / pyFAI are read directly. If the intensities are normalised and not
   counts, the absolute esd values cannot be trusted (they are rescaled with χ², so relative values can be used).
 
