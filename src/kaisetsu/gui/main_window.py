@@ -123,6 +123,8 @@ class MainWindow(QMainWindow):
         self._undo_values: UndoState | None = None
         #: 保存していない変更があるか(閉じるとき・別のプロジェクトを開くときに確認する)
         self._dirty = False
+        #: 更新のための終了を決めた直後(続く closeEvent では未保存の確認を聞き直さない)
+        self._quit_confirmed = False
         #: 精密化の実行中(モデルを変える操作は全部止める)
         self._running = False
         #: 実行中に閉じる操作がされた(中止を待ってから閉じる)
@@ -1746,7 +1748,9 @@ class MainWindow(QMainWindow):
         self._after_restore()
 
     def _after_restore(self) -> None:
-        self.param_model.refresh()
+        # 戻すときにハンプが変わると Project がパラメータ集合を作り直す(UndoState.restore)。
+        # 表に今の集合を渡し直す(refresh だけだと古い集合を表示し続け、編集が効かない)
+        self._refresh_params()
         self._refresh_plot()
         self._refresh_structure()
         if self.project.phases and (self.project.histograms or self.project.pdf_datasets):
@@ -2077,12 +2081,19 @@ class MainWindow(QMainWindow):
         """更新のための終了の確認。決めたら、続く closeEvent で同じことを聞き直さない。
 
         「保存しない」を選んでも未保存の印が残り、インストーラの起動前に 2 回聞いていた
-        (レビュー 2026-12-12 GD-10 / GM-7)。
+        (レビュー 2026-12-12 GD-10 / GM-7)。聞き直さないのは、この呼び出しに続けてインストーラを
+        起動して閉じるまでの間だけ(イベントループに戻ったら解く)。未保存の印そのものは消さない:
+        インストーラを起動できなかったときはアプリが動き続けるので、印を消すと、あとで閉じる
+        ときに確認が出ず変更を失う。
         """
         if not self._confirm_discard():
             return False
-        self._set_dirty(False)
+        self._quit_confirmed = True
+        QTimer.singleShot(0, self._forget_quit_confirmed)
         return True
+
+    def _forget_quit_confirmed(self) -> None:
+        self._quit_confirmed = False
 
     def _confirm_discard(self) -> bool:
         """今のプロジェクトを閉じてよいか。未保存の変更があれば 保存する / 保存しない / キャンセル。
@@ -2090,7 +2101,7 @@ class MainWindow(QMainWindow):
         保存していなければ聞かない(保存の直後、開いた直後、空のプロジェクト)。
         「保存する」で保存できなかった(キャンセルした)ときは閉じない。
         """
-        if not self._dirty:
+        if not self._dirty or self._quit_confirmed:
             return True
         box = QMessageBox(self)
         box.setWindowTitle(tr("確認"))

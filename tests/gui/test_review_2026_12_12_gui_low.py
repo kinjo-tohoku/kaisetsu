@@ -67,9 +67,13 @@ def test_hump_count_change_keeps_refined_humps(
 
 
 def test_update_quit_asks_about_unsaved_changes_once(
-    tiny_window: MainWindow, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """GD-10 / GM-7: 更新のための終了で「保存しない」を選んだら、閉じるときに聞き直さない。"""
+    tiny_window: MainWindow, monkeypatch: pytest.MonkeyPatch, qtbot
+) -> None:  # type: ignore[no-untyped-def]
+    """GD-10 / GM-7: 更新のための終了で「保存しない」を選んだら、閉じるときに聞き直さない。
+
+    インストーラを起動できずにアプリが動き続けるときは、未保存の印が残っていて、あとで閉じるときに
+    もう一度聞く(以前は印を消していたので、確認なしで変更を失った)。
+    """
     from PySide6.QtWidgets import QMessageBox
 
     win = tiny_window
@@ -82,7 +86,11 @@ def test_update_quit_asks_about_unsaved_changes_once(
 
     monkeypatch.setattr(MainWindow, "_ask", ask)
     assert win._confirm_quit_for_update()
-    assert win._confirm_discard() and asked == [1]
+    assert win._confirm_discard() and asked == [1]  # 続けて閉じるときは聞き直さない
+    assert win.is_dirty()
+    qtbot.wait(20)  # インストーラの起動に失敗して、警告のあともアプリが動いている
+    assert win.is_dirty()
+    assert win._confirm_discard() and asked == [1, 1]
 
 
 def test_residual_dialog_looks_up_features_by_histogram(tiny_window: MainWindow) -> None:
