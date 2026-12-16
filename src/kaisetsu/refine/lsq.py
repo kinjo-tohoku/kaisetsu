@@ -176,7 +176,8 @@ def refine_least_squares(
     間は固定して残りだけを動かす。scipy の TRF は微分が 0 の変数にも歩を出し、値を上下限まで
     飛ばしたり往復させたりする(構造を精密化した後に相を Le Bail にして精密化すると O の x が
     5.9 になり、Rietveld に戻すと Rwp 138%。disp_x を入れただけで収束しなくなる。レビュー
-    2026-12-12 RC-1)。外した変数は `FitResult.insensitive` に入り、esd は 0 になる。
+    2026-12-12 RC-1)。外した変数は `FitResult.insensitive` に入り、esd は 0 になる。χ² の自由度は
+    データ点数 − (変数の数 − 感度の無い変数の数)。`FitResult.n_params` は感度の無いものも含む数。
     """
     free = params.free()
     if not free:
@@ -187,7 +188,8 @@ def refine_least_squares(
     history: list[float] = []
     t0 = time.perf_counter()
     n_par = len(free)
-    state = {"ssq": float("nan"), "n_data": 0}
+    # n_used: 自由度に数える変数の数(感度の無い変数を外したら、その分を引く)
+    state = {"ssq": float("nan"), "n_data": 0, "n_used": n_par}
 
     def fun(x: FloatArray) -> FloatArray:
         nonlocal n_eval
@@ -210,7 +212,7 @@ def refine_least_squares(
         return r
 
     def reduced_chi2() -> float:
-        dof = max(state["n_data"] - n_par, 1)
+        dof = max(state["n_data"] - state["n_used"], 1)
         return state["ssq"] / dof
 
     def jac(x: FloatArray) -> FloatArray:
@@ -231,6 +233,7 @@ def refine_least_squares(
     norms = np.linalg.norm(j_first, axis=0)
     alive = np.isfinite(norms) & (norms > 0.0)
     dead = [p for p, ok in zip(free, alive, strict=True) if not ok]
+    state["n_used"] = n_par - len(dead)
 
     kwargs: dict[str, Any] = {}
     if "callback" in inspect.signature(least_squares).parameters:
@@ -239,7 +242,7 @@ def refine_least_squares(
             # SciPy のバージョンにより OptimizeResult か x 配列が渡される。
             # どちらでも直近の残差評価(受理された点)から χ²_red を出す。
             if hasattr(intermediate_result, "cost"):
-                dof = max(state["n_data"] - n_par, 1)
+                dof = max(state["n_data"] - state["n_used"], 1)
                 chi2 = float(2.0 * intermediate_result.cost) / dof
             else:
                 chi2 = reduced_chi2()
@@ -294,7 +297,13 @@ def refine_least_squares(
     if n_penalty:
         r = r[: len(r) - n_penalty]
     n_data = len(r)
-    dof = max(n_data - n_par, 1)
+    # 感度の無い変数(微分が 0 の列。最初の点で外したものと、最後の点で 0 になったもの)は
+    # データから推定していないので自由度に数えない。以前は数えていたので、Le Bail の相の原子座標や
+    # Bragg-Brentano の disp_x にチェックが残っていると、その数だけ自由度が減って χ² と esd が
+    # 大きめに出た(`covariance_from_jacobian` の感度なしの判定と同じ。レビュー 2026-12-16 RA-8)
+    final_norms = np.linalg.norm(jac_final, axis=0)
+    n_used = int(np.count_nonzero(np.isfinite(final_norms) & (final_norms > 0.0)))
+    dof = max(n_data - n_used, 1)
     chi2 = float(np.sum(r**2) / dof)
     cov, esd, corr, insens, degen = covariance_from_jacobian(jac_final, chi2)
     params.set_esd(esd, cov)
