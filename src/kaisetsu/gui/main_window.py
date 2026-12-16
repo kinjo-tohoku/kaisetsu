@@ -61,6 +61,7 @@ from kaisetsu.gui.param_model import (
     COL_VARY,
     ParameterFilter,
     ParameterModel,
+    is_check_only_change,
 )
 from kaisetsu.gui.paths import last_dir, remember_dir
 from kaisetsu.gui.plot_widget import HistoryPlot, PatternPlot, PDFPlot
@@ -861,8 +862,6 @@ class MainWindow(QMainWindow):
         出し続けた。チェックだけの変更では値は精密化の結果のままなので残す(レビュー 2026-12-16
         P-2)。
         """
-        from kaisetsu.gui.param_model import is_check_only_change
-
         if not self._running:
             self.project.invalidate_results()
             if not is_check_only_change(args[2] if len(args) > 2 else None):
@@ -1874,6 +1873,9 @@ class MainWindow(QMainWindow):
                 return
         self._undo_values = UndoState.capture(self.project)
         self.act_undo.setEnabled(True)
+        # 標準手順が付けた拘束(軽原子の U_iso の共通化)と下限も外す。GUI には拘束を外す操作が
+        # 無いので、値だけ戻すと共通のまま残り、読み込んだときの状態にならなかった
+        dropped = self.project.drop_added_constraints()
         names = self.project.reset_to_initial()
         self.log(
             tr(
@@ -1881,6 +1883,13 @@ class MainWindow(QMainWindow):
                 n=len(names),
             )
         )
+        if dropped:
+            self.log(
+                tr(
+                    "標準の手順が付けた拘束と上下限も外しました({n} 個)",
+                    n=len(dropped),
+                )
+            )
         self.mark_dirty()
         self._after_restore()
 

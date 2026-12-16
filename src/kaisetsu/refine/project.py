@@ -910,13 +910,7 @@ class Project:
         共通化した軽原子 U の「0 以上」など)は引き継ぐ。
         """
         old = self.params
-        ps = ParameterSet()
-        for ph in self.phases.values():
-            self._build_phase_params(ps, ph)
-        for i, h in enumerate(self.histograms):
-            self._build_hist_params(ps, i, h)
-        for i, g in enumerate(self.pdf_datasets):
-            self._build_pdf_params(ps, i, g)
+        ps = self._fresh_parameters()
         for p in ps:
             if p.name in old:
                 op = old[p.name]
@@ -941,6 +935,17 @@ class Project:
         # ものなので捨てる。残すと、モデルを変えた後も `diagnostics()` が前の精密化の注意を
         # 出し続けた(レビュー 2026-12-12 RC-7)
         self.last_fit = None
+        return ps
+
+    def _fresh_parameters(self) -> ParameterSet:
+        """今のモデルから、何も引き継がないパラメータ集合を作る(拘束は対称性などモデルから決まるものだけ)。"""
+        ps = ParameterSet()
+        for ph in self.phases.values():
+            self._build_phase_params(ps, ph)
+        for i, h in enumerate(self.histograms):
+            self._build_hist_params(ps, i, h)
+        for i, g in enumerate(self.pdf_datasets):
+            self._build_pdf_params(ps, i, g)
         return ps
 
     def invalidate_results(self) -> None:
@@ -1619,6 +1624,34 @@ class Project:
         """初期値(`Parameter.initial`)に戻す。names が None なら全部。戻した名前を返す。"""
         values = {p.name: p.initial for p in self._named(names) if p.initial is not None}
         return self.restore(values)
+
+    def drop_added_constraints(self, names: Iterable[str] | None = None) -> list[str]:
+        """あとから足した拘束と、`Parameter.limit` で狭めた上下限を外す。外した名前を返す。
+
+        モデルから決まる拘束(格子の対称性、特殊位置、混合サイトの占有率)は残す。標準手順は
+        軽原子の U_iso を拘束で共通にして「0 以上」に限る。GUI には拘束を外す操作が無いので、
+        「すべて初期値に戻す」のあとも共通のまま残り、読み込んだときの状態に戻せなかった
+        (レビュー 2026-12-16 の対応中に確認)。値は変えないので、続けて `reset_to_initial` を呼ぶ。
+        """
+        fresh = self._fresh_parameters()
+        dropped: list[str] = []
+        for p in self._named(names):
+            if p.name not in fresh:
+                continue
+            fp = fresh[p.name]
+            changed = False
+            if p.tie is not None and fp.tie is None:
+                self.params.untie(p.name)
+                changed = True
+            if p.min_limit is not None or p.max_limit is not None:
+                p.min, p.max, p.min_limit, p.max_limit = fp.min, fp.max, None, None
+                changed = True
+            if changed:
+                dropped.append(p.name)
+        if dropped:
+            self.last_fit = None
+            self.invalidate_results()
+        return dropped
 
     def tie(
         self,

@@ -117,6 +117,7 @@ T: dict[str, str] = {
     "初期値に戻す": "Reset to initial values",
     "すべてのパラメータを初期値(データ・CIF を読み込んだときの値)に戻します。\n精密化の結果は失われます(Ctrl+Z で戻す前の値に戻せます)。よろしいですか?": "All parameters will be reset to their initial values (the values when the data and CIF were loaded).\nRefinement results will be lost (Ctrl+Z brings back the values before the reset). Continue?",
     "すべてのパラメータを初期値に戻しました({n} 個)。Ctrl+Z で戻す前の値に戻せます": "Reset all parameters to their initial values ({n} parameter(s)). Ctrl+Z brings back the previous values",
+    "標準の手順が付けた拘束と上下限も外しました({n} 個)": "Also removed the constraints and limits added by the standard procedure ({n} parameter(s))",
     "表示中の {n} 個のパラメータを初期値に戻しました(Ctrl+Z で戻す前に戻せます)": "Reset the {n} shown parameter(s) to their initial values (Ctrl+Z to undo)",
     "精密化": "Refine",
     "精密化するパラメータが選ばれていません。\n表の「精密化」列にチェックを入れるか、標準の手順を使ってください。": 'No parameters are selected for refinement.\nCheck the "Refine" column in the table, or use the standard recipe.',
