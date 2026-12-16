@@ -133,6 +133,11 @@ def read_structure(
         if first and first not in ("?", "."):
             name = first
             break
+    else:
+        # 名前のタグが無く、ブロック名がデータベースの番号(COD の data_1000055 など)のときは
+        # 組成式を名前にする。番号のままだと、相の名前もパラメータ名も「1000055:La:uiso」になる
+        if _looks_like_id(name) and formula:
+            name = _formula_name(formula)
     structure = Structure(lattice, spacegroup, sites, name=name)
     _check_overlapping_images(structure, notes)
     return structure
@@ -665,6 +670,43 @@ def _formula_counts(text: str) -> dict[str, float]:
         except ValueError:
             return {}
     return out
+
+
+def _looks_like_id(name: str) -> bool:
+    """ブロック名がデータベースの番号らしいか(半分以上が数字。"1000055"、"12345-ICSD")。"""
+    return len(name) >= 4 and 2 * sum(ch.isdigit() for ch in name) >= len(name)
+
+
+def _formula_name(formula: dict[str, float]) -> str:
+    """組成(元素 → 数)から相の名前にする式を作る("B6 La" → "LaB6"、"O4 Pb S" → "PbSO4")。
+
+    CIF の _chemical_formula_sum は Hill の順(C、H、あとはアルファベット順)なので、無機物では
+    見慣れない並びになる。金属 → ほかの非金属 → 酸素 → ハロゲンの順に並べ直す(同じ組の中は
+    元の順)。C と H の両方がある式(有機物)は Hill の順のままにする。名前に使うだけで、
+    計算には使わない。
+    """
+
+    def text(el: str) -> str:
+        n = formula[el]
+        if abs(n - 1.0) < 1e-9:
+            return el
+        return f"{el}{n:g}"
+
+    elements = list(formula)
+    if not ("C" in formula and "H" in formula):
+
+        def rank(el: str) -> int:
+            if el in ("F", "Cl", "Br", "I"):
+                return 3
+            if el == "O":
+                return 2
+            try:
+                return 0 if gemmi.Element(el).is_metal else 1
+            except Exception:
+                return 1
+
+        elements.sort(key=rank)  # 安定な並べ替え(同じ組の中は元の順)
+    return "".join(text(el) for el in elements)
 
 
 def _cell_counts(sg: SpaceGroup, lattice: Lattice, sites: list[AtomSite]) -> dict[str, float]:
