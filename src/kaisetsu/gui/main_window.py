@@ -849,15 +849,24 @@ class MainWindow(QMainWindow):
         # 表は描き直すだけ(作り直すと、図で除外を足すたびに表の選択とスクロール位置が戻る)
         self.table.viewport().update()
 
-    def _on_param_edited(self, *_args: object) -> None:
-        """表で値か「精密化」のチェックが変えられた。
+    def _on_param_edited(self, *args: object) -> None:
+        """表で値か「精密化」のチェックが変えられた(`dataChanged` の引数は 左上, 右下, roles)。
 
         値を変えたら直近の計算パターンは使えないので捨てる。残すと、表示していないヒストグラムの
         Rwp と全体の Rwp が F5 の後も編集前のままだった(F5 は表示中のヒストグラムしか計算し直さ
         ない。レビュー 2026-12-12 C-21 / GM-6)。
+
+        値を変えたときは直近の精密化の記録も捨てる。残すと、手で直したモデルに対して、結果の要約と
+        残差の点検が前の精密化の注意(収束していない、ゼロ点と試料変位の相関、感度の無い変数)を
+        出し続けた。チェックだけの変更では値は精密化の結果のままなので残す(レビュー 2026-12-16
+        P-2)。
         """
+        from kaisetsu.gui.param_model import is_check_only_change
+
         if not self._running:
             self.project.invalidate_results()
+            if not is_check_only_change(args[2] if len(args) > 2 else None):
+                self.project.last_fit = None
         self.mark_dirty()
 
     def is_running(self) -> bool:

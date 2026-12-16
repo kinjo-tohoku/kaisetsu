@@ -96,4 +96,56 @@ def test_ctrl_z_removes_the_ties_of_the_standard_recipe(qtbot, data_dir: Path) -
     assert "拘束" in _row_text(win, tied[0], COL_DESC)
 
 
-__all__ = ["COL_VALUE", "COL_VARY", "Qt"]
+# ----------------------------------------------------------------------
+# P-2 / GA-4: 表で値を直したら、前の精密化の注意(未収束・相関)は出さない
+# ----------------------------------------------------------------------
+def _refined_unconverged(qtbot, data_dir: Path) -> MainWindow:
+    """背景とスケールを精密化した後。直近の精密化は「評価回数の上限で停止」にしてある。"""
+    win = _window(qtbot, data_dir)
+    win.project.vary("h0:bkg:*", "h0:PbSO4:scale")
+    fit = win.project.refine(max_cycles=3)
+    win.project.last_fit = replace(fit, success=False, status=0)
+    win._refresh_all()
+    assert any("収束していません" in n for n in win.project.diagnostics())
+    return win
+
+
+def _index(win: MainWindow, name: str, column: int):
+    """表(絞り込みを通した、利用者が触る側のモデル)での、パラメータ name の列 column。"""
+    model = win.param_model
+    row = next(r for r in range(model.rowCount()) if model.parameter(r).name == name)
+    return win.param_filter.mapFromSource(model.index(row, column))
+
+
+def test_editing_a_value_drops_the_notes_of_the_previous_refinement(
+    qtbot, data_dir: Path
+) -> None:
+    win = _refined_unconverged(qtbot, data_dir)
+    proj = win.project
+    assert proj.params["h0:bkg:0"].esd is not None
+    idx = _index(win, "PbSO4:cell:a", COL_VALUE)
+    new = proj.params["PbSO4:cell:a"].value + 0.01
+    assert win.param_filter.setData(idx, repr(new), Qt.ItemDataRole.EditRole)
+    assert proj.params["PbSO4:cell:a"].value == new
+    assert proj.last_fit is None
+    assert not any("収束していません" in n for n in proj.diagnostics())
+    # 手で直していない量の esd は、前の精密化で求めた値として残す
+    assert proj.params["h0:bkg:0"].esd is not None
+
+
+def test_toggling_a_refine_check_keeps_the_notes(qtbot, data_dir: Path) -> None:
+    win = _refined_unconverged(qtbot, data_dir)
+    proj = win.project
+    fit = proj.last_fit
+    idx = _index(win, "h0:inst:w", COL_VARY)
+    assert win.param_filter.setData(
+        idx, Qt.CheckState.Checked.value, Qt.ItemDataRole.CheckStateRole
+    )
+    assert proj.params["h0:inst:w"].vary and win.is_dirty()
+    assert proj.last_fit is fit
+    assert any("収束していません" in n for n in proj.diagnostics())
+    # セルを開いて同じ値のまま閉じただけでも残る
+    vidx = _index(win, "PbSO4:cell:a", COL_VALUE)
+    same = repr(float(proj.params["PbSO4:cell:a"].value))
+    assert win.param_filter.setData(vidx, same, Qt.ItemDataRole.EditRole)
+    assert proj.last_fit is fit
