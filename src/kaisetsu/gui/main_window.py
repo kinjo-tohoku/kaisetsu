@@ -1254,7 +1254,7 @@ class MainWindow(QMainWindow):
             self.log(
                 tr(
                     "{file} には {n} 個のスキャンがあります。1 つ目を読みました"
-                    "(XRDML の 2 つ目以降は、装置のソフトで別のファイルに書き出してください)",
+                    "(2 つ目以降は、装置のソフトで別のファイルに書き出してください)",
                     file=Path(path).name,
                     n=n_scans,
                 )
