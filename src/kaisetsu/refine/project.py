@@ -77,6 +77,7 @@ from kaisetsu.refine.rfactors import (
     partition_intensities,
     powder_rfactors,
     reflections_inside,
+    reflections_with_points,
     structure_rfactor,
 )
 from kaisetsu.reflections.hkl import canonical_hkl
@@ -493,8 +494,9 @@ class ReflectionReport:
     """反射ごとの計算・観測量。
 
     `observed` が偽の反射は観測できていない(中心がフィット範囲の外か除外領域の中にある、
-    または計算の窓にデータが 1 点も掛からない)。その行の i_obs / f2_obs は計算値のままか 0 で
-    意味を持たないので、R_Bragg と R_F は `observed` が真の反射だけで集計する。
+    計算の窓にデータが 1 点も掛からない、または中心部の点がすべて重み 0)。その行の
+    i_obs / f2_obs は計算値のままか 0 で意味を持たないので、R_Bragg と R_F は `observed` が
+    真の反射だけで集計する。Le Bail / Pawley の相の `r_f` は NaN(構造モデルと比べていない)。
     """
 
     hkl: npt.NDArray[np.int64]
@@ -509,6 +511,14 @@ class ReflectionReport:
     r_bragg: float
     r_f: float
     observed: BoolArray = field(default_factory=lambda: np.zeros(0, dtype=bool))
+
+    def rfactor_text(self) -> str:
+        """「R_B = …%  R_F = …%」。値が無い(Le Bail / Pawley の相の R_F など)ときは「—」と書く。"""
+
+        def percent(value: float) -> str:
+            return "—" if math.isnan(value) else f"{100 * value:.2f}%"
+
+        return f"R_B = {percent(self.r_bragg)}  R_F = {percent(self.r_f)}"
 
 
 class Project:
@@ -599,6 +609,11 @@ class Project:
         hi = float(data.x[-1]) if x_max is None else float(x_max)
         if background is None:
             background = _initial_background(data, max(n_background, 1), lo, hi)
+        else:
+            # 装置・試料と同じく複製して持つ。同じ背景オブジェクトを 2 つのヒストグラムに渡すと
+            # 係数の配列を共有し、h0:bkg:0 を変えると h1 の背景も一緒に変わった
+            # (レビュー 2026-12-16 RA-12)
+            background = copy.deepcopy(background)
         names = list(phases) if phases is not None else list(self.phases)
         for n in names:
             if n not in self.phases:
@@ -1034,7 +1049,11 @@ class Project:
                     )
                 )
             else:
-                ac = adp_constraint(st.spacegroup, site.position, site.u_aniso)
+                # サイト対称は座標と同じ許容差(距離 0.01 Å)で決める。lattice を渡さないと分率座標の
+                # 差 5e-4 で判定するので、軸の長い格子では、座標は一般位置なのに U_ij だけが
+                # 特殊位置として固定・拘束された(a = 50 Å で軸から 0.012 Å。
+                # レビュー 2026-12-16 RA-9)
+                ac = adp_constraint(st.spacegroup, site.position, site.u_aniso, lattice=st.lattice)
                 site.u_aniso[:] = ac.symmetrized
                 ph.adp_constraints[site.label] = ac
                 for k, nm in enumerate(_ADP_NAMES):
@@ -1612,11 +1631,21 @@ class Project:
 
         決まった値はすぐモデルに書き込み、直近の計算パターンは捨てる(以前は表の値だけが変わり、
         モデルは次に何かが `apply_all` するまで古い値のままで、Rwp も古かった。レビュー
-        2026-12-12 RC-6)。
+        2026-12-12 RC-6)。name に従属している量(立方晶の a を拘束したときの b, c)も一緒に
+        決め直す。拘束する前の精密化の記録と、値の変わった量の esd は今のモデルのものではないので
+        捨てる(拘束した後も `diagnostics()` が「ゼロ点と試料変位のどちらかを固定してください」と
+        言い続け、拘束した量に前の esd が残った。レビュー 2026-12-16 RA-4 / RA-5)。
         """
+        before = self.snapshot()
         self.params.tie(name, masters, coeffs, offset)
-        self.params[name].apply()
+        self.params.evaluate_ties()
+        self.params.apply_all()
+        for p in self.params:
+            if p.tie is not None and p.value != before[p.name]:
+                p.esd = None
+        self.params[name].esd = None
         self.invalidate_results()
+        self.last_fit = None
 
     # ------------------------------------------------------------------
     # 計算
@@ -2332,7 +2361,16 @@ class Project:
         # 窓がデータに届かない反射は I_calc = 0・F²_obs = 0 のまま |F_calc| だけが R_F の分子に入り
         # (Ni、Cu Kα1、20〜75° の完全に合ったデータで R_F = 36%)、中心が範囲外・除外領域の反射は
         # I_obs = I_calc として分母だけを増やして R_Bragg を薄めていた(レビュー 2026-12-12 C-01)
-        observed = np.asarray(inside & (tbl.intensity_total > 0), dtype=bool)
+        # 中心部の点がすべて重み 0(計数 0 など)の反射も、分配が計算値をそのまま返すので外す
+        # (レビュー 2026-12-16 RA-7)
+        usable = reflections_with_points(
+            res.y_calc, res.y_background, tbl.windows(), tbl.contributions, mask=mask
+        )
+        observed = np.asarray(inside & (tbl.intensity_total > 0) & usable, dtype=bool)
+        # Le Bail / Pawley の相の |F|² は観測から抽出した表そのもので、「観測」はその表を強度比で
+        # 伸び縮みさせたもの。構造モデルが無いのに小さな R_F が出て、構造の一致度と読めてしまう
+        # ので出さない(NaN。表示は「—」。レビュー 2026-12-16 RA-10)
+        extracted = self.phases[pname].uses_f2_table
         return ReflectionReport(
             hkl=tbl.hkl,
             d=tbl.d,
@@ -2344,7 +2382,9 @@ class Project:
             i_obs=i_obs,
             fwhm=tbl.fwhm,
             r_bragg=bragg_rfactor(i_obs[observed], tbl.intensity_total[observed]),
-            r_f=structure_rfactor(f2_obs[observed], tbl.f2[observed]),
+            r_f=(
+                float("nan") if extracted else structure_rfactor(f2_obs[observed], tbl.f2[observed])
+            ),
             observed=observed,
         )
 
@@ -2455,7 +2495,12 @@ class Project:
                 )
         notes.extend(self._cell_drift_notes())
         notes.extend(self._isotope_notes())
+        still_free = {p.name for p in self.params.free()}
         for z, d, c in position_correlations(self.last_fit):
+            if z not in still_free or d not in still_free:
+                # 精密化の後で片方を固定した(この注意に従った)なら、もう言わない
+                # (レビュー 2026-12-16 RA-4)
+                continue
             notes.append(
                 tr(
                     "{zero} と {displacement} の相関が {rho:+.3f} と強く、ゼロ点と試料変位は"
@@ -2720,9 +2765,7 @@ class Project:
                 extra = ""
                 if pc.sh_order > 0:
                     extra = "  " + tr("集合組織指数 J = {j:.3f}", j=self.texture_index(i, pname))
-                lines.append(
-                    f"  {pname}: R_B = {100 * rep.r_bragg:.2f}%  R_F = {100 * rep.r_f:.2f}%{extra}"
-                )
+                lines.append(f"  {pname}: {rep.rfactor_text()}{extra}")
             fractions = self.phase_fractions(i)
             if len(fractions) > 1:
                 lines.append(

@@ -1,6 +1,6 @@
-"""外部レビュー(2026-12-16)の回帰テスト: Ctrl+Z と表の編集(GUI)。
+"""外部レビュー(2026-12-16)の回帰テスト: Ctrl+Z、表の編集、逐次精密化のダイアログ(GUI)。
 
-ID は指摘の番号(RA = 精密化の核、P = 同じ範囲の別の指摘、GA = GUI)。
+ID は指摘の番号(RA = 精密化の核、P = 同じ範囲の別の指摘、GA / GB = GUI)。
 """
 
 from __future__ import annotations
@@ -72,7 +72,9 @@ def test_ctrl_z_removes_the_ties_of_the_standard_recipe(qtbot, data_dir: Path) -
     # 標準手順のうち、軽原子の U_iso を共通にする段階まで(Pb が散乱を支配するので共通化される)
     std = standard_recipe("*", "h*")
     steps = [
-        replace(s, max_cycles=3) for s in std.steps if s.name in ("スケールと背景", "変位パラメータ")
+        replace(s, max_cycles=3)
+        for s in std.steps
+        if s.name in ("スケールと背景", "変位パラメータ")
     ]
     _run(qtbot, win, RefineWorker(proj, Recipe(std.name, steps)))
     proj = win.project
@@ -158,9 +160,7 @@ def _index(win: MainWindow, name: str, column: int):
     return win.param_filter.mapFromSource(model.index(row, column))
 
 
-def test_editing_a_value_drops_the_notes_of_the_previous_refinement(
-    qtbot, data_dir: Path
-) -> None:
+def test_editing_a_value_drops_the_notes_of_the_previous_refinement(qtbot, data_dir: Path) -> None:
     win = _refined_unconverged(qtbot, data_dir)
     proj = win.project
     assert proj.params["h0:bkg:0"].esd is not None
@@ -172,6 +172,19 @@ def test_editing_a_value_drops_the_notes_of_the_previous_refinement(
     assert not any("収束していません" in n for n in proj.diagnostics())
     # 手で直していない量の esd は、前の精密化で求めた値として残す
     assert proj.params["h0:bkg:0"].esd is not None
+
+
+def test_reopened_project_keeps_the_notes_of_the_last_refinement(
+    qtbot, data_dir: Path, tmp_path: Path
+) -> None:
+    """GA-8: 保存して開き直しても、未収束の注意は「結果の要約」に出る。"""
+    win = _refined_unconverged(qtbot, data_dir)
+    win.project_path = tmp_path / "unconverged.kaisetsu.json"
+    assert win.save_project()
+    assert win.open_project_file(str(win.project_path))
+    assert win.project.last_fit is not None and win.project.last_fit.hit_evaluation_limit
+    assert any("収束していません" in n for n in win.project.diagnostics())
+    assert win.project.params["h0:bkg:0"].esd is not None
 
 
 def test_toggling_a_refine_check_keeps_the_notes(qtbot, data_dir: Path) -> None:

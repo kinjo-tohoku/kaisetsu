@@ -94,6 +94,7 @@ T: dict[str, str] = {
     "パターン {patterns} に一致するパラメータがありません": "No parameters match the pattern {patterns}",
     "主パラメータ {name!r} はありません": "No master parameter {name!r}",
     "拘束の連鎖はできません: {name!r} はすでに従属パラメータです": "Constraints cannot be chained: {name!r} is already a dependent parameter",
+    "パラメータ {name!r} を自分自身には拘束できません": "Parameter {name!r} cannot be constrained to itself",
     # refine/project.py(入力の点検とエラー)
     "このデータは TOF(飛行時間、μs)です。定波長(2θ)の装置では扱えません。TOF の装置パラメータ(GSAS-II の .instprm や Z-Rietveld の .zDiffractometer)を指定してください": "This data set is TOF (time of flight, μs) and cannot be used with a constant-wavelength (2θ) instrument. Specify TOF instrument parameters (a GSAS-II .instprm or a Z-Rietveld .zDiffractometer file)",
     "このデータは 2θ(定波長)です。TOF の装置パラメータでは扱えません。定波長の装置(波長、ピーク幅)を指定してください": "This data set is 2θ (constant wavelength) and cannot be used with TOF instrument parameters. Specify a constant-wavelength instrument (wavelength, peak widths)",

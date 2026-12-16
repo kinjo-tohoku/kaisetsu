@@ -195,6 +195,8 @@ def test_position_correlation_is_reported_in_diagnostics() -> None:
     )  # fmt: skip
     assert position_correlations(fit) == [("h0:inst:zero", "h0:sample:displacement", 0.99)]
     assert position_correlations(None) == []
+    # 注意は、両方がまだ精密化の対象のときだけ出る(片方を固定したら出さない)
+    p.vary("h0:inst:zero", "h0:sample:displacement")
     p.last_fit = fit
     assert any("ゼロ点と試料変位は区別できていません" in n for n in p.diagnostics())
     corr[1, 2] = corr[2, 1] = 0.5

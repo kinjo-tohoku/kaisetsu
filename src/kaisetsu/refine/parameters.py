@@ -214,13 +214,21 @@ class ParameterSet:
         coeffs: float | Iterable[float] = 1.0,
         offset: float = 0.0,
     ) -> None:
-        """name を主パラメータに線形拘束する。"""
+        """name を主パラメータに線形拘束する。
+
+        主パラメータに従属パラメータは選べない。name がすでに別の拘束の主になっていてもよい
+        (立方晶の a を別の相の a や占有率に連動させると b, c ← a ← … の連鎖になる。評価は
+        `evaluate_ties` が主の側から順に行う)。自分自身への拘束は、評価のたびに値が変わって
+        発散するので断る(レビュー 2026-12-16 RA-5)。
+        """
         m = (masters,) if isinstance(masters, str) else tuple(masters)
         c = (
             (float(coeffs),) * len(m)
             if isinstance(coeffs, int | float)
             else tuple(float(v) for v in coeffs)
         )
+        if name in m:
+            raise ValueError(tr("パラメータ {name!r} を自分自身には拘束できません", name=name))
         for mm in m:
             if mm not in self._params:
                 raise KeyError(tr("主パラメータ {name!r} はありません", name=mm))
@@ -244,9 +252,22 @@ class ParameterSet:
         p.value = v
 
     def evaluate_ties(self) -> None:
-        for p in self._params.values():
-            if p.tie is not None:
+        """従属パラメータの値を主パラメータから決め直す。
+
+        従属パラメータが別の拘束の主でもある連鎖(b ← a ← c)では、並び順に 1 回評価するだけだと、
+        a より前に並んだ b が 1 つ前の a の値で決まって食い違う。値が変わらなくなるまで繰り返す
+        (連鎖の深さは拘束の数を超えない。連鎖が無ければ 2 回目は確認だけ。レビュー 2026-12-16
+        RA-5)。
+        """
+        tied = [p for p in self._params.values() if p.tie is not None]
+        for _ in range(len(tied)):
+            changed = False
+            for p in tied:
+                before = p.value
                 self._evaluate_tie(p)
+                changed = changed or p.value != before
+            if not changed:
+                break
 
     # ------------------------------------------------------------------
     # ベクトル入出力

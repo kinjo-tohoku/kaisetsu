@@ -58,7 +58,7 @@ def _report(project: object, quiet: bool) -> None:
     for i, h in enumerate(project.histograms):
         for name in h.contributions:
             rep = project.reflection_report(i, name)
-            print(f"  {name}: R_B = {100 * rep.r_bragg:.2f}%  R_F = {100 * rep.r_f:.2f}%")
+            print(f"  {name}: {rep.rfactor_text()}")
     for name, ph in project.phases.items():
         ph.sync()
         print(
