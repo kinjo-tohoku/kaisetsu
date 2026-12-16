@@ -99,17 +99,23 @@ def structure_from_dict(d: dict[str, Any]) -> Structure:
         if sgd.get("symops")
         else SpaceGroup.from_symbol(sgd["symbol"])
     )
-    sites = [
-        AtomSite(
+    sites: list[AtomSite] = []
+    for s in d["sites"]:
+        occ = float(s.get("occupancy", 1.0))
+        # 精密化で 0〜1 の外に出た占有率(3 種以上の混合サイトの従属側は上下限で守れない)も
+        # 保存されている。`AtomSite` の入力の検査に掛けると、保存できたプロジェクトを開き直せ
+        # なかった。検査を通る値で作ってから保存された値を書き戻す(範囲外は `diagnostics()` が
+        # 知らせる。レビュー 2026-12-16 CR-1)
+        site = AtomSite(
             s["label"],
             s["species"],
             np.asarray(s["position"], dtype=float),
-            s.get("occupancy", 1.0),
+            min(max(occ, 0.0), 1.0) if math.isfinite(occ) else occ,
             s.get("u_iso", 0.0),
             None if s.get("u_aniso") is None else np.asarray(s["u_aniso"], dtype=float),
         )
-        for s in d["sites"]
-    ]
+        site.occupancy = occ
+        sites.append(site)
     return Structure(lat, sg, sites, name=d.get("name", ""))
 
 

@@ -9,6 +9,7 @@ ADP の慣例は CIF と同じ: U_iso [Å^2]、異方性は U^{ij} [Å^2](逆格
 
 from __future__ import annotations
 
+import copy as _copy
 import math
 import re
 from dataclasses import dataclass, field
@@ -162,14 +163,16 @@ class AtomSite:
         return np.array([[u11, u12, u13], [u12, u22, u23], [u13, u23, u33]])
 
     def copy(self) -> AtomSite:
-        return AtomSite(
-            self.label,
-            self.species,
-            self.position.copy(),
-            self.occupancy,
-            self.u_iso,
-            None if self.u_aniso is None else self.u_aniso.copy(),
-        )
+        """複製。入力の検査はやり直さない。
+
+        精密化で 0〜1 の外に出た占有率(3 種以上の混合サイトの従属側)を持つサイトを複製すると、
+        作り直すときの検査で ValueError になっていた(レビュー 2026-12-16 CR-1)。
+        """
+        out = _copy.copy(self)
+        out.position = self.position.copy()
+        if self.u_aniso is not None:
+            out.u_aniso = self.u_aniso.copy()
+        return out
 
     def __repr__(self) -> str:
         x, y, z = self.position
