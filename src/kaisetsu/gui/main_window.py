@@ -9,7 +9,14 @@ from typing import Any
 
 import numpy as np
 from PySide6.QtCore import QByteArray, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QDesktopServices, QKeySequence
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QCloseEvent,
+    QDesktopServices,
+    QKeySequence,
+    QShowEvent,
+)
 from PySide6.QtWidgets import (
     QAbstractButton,
     QCheckBox,
@@ -97,8 +104,28 @@ def _image_filter() -> str:
 # 窓の大きさとドックの配置(幅・表示/非表示)を次回の起動に引き継ぐ
 SETTING_GEOMETRY = "mainwindow/geometry"
 SETTING_STATE = "mainwindow/state"
-# 初回起動のパラメータ欄の幅(以後は利用者が変えた幅を記憶する)
+#: 保存するドックの配置の版。既定の配置を変えたら上げる(古い版で保存した配置は使わず、
+#: 新しい既定に戻す)。1: ノート PC で図が細くなる配置をやめた
+LAYOUT_VERSION = 1
+# 初回起動のパラメータ欄の幅の上限(以後は利用者が変えた幅を記憶する)
 PARAM_DOCK_WIDTH = 440
+#: 初回起動のパラメータ欄の幅は窓の幅のこの割合まで(図の幅を残す)。下限は表の 5 列が読める幅
+PARAM_DOCK_FRACTION = 0.30
+PARAM_DOCK_MIN_DEFAULT = 320
+#: 画面の幅がこれより狭いとき(ノート PC)は、構造の 3D 表示を隠し、χ² の推移をパラメータ欄と
+#: 同じ場所にタブで重ねる(左に置くと図の幅が半分以下になる)
+NARROW_SCREEN_WIDTH = 1500
+#: 初めて表示するときのプロジェクトの木の幅 [px] と、中央の高さのうちログに使う割合。ログは解説を
+#: 読むところなので、既定で 6 行以上見えるようにする(以前は 3 行だった)
+TREE_WIDTH = 180
+LOG_FRACTION = 0.24
+
+
+def default_param_dock_width(window_width: int) -> int:
+    """初回起動のパラメータ欄の幅 [px](窓の幅から決める)。"""
+    return max(
+        PARAM_DOCK_MIN_DEFAULT, min(PARAM_DOCK_WIDTH, int(window_width * PARAM_DOCK_FRACTION))
+    )
 
 
 class MainWindow(QMainWindow):
@@ -171,12 +198,16 @@ class MainWindow(QMainWindow):
         center.addWidget(self.log_view)
         center.setStretchFactor(0, 4)
         center.setStretchFactor(1, 1)
+        self._center_split = center
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(self.tree)
         splitter.addWidget(center)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
+        self._main_split = splitter
+        #: 中央の分け方を決めたか(初めて表示したときに 1 回だけ決める)
+        self._splits_sized = False
         self.setCentralWidget(splitter)
 
         # パラメータ表(ドック)
@@ -290,11 +321,17 @@ class MainWindow(QMainWindow):
         self.history_dock.setObjectName("historyDock")
         self.history_plot = HistoryPlot()
         self.history_dock.setWidget(self.history_plot)
-        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.history_dock)
-        self.history_dock.hide()
-        # 幅が狭い画面では構造の 3D 表示を隠して図の幅を確保する(「表示」メニューから出せる)
-        if self.screen().availableGeometry().width() < 1500:
+        # 幅が狭い画面では構造の 3D 表示を隠して図の幅を確保する(「表示」メニューから出せる)。
+        # χ² の推移も左には置かない: 構造を隠した左の列を精密化のたびに χ² の推移が 1 列まるごと
+        # 使い、拡大率 150% のノート PC(論理 1280×720)では図の幅が 200 px ほどになっていた。
+        # パラメータ欄と同じ場所にタブで重ね、精密化の間だけ前に出す
+        if self.screen().availableGeometry().width() < NARROW_SCREEN_WIDTH:
+            self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.history_dock)
+            self.tabifyDockWidget(self.param_dock, self.history_dock)
             self.structure_dock.hide()
+        else:
+            self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.history_dock)
+        self.history_dock.hide()
 
         self.status_label = QLabel(tr("データと相を読み込んでください"))
         self.statusBar().addWidget(self.status_label, 1)
@@ -981,49 +1018,83 @@ class MainWindow(QMainWindow):
         if self.current_view == "pdf" and self.project.pdf_datasets:
             self._export_pdf_csv()
             return
+        title = tr("計算パターンを書き出す")
         if not self.project.histograms:
+            # 以前は何も起きなかった(押しても反応が無いように見えた)
+            QMessageBox.information(self, title, tr("先に回折データを読み込んでください"))
             return
-        path, _ = QFileDialog.getSaveFileName(
-            self, tr("計算パターンを書き出す"), self._last_dir(), "CSV (*.csv)"
-        )
+        path, _ = QFileDialog.getSaveFileName(self, title, self._last_dir(), "CSV (*.csv)")
         if not path:
             return
-        write_pattern_csv(self.project, self.current_hist, path)
-        self.log(tr("計算パターンを書き出しました: {path}", path=path))
+        if self._write_export(
+            title, path, lambda: write_pattern_csv(self.project, self.current_hist, path)
+        ):
+            self.log(tr("計算パターンを書き出しました: {path}", path=path))
 
     def _export_pdf_csv(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(
-            self, tr("計算 G(r) を書き出す"), self._last_dir(), "CSV (*.csv)"
-        )
+        title = tr("計算 G(r) を書き出す")
+        path, _ = QFileDialog.getSaveFileName(self, title, self._last_dir(), "CSV (*.csv)")
         if not path:
             return
-        write_pdf_csv(self.project, self.current_pdf, path)
-        self.log(tr("計算 G(r) を書き出しました: {path}", path=path))
+        if self._write_export(
+            title, path, lambda: write_pdf_csv(self.project, self.current_pdf, path)
+        ):
+            self.log(tr("計算 G(r) を書き出しました: {path}", path=path))
 
     def export_reflections_csv(self) -> None:
-        if not (self.project.histograms and self.project.phases):
+        title = tr("反射リストを書き出す")
+        if not self.project.histograms:
+            QMessageBox.information(self, title, tr("先に回折データを読み込んでください"))
             return
-        path, _ = QFileDialog.getSaveFileName(
-            self, tr("反射リストを書き出す"), self._last_dir(), "CSV (*.csv)"
-        )
+        if not self.project.phases:
+            QMessageBox.information(self, title, tr("先に CIF から相を追加してください"))
+            return
+        path, _ = QFileDialog.getSaveFileName(self, title, self._last_dir(), "CSV (*.csv)")
         if not path:
             return
-        write_reflections_csv(self.project, self.current_hist, path)
-        self.log(tr("反射リストを書き出しました: {path}", path=path))
+        if self._write_export(
+            title, path, lambda: write_reflections_csv(self.project, self.current_hist, path)
+        ):
+            self.log(tr("反射リストを書き出しました: {path}", path=path))
 
     def export_cif(self) -> None:
+        title = tr("CIF に書き出す")
         if not self.project.phases:
+            QMessageBox.information(self, title, tr("先に CIF から相を追加してください"))
             return
         name = self.current_phase or next(iter(self.project.phases))
-        path, _ = QFileDialog.getSaveFileName(
-            self, tr("CIF に書き出す"), self._last_dir(), _cif_filter()
-        )
+        path, _ = QFileDialog.getSaveFileName(self, title, self._last_dir(), _cif_filter())
         if not path:
             return
         ph = self.project.phases[name]
         ph.sync()
-        write_structure(ph.structure, path)
-        self.log(tr("CIF を書き出しました: {path}", path=path))
+        if self._write_export(title, path, lambda: write_structure(ph.structure, path)):
+            self.log(tr("CIF を書き出しました: {path}", path=path))
+
+    def _write_export(self, title: str, path: str, write: Callable[[], object]) -> bool:
+        """書き出す。書けなければ理由を出して False(以前は「予期しないエラー」になった)。
+
+        いちばん多いのは、前に書き出した CSV を Excel で開いたまま同じ名前で書き出すとき
+        (Windows では開いているファイルに書けない)。
+        """
+        try:
+            write()
+        except OSError as exc:
+            log.warning("書き出せませんでした: %s (%s)", path, exc)
+            QMessageBox.critical(
+                self,
+                title,
+                tr(
+                    "書き出せませんでした:\n{path}\n\n{error}\n\n"
+                    "同じ名前のファイルを Excel などで開いているときは、閉じてからやり直すか、"
+                    "別の名前で書き出してください。",
+                    path=path,
+                    error=exc,
+                ),
+            )
+            return False
+        self._remember_dir(path)
+        return True
 
     def export_plot_image(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
@@ -1810,6 +1881,9 @@ class MainWindow(QMainWindow):
         self.progress_bar.show()
         self.history_plot.clear()
         self.history_dock.show()
+        if self._history_shares_param_tab():
+            # 走っている間は表を触れないので、同じ場所の χ² の推移を前に出す(終わったら表に戻す)
+            self.history_dock.raise_()
         n_free = len(self.project.params.free())
         if worker.recipe is None:
             names = ", ".join(self.project.params.free_names()[:12]) + (" …" if n_free > 12 else "")
@@ -1868,6 +1942,8 @@ class MainWindow(QMainWindow):
         # 2 行目(評価回数の上限で止まった注意など)もステータス行に見えるようにする
         self.progress_label.setText(_status_line(message))
         self.progress_label.setToolTip(message)
+        if self._history_shares_param_tab():
+            self.param_dock.raise_()
         self.mark_dirty()
         if self._close_requested:
             # 閉じる操作を中止で待っていた: 表示を更新したら閉じ直す(未保存の確認はそこで)
@@ -2149,13 +2225,40 @@ class MainWindow(QMainWindow):
         if isinstance(geometry, QByteArray) and not geometry.isEmpty():
             self.restoreGeometry(geometry)
         state = self.settings.value(SETTING_STATE)
-        if isinstance(state, QByteArray) and not state.isEmpty() and self.restoreState(state):
+        if (
+            isinstance(state, QByteArray)
+            and not state.isEmpty()
+            and self.restoreState(state, LAYOUT_VERSION)
+        ):
             return
-        self.resizeDocks([self.param_dock], [PARAM_DOCK_WIDTH], Qt.Orientation.Horizontal)
+        self.resizeDocks(
+            [self.param_dock], [default_param_dock_width(self.width())], Qt.Orientation.Horizontal
+        )
+
+    def _history_shares_param_tab(self) -> bool:
+        """χ² の推移がパラメータ欄と同じ場所にタブで重なっているか(狭い画面の既定の配置)。"""
+        return self.history_dock in self.tabifiedDockWidgets(self.param_dock)
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        if not self._splits_sized:
+            self._splits_sized = True
+            # 配置が決まってから中央の分け方を決める(部品の sizeHint まかせだと、ログが 3 行、
+            # プロジェクトの木が 250 px になり、図が細くなった)
+            QTimer.singleShot(0, self._apply_default_splits)
+
+    def _apply_default_splits(self) -> None:
+        width = self._main_split.width()
+        if width > TREE_WIDTH * 2:
+            self._main_split.setSizes([TREE_WIDTH, width - TREE_WIDTH])
+        height = self._center_split.height()
+        log_height = int(height * LOG_FRACTION)
+        if log_height > 0:
+            self._center_split.setSizes([height - log_height, log_height])
 
     def _save_layout(self) -> None:
         self.settings.setValue(SETTING_GEOMETRY, self.saveGeometry())
-        self.settings.setValue(SETTING_STATE, self.saveState())
+        self.settings.setValue(SETTING_STATE, self.saveState(LAYOUT_VERSION))
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """×・終了・Ctrl+Q。

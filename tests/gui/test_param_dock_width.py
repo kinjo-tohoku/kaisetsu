@@ -12,7 +12,7 @@ pytest.importorskip("PySide6")
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
-from kaisetsu.gui.main_window import PARAM_DOCK_WIDTH, MainWindow
+from kaisetsu.gui.main_window import MainWindow, default_param_dock_width
 from kaisetsu.gui.settings import app_settings
 
 
@@ -41,12 +41,13 @@ def test_layout_is_remembered(qtbot, tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("KAISETSU_SETTINGS_FILE", str(tmp_path / "k.ini"))
     win = MainWindow()
     qtbot.addWidget(win)
+    first_width = win.width()
     # オフスクリーンの画面(800×600)に収まる大きさにする(収まらないと復元時に幅が詰められる)
     win.resize(780, 560)
     win.show()
     QApplication.processEvents()
-    # 初回はパラメータ欄が既定の幅
-    assert abs(win.param_dock.width() - PARAM_DOCK_WIDTH) <= 2
+    # 初回はパラメータ欄が既定の幅(作ったときの窓の幅から決まる)
+    assert abs(win.param_dock.width() - default_param_dock_width(first_width)) <= 2
     win.resizeDocks([win.param_dock], [300], Qt.Orientation.Horizontal)
     QApplication.processEvents()
     win.close()
