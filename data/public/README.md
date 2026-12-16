@@ -6,7 +6,7 @@ GUI の「はじめての精密化」ウィザードでそのまま選べる。
 
 | フォルダ | 試料 | 放射線・装置 | 難しさ | 用途 |
 |---|---|---|---|---|
-| `fap/` | 蛍石燐灰石 Ca5(PO4)3F | 実験室 Cu Kα、Bragg-Brentano | ★ | いちばん最初に試すもの |
+| `fap/` | フッ素アパタイト Ca5(PO4)3F | 実験室 Cu Kα、Bragg-Brentano | ★ | いちばん最初に試すもの |
 | `lab6/` | LaB6(NIST SRM 660 系) | 実験室 Cu Kα、Bruker D8(.raw) | ★★ | Bruker 形式の読み込み、表面粗さ補正の練習 |
 | `pbso4/` | PbSO4 | 実験室 Cu Kα と ILL D1A 中性子 | ★★ | GSAS-II との突き合わせ(X 線+中性子の同時精密化) |
 | `garnet/` | Y3(Fe,Al)5O12 ガーネット | ILL D1A 中性子 1.909 Å | ★★ | 中性子、混合サイトの占有率 |
@@ -22,7 +22,7 @@ GUI の「はじめての精密化」ウィザードでそのまま選べる。
 - **Crystallography Open Database (COD)**(<https://www.crystallography.net/>、パブリックドメイン相当): `fap/fluorapatite_COD9001232.cif`, `lab6/LaB6_COD1000055.cif`, `baclo4/BaClO4_COD2240592.cif`。
 - 自作: `garnet/Y3Fe2Al3O12_start.cif`(チュートリアルの出発値から作成)。
 
-## fap/ — 蛍石燐灰石(実験室 X 線)
+## fap/ — フッ素アパタイト(実験室 X 線)
 
 GSAS-II チュートリアル "Fitting laboratory X-ray powder data for fluoroapatite" のデータ。Cu Kα、Bragg-Brentano、15–130° 2θ、0.02° 刻み、GSAS 形式(STD)。
 

@@ -1,6 +1,6 @@
 """公開サンプルデータ(data/public)を標準レシピで精密化する例。
 
-    uv run python examples/refine_sample_data.py fap     # 蛍石燐灰石、実験室 Cu Kα(GSAS-II LabData)
+    uv run python examples/refine_sample_data.py fap     # Ca5(PO4)3F、実験室 Cu Kα(GSAS-II LabData)
     uv run python examples/refine_sample_data.py lab6    # LaB6、Bruker .raw、Cu Kα
     uv run python examples/refine_sample_data.py garnet  # Y3(Fe,Al)5O12、ILL D1A 中性子 1.909 Å
     uv run python examples/refine_sample_data.py nac     # Na2Ca3Al2F14 + CaF2、放射光 11-BM
