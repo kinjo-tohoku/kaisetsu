@@ -2093,7 +2093,12 @@ class Project:
         self.invalidate_results()
 
     def _lock_extracted_scale(self, phase: str) -> None:
-        """相のスケール因子を、Le Bail / Pawley なら固定、そうでなければ解除する。"""
+        """相のスケール因子を、Le Bail / Pawley なら固定、そうでなければ解除する。
+
+        強度の出どころを切り替えるたびに通るので、直近の精密化の記録もここで捨てる(切り替える前の
+        モデルのもの。Le Bail で「感度が無い」とされた原子座標は、構造に戻せば効く)。
+        """
+        self.last_fit = None
         ph = self.phases[phase]
         extracted = ph.le_bail or ph.pawley
         for p in self.params:
@@ -2260,8 +2265,11 @@ class Project:
         少し小さめに出る。Rwp は自由度を含まないので影響しない)。ヒストグラムごとの値には
         `weight_factor`(ヒストグラム間の相対重み)を掛けない(そのデータ単独の統計として読める
         ように)。"total" だけが重み付きで、最小二乗が最小化している量と同じ。
+        変数の数には、直近の精密化でデータに感度が無かったもの(`FitResult.insensitive`。最小二乗が
+        動かさなかった変数)を数えない(最小二乗の χ² と同じ自由度。レビュー 2026-12-16 RA-8)。
         """
-        n_par = len(self.params.free())
+        insensitive = set(self.last_fit.insensitive) if self.last_fit is not None else set()
+        n_par = sum(1 for p in self.params.free() if p.name not in insensitive)
         out: dict[str, RFactors] = {}
         all_o: list[FloatArray] = []
         all_c: list[FloatArray] = []

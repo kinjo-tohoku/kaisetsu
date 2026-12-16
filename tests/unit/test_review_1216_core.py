@@ -227,6 +227,39 @@ def test_scale_check_returns_after_extraction_is_saved_and_reopened(
     assert not q.params["h0:PbSO4:scale"].vary
 
 
+# ----------------------------------------------------------------------
+# RA-8 / P-3: 感度が無くて外した変数は自由度に数えない
+# ----------------------------------------------------------------------
+def test_insensitive_variables_are_not_counted_as_degrees_of_freedom() -> None:
+    def noisy() -> Project:
+        p, h = _nickel(start=43.0, end=46.0)  # 301 点、111 反射だけ
+        rng = np.random.default_rng(1)
+        h.data.y[:] = h.data.y + rng.normal(0.0, 1.0, len(h.data.y))
+        return p
+
+    real = ("h0:bkg:0", "h0:Ni:scale", "Ni:cell:a")
+    # Bragg-Brentano では x, y のずれは計算に効かない(チェックしても最小二乗から外される)
+    dead = ("h0:sample:disp_x", "h0:sample:disp_y")
+    a = noisy()
+    a.vary(*real)
+    fit_a = a.refine(max_cycles=10)
+    b = noisy()
+    b.vary(*real, *dead)
+    fit_b = b.refine(max_cycles=10)
+    assert sorted(fit_b.insensitive) == sorted(dead)
+    assert fit_b.n_params == 5  # チェックした数はそのまま
+    # 動かした変数は同じなので、χ² も esd も同じ(以前は自由度が 2 少なく、χ² が大きく出た)
+    assert np.isclose(fit_b.chi2, fit_a.chi2, rtol=1e-9)
+    for name in real:
+        assert np.isclose(b.params[name].esd, a.params[name].esd, rtol=1e-6)
+    ra, rb = a.rfactors()["total"], b.rfactors()["total"]
+    assert rb.n_params == ra.n_params == 3
+    assert np.isclose(rb.chi2, ra.chi2, rtol=1e-9) and np.isclose(rb.rexp, ra.rexp, rtol=1e-9)
+    assert np.isclose(rb.chi2, fit_b.chi2, rtol=1e-9)
+    # 開き直しても同じ自由度(直近の精密化の記録が残るので)
+    assert np.isclose(clone_project(b).rfactors()["total"].chi2, rb.chi2, rtol=1e-9)
+
+
 def test_projects_without_a_fit_record_still_open(tmp_path: Path) -> None:
     p = _unconverged_nickel()
     d = project_to_dict(p)
