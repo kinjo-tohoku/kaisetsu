@@ -171,12 +171,16 @@ class PhasePage(_FilePage):
             "CIF (*.cif);;" + tr("すべて") + " (*)",
             parent,
         )
+        #: 調べて読めなかった CIF のパス(選び直すまで「次へ」を押せなくする)
+        self._unreadable = ""
 
     def describe(self, path: str) -> str:
         notes: list[str] = []
+        self._unreadable = ""
         try:
             st = read_structure(path, warnings=notes)
         except Exception as exc:
+            self._unreadable = path
             return tr("読み込めません: {error}", error=exc)
         text = tr(
             "{name}: 空間群 {sg}, {lattice}, {n} サイト",
@@ -188,6 +192,11 @@ class PhasePage(_FilePage):
         for note in notes:
             text += "\n" + tr("注意: {note}", note=note)
         return text
+
+    def isComplete(self) -> bool:
+        # 「読み込めません」と出した CIF のままでは先へ進ませない(以前は「次へ」も「完了」も
+        # 押せて、完了のあとで初めてエラーになった。レビュー 2026-12-16 GB-6)
+        return super().isComplete() and self.edit.text() != self._unreadable
 
 
 class InstrumentPage(QWizardPage):
@@ -464,6 +473,16 @@ class StartWizard(QWizard):
         tof = self.page_data.is_tof(data_path)
         inst, smp = (None, None) if tof else self.page_inst.dialog.result_instrument()
         le_bail = self.page_run.is_le_bail()
+        # CIF が読めるかを、データを足す前(今のプロジェクトを閉じるかを聞く前)に確かめる。以前は
+        # データを読み込んでから相の追加で失敗し、相の無いデータだけがプロジェクトに残った。
+        # 同じ画面でやり直して「追加」を選ぶと、同じデータが二重に入った(レビュー 2026-12-16 GB-6)
+        try:
+            read_structure(self.page_phase.edit.text())
+        except Exception as exc:
+            QMessageBox.critical(
+                self, tr("読み込みエラー"), tr("CIF を読み込めませんでした:\n{error}", error=exc)
+            )
+            return
         if main.project.histograms or main.project.phases or main.project.pdf_datasets:
             # 2 回目の完了(データを間違えたのでやり直す、など)。以前は既存のプロジェクトに
             # 足されて 2 つのデータを同時に精密化していた(レビュー 2026-10-17 GUI #6)
