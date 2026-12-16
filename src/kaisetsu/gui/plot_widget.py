@@ -26,6 +26,13 @@ DIFF_OFFSET = 0.12
 #: 初めて表示するときの縦の範囲の下端(最大強度に対する割合で 0 より下)。差の曲線と、その下に
 #: 振れる残差が見えるところまで
 VIEW_BOTTOM = 0.20
+#: 反射のティックの段(相ごとに 1 段)の間隔(最大強度に対する割合)と、VIEW_BOTTOM までに収まる段数
+TICK_ROW_STEP = 0.03
+TICK_ROWS_IN_VIEW = 5
+#: PDF の図で差の曲線を描く高さ(G(r) の幅 = 最大 − 最小 に対する割合で 0 より下)と、初めて
+#: 表示するときの縦の範囲の下端(差の曲線の下に振れる残差が見えるところまで)
+PDF_DIFF_OFFSET = 0.6
+PDF_VIEW_BOTTOM = 0.8
 
 
 def export_plot_image(plot: pg.PlotWidget, path: str | Path, width: int = 1600) -> Path:
@@ -336,11 +343,28 @@ class PatternPlot(QWidget):
             pos = pos[np.isfinite(pos)]
             color = _TICK_COLORS[i % len(_TICK_COLORS)]
             item = self.plot.plot(
-                pos, np.full(len(pos), tick_y - i * 0.03 * ymax), pen=None, symbol="|", symbolSize=9,
-                symbolPen=pg.mkPen(color, width=1), symbolBrush=None,
+                pos, np.full(len(pos), tick_y - i * TICK_ROW_STEP * ymax), pen=None, symbol="|",
+                symbolSize=9, symbolPen=pg.mkPen(color, width=1), symbolBrush=None,
                 name=tr("{name} の反射", name=name),
             )  # fmt: skip
             self._ticks.append(item)
+        self._show_tick_rows(len(tick_positions), ymax)
+
+    def _show_tick_rows(self, n_rows: int, ymax: float) -> None:
+        """ティックの段が多いとき、縦の範囲の下端をいちばん下の段まで広げる。
+
+        初めて表示するときの下端(VIEW_BOTTOM)に収まるのは 5 段まで。相が 6 つ以上あると 6 相目
+        以降のティックが図の下端より下になり、見えなかった(レビュー 2026-12-16 GB-12)。
+        利用者が上の方を拡大しているとき(下端が初めの位置より上)は変えない。
+        """
+        if n_rows <= TICK_ROWS_IN_VIEW or not math.isfinite(ymax) or ymax <= 0:
+            return
+        vb = self.plot.getPlotItem().getViewBox()
+        lo, hi = vb.targetRange()[1]
+        first = -VIEW_BOTTOM * ymax
+        bottom = first - (n_rows - TICK_ROWS_IN_VIEW) * TICK_ROW_STEP * ymax
+        if bottom < lo <= first + 1e-6 * ymax:
+            vb.setYRange(bottom, hi, padding=0)
 
     # ------------------------------------------------------------------
     # カーソルに近い反射
@@ -553,6 +577,27 @@ class PDFPlot(QWidget):
             self._range.setRegion(r_range)
             self._range.show()
         self.plot.autoRange()
+        self._show_difference_row()
+
+    def _span(self) -> float:
+        """観測 G(r) の幅(最大 − 最小)。差の曲線を描く高さの基準。"""
+        return float(np.nanmax(self._g) - np.nanmin(self._g)) if self._g.size else 1.0
+
+    def _show_difference_row(self) -> None:
+        """縦の範囲を、差の曲線を描く高さ(0 より下)まで広げる。
+
+        autoRange() は観測値だけを見て範囲を決める(計算の前に呼ぶ)。そのままだと差の曲線が
+        図の下端より下になり、利用者が自分で縮小するまで残差が見えなかった(`PatternPlot` と
+        同じ。レビュー 2026-12-16 GB-10)。
+        """
+        span = self._span()
+        if not self._g.size or not math.isfinite(span) or span <= 0:
+            return
+        vb = self.plot.getPlotItem().getViewBox()
+        lo, hi = vb.targetRange()[1]
+        bottom = -PDF_VIEW_BOTTOM * span
+        if lo > bottom:
+            vb.setYRange(bottom, hi, padding=0)
 
     def clear_calc(self) -> None:
         self._gcalc = None
@@ -563,18 +608,16 @@ class PDFPlot(QWidget):
         self._gcalc = result.g_calc
         self._calc.setData(result.r, result.g_calc)
         if self._g.size == result.r.size:
-            span = float(np.nanmax(self._g) - np.nanmin(self._g)) if self._g.size else 1.0
             diff = self._g - result.g_calc
             if mask is not None:
                 diff = np.where(mask, diff, np.nan)
-            self._diff.setData(result.r, diff - 0.6 * span)
+            self._diff.setData(result.r, diff - PDF_DIFF_OFFSET * self._span())
 
     def update_curves(self, r: np.ndarray, g_calc: np.ndarray) -> None:
         self._gcalc = g_calc
         self._calc.setData(r, g_calc)
         if self._g.size == r.size:
-            span = float(np.nanmax(self._g) - np.nanmin(self._g)) if self._g.size else 1.0
-            self._diff.setData(r, self._g - g_calc - 0.6 * span)
+            self._diff.setData(r, self._g - g_calc - PDF_DIFF_OFFSET * self._span())
 
     def _on_mouse(self, evt: tuple) -> None:  # type: ignore[type-arg]
         pos = evt[0]
