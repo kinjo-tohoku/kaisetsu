@@ -1,8 +1,8 @@
 """配布物の起動確認(``kaisetsu-gui --smoke-test``)で使う簡単な自己診断。
 
-サンプルデータ(環境変数 ``KAISETSU_SAMPLE_DIR``、無ければリポジトリの data/public)の蛍石燐灰石を
-読み、パターンを 1 回計算して R 因子が有限であることを確かめる。gemmi・numba・scipy が配布物に
-正しく入っているかをまとめて確認できる。GUI には依存しない。
+サンプルデータ(環境変数 ``KAISETSU_SAMPLE_DIR``、無ければリポジトリの data/public)の
+フッ素アパタイトを読み、パターンを 1 回計算して R 因子が有限であることを確かめる。
+gemmi・numba・scipy が配布物に正しく入っているかをまとめて確認できる。GUI には依存しない。
 """
 
 from __future__ import annotations
