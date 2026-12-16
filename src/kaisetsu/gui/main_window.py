@@ -451,7 +451,8 @@ class MainWindow(QMainWindow):
         self.act_undo.setToolTip(
             tr(
                 "直前の精密化(または「初期値に戻す」)の前の値に全パラメータを戻します。"
-                "もう一度選ぶと戻す前の値に戻ります"
+                "もう一度選ぶと戻す前の値に戻ります。"
+                "そのあとで装置・背景・データ範囲・相の設定を変えたり、データや相を足したりすると戻せません"
             )
         )
         self.act_reset = self._add_action(
@@ -604,6 +605,9 @@ class MainWindow(QMainWindow):
         self.log_view.appendPlainText(text)
 
     def _refresh_tree(self) -> None:
+        # 作り直しても選択は残す(F5 や精密化のたびに、見ているヒストグラムの選択が外れないように)
+        current = self.tree.currentItem()
+        selected = current.data(0, Qt.ItemDataRole.UserRole) if current is not None else None
         self.tree.clear()
         root = QTreeWidgetItem([self.project.name or tr("プロジェクト")])
         root.setData(0, Qt.ItemDataRole.UserRole, ("project", None))
@@ -681,6 +685,13 @@ class MainWindow(QMainWindow):
                 item.setData(0, Qt.ItemDataRole.UserRole, ("pdf", i))
                 pdfs.addChild(item)
         self.tree.expandAll()
+        if selected:
+            for g in range(root.childCount()):
+                group = root.child(g)
+                for k in range(group.childCount()):
+                    data = group.child(k).data(0, Qt.ItemDataRole.UserRole)
+                    if data and tuple(data) == tuple(selected):
+                        self.tree.setCurrentItem(group.child(k))
 
     def _refresh_params(self) -> None:
         self.param_filter.set_phase_names(self.project.phases.keys())
@@ -814,6 +825,29 @@ class MainWindow(QMainWindow):
     def _set_dirty(self, flag: bool) -> None:
         self._dirty = bool(flag)
         self.setWindowModified(self._dirty)
+
+    def _forget_undo(self) -> None:
+        """「直前の精密化の前に戻す」の記録を捨てる(装置・背景・範囲・相の設定やデータを変えたあと)。
+
+        記録は精密化の前のパラメータの値・放射線・ハンプなので、あとから変えた設定の上に戻すと、
+        足したハンプが消え、変えた波長が前の値になり、範囲を変えた背景に前の範囲の係数が入った
+        (レビュー 2026-12-16 GA-3)。表の値の編集・除外領域・同位体は、記録に入っていないか、
+        値を戻すだけで済むので残す(戻して、もう一度で戻せる)。
+        """
+        self._undo_values = None
+        self.act_undo.setEnabled(False)
+
+    def _discard_fit_record(self) -> None:
+        """直近の精密化の esd と診断(未収束・相関・感度の無い変数)を捨てる。
+
+        フィットに使う点や散乱長を変えたあとも残り、変えたあとのモデルの結果のように表と
+        「結果の要約」に出ていた(レビュー 2026-12-16 GA-4 / RA-11)。
+        """
+        self.project.last_fit = None
+        for p in self.project.params:
+            p.esd = None
+        # 表は描き直すだけ(作り直すと、図で除外を足すたびに表の選択とスクロール位置が戻る)
+        self.table.viewport().update()
 
     def _on_param_edited(self, *_args: object) -> None:
         """表で値か「精密化」のチェックが変えられた。
@@ -1293,6 +1327,7 @@ class MainWindow(QMainWindow):
             )
         if data.metadata.get("decimal_comma"):
             self.log("  " + tr("小数点がカンマのファイルなので、カンマを小数点として読みました"))
+        self._forget_undo()
         self.mark_dirty()
         self._refresh_all()
         return True
@@ -1351,6 +1386,7 @@ class MainWindow(QMainWindow):
         )
         self.current_pdf = len(self.project.pdf_datasets) - 1
         self.current_view = "pdf"
+        self._forget_undo()
         self.mark_dirty()
         self._refresh_all()
         return True
@@ -1448,27 +1484,31 @@ class MainWindow(QMainWindow):
                 + "\n\n"
                 + tr("組成や多重度が論文と違うときは、ここを確認してください。"),
             )
+        self._forget_undo()
         self.mark_dirty()
         self._refresh_all()
         return True
 
     def _initial_scale(self, h: HistogramEntry) -> float:
         """観測強度の大きさからスケール因子の粗い初期値を作る。"""
+        pc_list = list(h.contributions.values())
+        if not pc_list:
+            return 1.0
+        save = [pc.scale for pc in pc_list]
         try:
-            pc_list = list(h.contributions.values())
-            if not pc_list:
-                return 1.0
-            save = [(pc.scale) for pc in pc_list]
             for pc in pc_list:
                 pc.scale = 1.0
             res = self.project.calculate(self.project.histograms.index(h))
-            for pc, s in zip(pc_list, save, strict=True):
-                pc.scale = s
             peak = np.nanmax(res.y_bragg)
             obs = np.nanmax(h.data.y - np.median(h.data.y))
             return float(obs / peak) if peak > 0 else 1.0
         except Exception:
             return 1.0
+        finally:
+            # 計算が失敗しても、試しに 1 にした他の相のスケールは必ず戻す(以前は戻さずに抜け、
+            # 精密化済みの相のスケールが 1 になった。レビュー 2026-12-16 GA-9)
+            for pc, s in zip(pc_list, save, strict=True):
+                pc.scale = s
 
     def edit_background(self) -> None:
         if not self.project.histograms:
@@ -1509,10 +1549,15 @@ class MainWindow(QMainWindow):
                 self.project.add_hump(self.current_hist, c, fwhm, height)
         label = tr("固定点補間") if kind == "points" else "Chebyshev"
         how = tr("観測から推定し直し") if estimate else tr("係数は引き継ぎ")
-        text = tr("背景を {label} {n} 項にしました({how})", label=label, n=n_terms, how=how)
+        # 項数は実際にできた数を出す(固定点補間は 2 点以上になる。以前は頼んだ数を出していて、
+        # 1 を選ぶと「1 項」と出て表には 2 本あった。レビュー 2026-12-16 GB-15)
+        text = tr(
+            "背景を {label} {n} 項にしました({how})", label=label, n=h.background.order, how=how
+        )
         if n_humps:
             text += tr("、ハンプ {n} 個", n=n_humps)
         self.log(text)
+        self._forget_undo()
         self.mark_dirty()
         self._refresh_all()
 
@@ -1552,7 +1597,9 @@ class MainWindow(QMainWindow):
             return
         h.isotopes = sel
         h.result = None
-        self.project.last_fit = None  # 天然の散乱長での精密化の診断・esd は使えない
+        # 天然の散乱長での精密化の診断・esd は使えない(以前は診断だけ消して、表の esd は残った。
+        # レビュー 2026-12-16 RA-11)
+        self._discard_fit_record()
         what = tr("、").join(f"{el} → {iso}" for el, iso in sel.items()) or tr("すべて天然")
         self.log(tr("h{i}: 中性子の同位体を {what} にしました", i=self.current_hist, what=what))
         self.mark_dirty()
@@ -1567,6 +1614,12 @@ class MainWindow(QMainWindow):
             from kaisetsu.gui.tof_dialog import TOFInstrumentDialog
 
             tdlg = TOFInstrumentDialog(h.instrument, self, h.sample)
+            bank = h.data.metadata.get("bank")
+            if isinstance(bank, int):
+                # 複数バンクの .instprm を読むときは、このヒストグラムのバンクを読む(以前は
+                # 読み込みのときだけ渡していて、あとから開くと常にバンク 1 を読んだ。
+                # レビュー 2026-12-16 GB-3)
+                tdlg.bank = bank
             if tdlg.exec() != TOFInstrumentDialog.DialogCode.Accepted:
                 return
             tinst, tsmp = tdlg.result_instrument(), tdlg.result_sample()
@@ -1578,6 +1631,7 @@ class MainWindow(QMainWindow):
             h.sample = tsmp
             self.project.build_parameters()
             self.log(tr("TOF 装置パラメータを更新しました"))
+            self._forget_undo()
             self.mark_dirty()
             self._refresh_all()
             return
@@ -1593,6 +1647,7 @@ class MainWindow(QMainWindow):
         h.sample = smp
         self.project.build_parameters()
         self.log(tr("装置パラメータを更新しました"))
+        self._forget_undo()
         self.mark_dirty()
         self._refresh_all()
 
@@ -1615,6 +1670,11 @@ class MainWindow(QMainWindow):
             return  # 何も変えずに OK(未保存の印も付けない。GM-8)
         if not self._range_keeps_points(h, x_min, x_max, ranges):
             return
+        if (x_min, x_max) != (h.x_min, h.x_max):
+            # 範囲を変えると Chebyshev 背景の係数が新しい定義域に書き直されるので、前の値には
+            # 戻せない。除外領域だけの変更は、図の上で足したときと同じく記録を残す
+            # (レビュー 2026-12-16 GA-3)
+            self._forget_undo()
         self.project.set_range(i, x_min, x_max)
         h.set_excluded(ranges)
         if h.excluded:
@@ -1690,6 +1750,7 @@ class MainWindow(QMainWindow):
         if not self._range_keeps_points(h, h.x_min, h.x_max, [*h.excluded, (lo, hi)]):
             return
         h.set_excluded([*h.excluded, (lo, hi)])
+        self._discard_fit_record()
         self.log(
             tr("h{i}: {lo:.3f}〜{hi:.3f} を除外しました(帯の右クリックで解除)", i=i, lo=lo, hi=hi)
         )
@@ -1702,7 +1763,10 @@ class MainWindow(QMainWindow):
         if cur is None or self._running:
             return
         _, h = cur
+        before = list(h.excluded)
         h.set_excluded([(float(a), float(b)) for a, b in ranges])
+        if h.excluded != before:
+            self._discard_fit_record()
         self.mark_dirty()
         self._refresh_plot()
 
@@ -1713,16 +1777,21 @@ class MainWindow(QMainWindow):
         from kaisetsu.gui.phase_dialog import PhaseDialog
 
         name = self.current_phase or next(iter(self.project.phases))
-        dlg = PhaseDialog(
-            self.project,
-            name,
-            min(self.current_hist, max(len(self.project.histograms) - 1, 0)),
-            self,
-        )
+        hists = self.project.histograms
+        hist = min(self.current_hist, max(len(hists) - 1, 0))
+        if hists and name not in hists[hist].contributions:
+            # 表示中のヒストグラムがこの相を含まない(相を限って足したヒストグラム)。相を含む
+            # ヒストグラムの設定を出す(以前は KeyError で開けなかった。レビュー 2026-12-16 GA-7)
+            hist = next((i for i, h in enumerate(hists) if name in h.contributions), hist)
+        dlg = PhaseDialog(self.project, name, hist, self)
         if dlg.exec() != PhaseDialog.DialogCode.Accepted:
             return
         for line in dlg.apply():
             self.log(line)
+        if not dlg.changed:
+            # 何も変えずに OK(未保存の印を付けない。レビュー 2026-12-16 GA-12)
+            return
+        self._forget_undo()
         self.mark_dirty()
         self._refresh_all()
 
@@ -1732,6 +1801,10 @@ class MainWindow(QMainWindow):
     def recalculate(self) -> None:
         if self._running:
             return
+        # 木の表示(Kα2 / Kβ の有無、TOF の DIFC)も今のモデルに合わせる。精密化・F5・Ctrl+Z では
+        # 作り直していなかったので、標準手順が Kα2 を外しても「+ Kα2」のままだった
+        # (レビュー 2026-12-16 GA-10)
+        self._refresh_tree()
         self._refresh_plot()
         self._refresh_structure()  # 表で直した座標を 3D 表示にも反映する
         if self.project.phases and (self.project.histograms or self.project.pdf_datasets):
@@ -1766,8 +1839,12 @@ class MainWindow(QMainWindow):
         self.mark_dirty()
         self._after_restore()
 
-    def reset_to_initial(self, confirm: bool = True) -> None:
-        """全パラメータを初期値(読み込んだとき・設定し直したときの値)に戻す。"""
+    def reset_to_initial(self, *, confirm: bool = True) -> None:
+        """全パラメータを初期値(読み込んだとき・設定し直したときの値)に戻す。
+
+        confirm はキーワード専用。位置引数だと、メニューの QAction.triggered が渡す
+        checked(False)が confirm に入り、確認なしで戻していた(レビュー 2026-12-16 GA-1)。
+        """
         if not any(True for _ in self.project.params):
             return
         if self._running:
@@ -1822,6 +1899,7 @@ class MainWindow(QMainWindow):
         # 戻すときにハンプが変わると Project がパラメータ集合を作り直す(UndoState.restore)。
         # 表に今の集合を渡し直す(refresh だけだと古い集合を表示し続け、編集が効かない)
         self._refresh_params()
+        self._refresh_tree()  # 戻した Kα2 の比を木の表示にも(GA-10)
         self._refresh_plot()
         self._refresh_structure()
         if self.project.phases and (self.project.histograms or self.project.pdf_datasets):
@@ -1952,6 +2030,7 @@ class MainWindow(QMainWindow):
         # 標準手順のハンプ試行は build_parameters() で ParameterSet を作り直すことがあるので、
         # 表には今の集合を渡し直す(refresh() だと古い集合を表示し続けた。レビュー 2026-10-18 H4)
         self._refresh_params()
+        self._refresh_tree()  # 標準手順が外した Kα2、精密化した DIFC を木の表示にも(GA-10)
         self._refresh_plot()
         self._refresh_structure()
         if ok and self.project.last_fit is not None:
@@ -1980,8 +2059,14 @@ class MainWindow(QMainWindow):
             return
         from kaisetsu.gui.residual_dialog import ResidualDialog
 
+        humps = [len(h.humps) for h in self.project.histograms]
+        excluded = [list(h.excluded) for h in self.project.histograms]
         dlg = ResidualDialog(self.project, self, main=self)
         dlg.exec()
+        if [len(h.humps) for h in self.project.histograms] != humps:
+            self._forget_undo()  # 足したハンプを Ctrl+Z が消さないように(GA-3)
+        if [list(h.excluded) for h in self.project.histograms] != excluded:
+            self._discard_fit_record()  # 除外を足す前の esd と診断は使えない(GA-4)
 
     def show_summary(self) -> None:
         if not (self.project.phases and (self.project.histograms or self.project.pdf_datasets)):
@@ -2029,8 +2114,8 @@ class MainWindow(QMainWindow):
 
         dlg = MEMDialog(self.project, self)
         dlg.exec()
-        if dlg.result is not None and dlg.mpf.value() > 0:
-            self.mark_dirty()  # MPF はパターンフィッティングでパラメータを動かす
+        # 未保存の印は付けない。MPF は複製の上で回り、返ってくるのは密度だけで、本体のモデルは
+        # 変わらない(以前は MPF を回して閉じただけで保存を聞かれた。レビュー 2026-12-16 GA-11)
         self._refresh_all()
 
     def run_sequence(self) -> None:

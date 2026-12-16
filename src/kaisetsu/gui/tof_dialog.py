@@ -150,7 +150,6 @@ class TOFInstrumentDialog(QDialog):
             sp = QDoubleSpinBox()
             sp.setRange(lo, hi)
             sp.setDecimals(decimals)
-            sp.setValue(float(getattr(inst, attr)))
             if tip:
                 sp.setToolTip(tip)
             form.addRow(label, sp)
@@ -163,12 +162,14 @@ class TOFInstrumentDialog(QDialog):
             sp = QDoubleSpinBox()
             sp.setRange(lo, hi)
             sp.setDecimals(decimals)
-            sp.setValue(float(getattr(inst, attr)))
             if tip:
                 sp.setToolTip(tip)
             zf.addRow(label, sp)
             self.zr_spins[attr] = sp
         layout.addWidget(self.zr_box)
+        #: 欄に入れたときに表示された値(触っていない欄を見分ける)
+        self._shown: dict[str, float] = {}
+        self._show_values(inst)
         self.kind.setCurrentIndex(max(self.kind.findData(inst.profile_kind), 0))
         self._update_enabled()
         smp = QGroupBox(tr("試料"))
@@ -217,12 +218,19 @@ class TOFInstrumentDialog(QDialog):
         for attr in _GSAS3_ONLY:
             self.spins[attr].setEnabled(not zr)
 
+    def _show_values(self, inst: TOFInstrument) -> None:
+        """装置の値を欄に入れ、表示された値を控える。
+
+        バンクの 2θ は絶対値を出す(計算は絶対値を使う。GSAS の背面バンクは負で書いてあることがある)。
+        """
+        for attr, sp in (*self.spins.items(), *self.zr_spins.items()):
+            value = float(getattr(inst, attr))
+            sp.setValue(abs(value) if attr == "two_theta" else value)
+            self._shown[attr] = sp.value()
+
     def set_instrument(self, inst: TOFInstrument) -> None:
         self._inst = inst
-        for attr, sp in self.spins.items():
-            sp.setValue(float(getattr(inst, attr)))
-        for attr, sp in self.zr_spins.items():
-            sp.setValue(float(getattr(inst, attr)))
+        self._show_values(inst)
         self.kind.setCurrentIndex(max(self.kind.findData(inst.profile_kind), 0))
         self._update_enabled()
 
@@ -237,10 +245,16 @@ class TOFInstrumentDialog(QDialog):
         return original if abs(v - original) < 0.5 * 10.0 ** (-spin.decimals()) else v
 
     def result_instrument(self) -> TOFInstrument:
-        """ダイアログの値から装置を作る。変えていない欄は元の値(丸める前)を保つ。"""
+        """ダイアログの値から装置を作る。変えていない欄は元の値(丸める前)を保つ。
+
+        触っていない欄は、欄の範囲の外の値でも元のまま返す。以前は元の値と表示桁で比べていたので、
+        負のバンク角(−90°)が欄の下限の 1° に、精密化で負になった X が 0 になり、開いて OK する
+        だけで Lorentz 因子や幅が変わった(レビュー 2026-12-16 GA-6 / GB-1)。
+        """
         kw: dict[str, object] = {}
         for attr, sp in (*self.spins.items(), *self.zr_spins.items()):
-            kw[attr] = self._keep(sp, float(getattr(self._inst, attr)))
+            original = float(getattr(self._inst, attr))
+            kw[attr] = original if sp.value() == self._shown[attr] else self._keep(sp, original)
         kw["profile_kind"] = str(self.kind.currentData())
         kw["flight_path_m"] = self._inst.flight_path_m
         return TOFInstrument(**kw)
