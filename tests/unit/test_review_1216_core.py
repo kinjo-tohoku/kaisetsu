@@ -6,6 +6,7 @@ GA / GB = GUI、IO = 入出力、MI = その他)。
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -22,6 +23,13 @@ from kaisetsu.api import (
     SpaceGroup,
     Structure,
     read_powder_data,
+)
+from kaisetsu.io.project import (
+    clone_project,
+    load_project,
+    project_from_dict,
+    project_to_dict,
+    save_project,
 )
 from kaisetsu.refine.project import HistogramEntry
 from kaisetsu.refine.recipe import _tie_uiso_group
@@ -142,3 +150,75 @@ def test_undo_state_restores_extracted_intensities(data_dir: Path) -> None:
     after.restore(proj)
     assert proj.phases["PbSO4"].f2_tables[0] == table1
     assert proj.rfactors()["total"].rwp == rwp1
+
+
+# ----------------------------------------------------------------------
+# GA-8 / IO-1: 直近の精密化の記録(未収束・相関・感度なし)は保存して開き直しても残る
+# ----------------------------------------------------------------------
+def _unconverged_nickel() -> Project:
+    """評価回数の上限で止まり、ゼロ点と試料変位が区別できず、disp_x に感度が無い精密化の後。"""
+    p, _h = _nickel()
+    p.params["Ni:cell:a"].value = 3.5246
+    p.params["h0:inst:w"].value = 0.006
+    p.params.apply_all()
+    p.vary(
+        "h0:bkg:0", "h0:Ni:scale", "Ni:cell:a", "h0:inst:w",
+        "h0:inst:zero", "h0:sample:displacement", "h0:sample:disp_x",
+    )  # fmt: skip
+    p.refine(max_cycles=1)
+    return p
+
+
+def test_last_fit_survives_save_and_reload(tmp_path: Path) -> None:
+    p = _unconverged_nickel()
+    fit = p.last_fit
+    assert fit is not None and fit.hit_evaluation_limit
+    assert fit.insensitive == ["h0:sample:disp_x"]
+    p.last_fit = fit = replace(fit, degenerate=[["Ni:cell:a", "h0:inst:zero"]])
+    notes = p.diagnostics()
+    assert any("収束していません" in n for n in notes)
+    assert any("相関" in n and "h0:sample:displacement" in n for n in notes)
+    assert any("感度がありません" in n for n in notes)
+    assert any("組み合わせでしか決まりません" in n for n in notes)
+
+    path = save_project(p, tmp_path / "ni.kaisetsu.json")
+    q = load_project(path)
+    back = q.last_fit
+    assert back is not None
+    assert (back.success, back.status, back.message) == (fit.success, fit.status, fit.message)
+    assert back.names == fit.names
+    assert back.insensitive == fit.insensitive and back.degenerate == fit.degenerate
+    assert (back.n_data, back.n_params, back.n_evaluations) == (
+        fit.n_data, fit.n_params, fit.n_evaluations,
+    )  # fmt: skip
+    assert np.allclose(back.correlation, fit.correlation, atol=1e-12)
+    assert np.allclose(back.esd, fit.esd, rtol=1e-12, atol=0.0)
+    assert np.allclose(back.covariance, fit.covariance, rtol=1e-9, atol=0.0)
+    q.rfactors()  # 残差の点検は計算パターンがあるときだけ動く(保存前と条件をそろえる)
+    assert q.diagnostics() == notes
+    # 複製(保存形式を経由する)でも同じ
+    c = clone_project(p)
+    c.rfactors()
+    assert c.diagnostics() == notes
+
+
+def test_projects_without_a_fit_record_still_open(tmp_path: Path) -> None:
+    p = _unconverged_nickel()
+    d = project_to_dict(p)
+    assert d["schema_version"] == 2  # 項目を足しただけ。前の版でもこのファイルは開ける
+    # 前の版で保存したファイル(項目が無い)
+    old = {k: v for k, v in d.items() if k != "last_fit"}
+    assert project_from_dict(old).last_fit is None
+    # 精密化していないプロジェクト
+    fresh, _h = _nickel()
+    assert project_from_dict(project_to_dict(fresh)).last_fit is None
+    # 記録が壊れている・今のパラメータと合わない(手で書き換えた)ときは、記録だけ捨てて開く
+    for broken in (
+        "x",
+        {"names": ["no:such:param"], "esd": [0.0], "correlation": [[1.0]]},
+        {**d["last_fit"], "correlation": [[1.0]]},
+        {**d["last_fit"], "esd": None},
+    ):
+        q = project_from_dict({**d, "last_fit": broken})
+        assert q.last_fit is None
+        assert q.snapshot() == p.snapshot()
