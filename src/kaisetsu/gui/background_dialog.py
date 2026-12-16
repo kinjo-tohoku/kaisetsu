@@ -53,6 +53,8 @@ class BackgroundDialog(QDialog):
         self.n_terms.setRange(1, 60)
         self.n_terms.setValue(n_terms)
         form.addRow(tr("項数(固定点の数)"), self.n_terms)
+        self.kind.currentIndexChanged.connect(self._update_minimum)
+        self._update_minimum()
         self.estimate = QCheckBox(
             tr("観測パターンから背景を推定し直す(ピークを避けて滑らかな曲線を当てる)")
         )
@@ -94,6 +96,13 @@ class BackgroundDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
+
+    def _update_minimum(self) -> None:
+        """固定点補間は 2 点以上(1 点では補間できない)。
+
+        以前は 1 を選べて、実際には 2 点になった(レビュー 2026-12-16 GB-15)。
+        """
+        self.n_terms.setMinimum(2 if self.kind.currentData() == "points" else 1)
 
     def values(self) -> tuple[int, bool]:
         return int(self.n_terms.value()), bool(self.estimate.isChecked())

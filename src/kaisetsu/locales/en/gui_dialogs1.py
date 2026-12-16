@@ -166,6 +166,7 @@ T: dict[str, str] = {
     "サイトの変位パラメータ": "Site displacement parameters",
     "チェックしたサイトを異方性(U11〜U23)にします。外すと等方性(U_iso)に戻します。": "Checked sites become anisotropic (U11–U23). Unchecking returns them to isotropic (U_iso).",
     "{phase}: 強度の扱いを {mode} にしました": "{phase}: intensity treatment set to {mode}",
+    "{phase}: データの範囲にこの相の反射がありません(格子定数・波長・データ範囲を確かめてください)": "{phase}: no reflections of this phase fall in the data range (check the lattice parameters, wavelength and fit range)",
     "{phase}: 選択配向の軸を {axis} にしました": "{phase}: preferred-orientation axis set to {axis}",
     "{phase}: 歪み広がりを Stephens の異方的モデル にしました": "{phase}: strain broadening set to the Stephens anisotropic model",
     "{phase}: 歪み広がりを 等方 にしました": "{phase}: strain broadening set to isotropic",

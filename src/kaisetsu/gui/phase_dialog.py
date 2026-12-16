@@ -42,6 +42,8 @@ class PhaseDialog(QDialog):
         self.project = project
         self.phase = phase
         self.hist = hist
+        #: apply() がモデルを変えたか(何も変えずに OK なら偽のまま)
+        self.changed = False
         ph = project.phases[phase]
         self.setWindowTitle(tr("相の設定: {phase}", phase=phase))
         layout = QVBoxLayout(self)
@@ -68,7 +70,9 @@ class PhaseDialog(QDialog):
         )))  # fmt: skip
         layout.addWidget(mode)
 
-        pc = project.histograms[hist].contributions[phase] if project.histograms else None
+        # 相を含まないヒストグラム(相を限って足したもの)では、ヒストグラムごとの欄を使えなくする
+        # (以前は KeyError でダイアログが開かなかった。レビュー 2026-12-16 GA-7)
+        pc = project.histograms[hist].contributions.get(phase) if project.histograms else None
         po = QGroupBox(tr("選択配向とサイズ・歪み(ヒストグラム h{hist})", hist=hist))
         pf = QFormLayout(po)
         axis = pc.march_dollase_axis if pc is not None else (0, 0, 1)
@@ -171,10 +175,11 @@ class PhaseDialog(QDialog):
         fit_dialog_to_screen(self, buttons)
 
     def apply(self) -> list[str]:
-        """設定をプロジェクトに反映し、ログに出す行を返す。"""
+        """設定をプロジェクトに反映し、ログに出す行を返す。何か変えたら `changed` を真にする。"""
         proj = self.project
         ph = proj.phases[self.phase]
         notes: list[str] = []
+        changed = False
         mode = str(self.mode.currentData())
         was = "pawley" if ph.pawley else ("le_bail" if ph.le_bail else "structure")
         if mode != was or self.reset_table.isChecked():
@@ -200,8 +205,18 @@ class PhaseDialog(QDialog):
                     mode=self.mode.currentText(),
                 )
             )
-        if proj.histograms:
-            pc = proj.histograms[self.hist].contributions[self.phase]
+            if mode != "structure" and proj.histograms and not any(ph.f2_tables.values()):
+                # 反射が 1 本も無い範囲では抽出強度の表が空になる。図に何も出ない理由を知らせる
+                # (レビュー 2026-12-16 GB-5)
+                notes.append(
+                    tr(
+                        "{phase}: データの範囲にこの相の反射がありません"
+                        "(格子定数・波長・データ範囲を確かめてください)",
+                        phase=self.phase,
+                    )
+                )
+        pc = proj.histograms[self.hist].contributions.get(self.phase) if proj.histograms else None
+        if pc is not None:
             axis = tuple(int(sb.value()) for sb in self.axis)
             if axis == (0, 0, 0):
                 axis = (0, 0, 1)
@@ -210,10 +225,13 @@ class PhaseDialog(QDialog):
                 notes.append(
                     tr("{phase}: 選択配向の軸を {axis} にしました", phase=self.phase, axis=axis)
                 )
+            # ログに行を出さない変更も、変更として数える(直近の計算パターンを捨て、未保存にする)
             if self.size_lf.value() != self._lf_shown[0]:
                 pc.size_lorentz_fraction = float(self.size_lf.value())
+                changed = True
             if self.strain_lf.value() != self._lf_shown[1]:
                 pc.strain_lorentz_fraction = float(self.strain_lf.value())
+                changed = True
             want = self.stephens.isChecked()
             if want != (pc.stephens is not None):
                 proj.enable_stephens(self.hist, self.phase, want)
@@ -263,7 +281,6 @@ class PhaseDialog(QDialog):
                     radius=ph.brindley_radius_um,
                 )
             )
-        changed = False
         for site in ph.structure.sites:
             want = self.site_boxes[site.label].isChecked()
             if want and site.u_aniso is None:
@@ -289,7 +306,9 @@ class PhaseDialog(QDialog):
                         u=site.u_iso,
                     )
                 )
-        if changed or notes:
+        # 何も変えずに OK したときは未保存の印を付けない(レビュー 2026-12-16 GA-12)
+        self.changed = bool(changed or notes)
+        if self.changed:
             proj.build_parameters()
         return notes
 

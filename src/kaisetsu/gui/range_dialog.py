@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -107,12 +108,31 @@ class RangeDialog(QDialog):
         fit_dialog_to_screen(self, self.buttons)
 
     # ------------------------------------------------------------------
+    def _format(self, value: float) -> str:
+        return ("{:.1f}" if self._unit == "μs" else "{:.3f}").format(value)
+
     def _append_row(self, lo: float, hi: float) -> None:
         r = self.table.rowCount()
         self.table.insertRow(r)
-        fmt = "{:.1f}" if self._unit == "μs" else "{:.3f}"
-        self.table.setItem(r, 0, QTableWidgetItem(fmt.format(lo)))
-        self.table.setItem(r, 1, QTableWidgetItem(fmt.format(hi)))
+        for col, value in enumerate((lo, hi)):
+            item = QTableWidgetItem(self._format(value))
+            # 表示は桁を丸めるので、丸める前の値を控える(`_cell_value`)
+            item.setData(Qt.ItemDataRole.UserRole, float(value))
+            self.table.setItem(r, col, item)
+
+    def _cell_value(self, row: int, col: int) -> float:
+        """セルの値。書き換えていないセルは丸める前の値を返す。
+
+        以前は表示の文字列(小数 3 桁、TOF は 1 桁)を読み直していたので、図の上でドラッグして
+        作った除外領域の端が、開いて OK するだけで丸まった。変更なしの判定も通らず、esd と
+        直近の精密化の記録まで消えた(レビュー 2026-12-16 GB-4)。
+        """
+        item = self.table.item(row, col)
+        text = item.text()
+        original = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(original, float) and text == self._format(original):
+            return original
+        return float(text)
 
     def _add_row(self) -> None:
         # 既定は範囲の真ん中に幅 1% の領域(そのまま書き換えてもらう)
@@ -132,8 +152,8 @@ class RangeDialog(QDialog):
         out: list[tuple[float, float]] = []
         for r in range(self.table.rowCount()):
             try:
-                a = float(self.table.item(r, 0).text())
-                b = float(self.table.item(r, 1).text())
+                a = self._cell_value(r, 0)
+                b = self._cell_value(r, 1)
             except (AttributeError, ValueError):
                 continue
             lo, hi = (a, b) if a <= b else (b, a)

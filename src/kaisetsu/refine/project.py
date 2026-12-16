@@ -2041,9 +2041,16 @@ class Project:
     ) -> None:
         """相を Pawley モードにする(反射強度は残差評価のたびに線形最小二乗で決まる)。"""
         ph = self.phases[phase]
+        before = (ph.pawley, ph.le_bail)
         ph.pawley = True
         ph.le_bail = False
-        self._init_f2_table(phase, hist, from_structure)
+        try:
+            self._init_f2_table(phase, hist, from_structure)
+        except Exception:
+            # 表を作れなかったら相の扱いを元に戻す。旗だけ変わると、以後の計算のたびに表を作ろうと
+            # して同じ例外で落ち続けた(レビュー 2026-12-16 GB-5)
+            ph.pawley, ph.le_bail = before
+            raise
         self._lock_extracted_scale(phase)
         # 強度の出どころを変えたので、直近の計算パターンは使えない(rfactors() が古い Rwp を
         # 返していた。build_parameters / restore と同じ扱い。レビュー 2026-12-12 RC-6)
@@ -2063,9 +2070,14 @@ class Project:
         何桁も違うことがある(切り替えた直後の図と、最初の最小二乗のため)。
         """
         ph = self.phases[phase]
+        before = (ph.le_bail, ph.pawley)
         ph.le_bail = True
         ph.pawley = False
-        self._init_f2_table(phase, hist, from_structure)
+        try:
+            self._init_f2_table(phase, hist, from_structure)
+        except Exception:
+            ph.le_bail, ph.pawley = before  # start_pawley と同じ(レビュー 2026-12-16 GB-5)
+            raise
         self._lock_extracted_scale(phase)
         self.invalidate_results()
         if update and self.histograms:
@@ -2129,7 +2141,9 @@ class Project:
                 h.effective_d_min(),
                 h.effective_d_max() or math.inf,
             )
-            if from_structure and ph.structure.sites:
+            # 範囲に反射が 1 本も無いとき(狭い範囲、格子定数や波長の取り違え)は空の表にする。
+            # 以前は空の配列の max() が例外になった(レビュー 2026-12-16 GB-5)
+            if from_structure and ph.structure.sites and len(refl):
                 f2 = powder_structure_factor_squared(
                     ph.structure,
                     refl.hkl,
@@ -2145,7 +2159,7 @@ class Project:
                 for hk, val in zip(refl.hkl, f2, strict=True)
             }
             pc.f2_table = ph.f2_tables[i]
-            pc.f2_default = float(np.mean(f2))
+            pc.f2_default = float(np.mean(f2)) if len(f2) else 1.0
 
     def le_bail_update(
         self, *, max_iter: int = 1, tol: float = LE_BAIL_UPDATE_TOL, weighted: bool = True
