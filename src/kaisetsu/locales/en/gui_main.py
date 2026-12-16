@@ -130,6 +130,7 @@ T: dict[str, str] = {
     "精密化の実行中は表示できません(終わってから開いてください)": "Cannot be shown while a refinement is running (open it after the refinement finishes)",
     "先に粉末データと相を読み込み、Rietveld 精密化を行ってください": "Load powder data and a phase and run a Rietveld refinement first",
     "精密化の実行中は使えません(Esc で中止)": "Not available while a refinement is running (Esc to stop)",
+    "精密化の実行中なので、更新のインストーラは起動しませんでした(終わってから「ヘルプ」→「更新を確認」でやり直せます)": 'A refinement is running, so the update installer was not started (when it finishes, use Help → "Check for updates" again)',
     "先に 1 つ目のデータで精密化しておいてください": "Refine the first data set first",
     "逐次精密化の最後のデータ": "the last data set of the sequential refinement",
     # ---- main_window: ヘルプ・終了 ----

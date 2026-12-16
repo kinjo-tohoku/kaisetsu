@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 from kaisetsu import __version__
 from kaisetsu.gui.i18n import tr
 from kaisetsu.update import (
+    DOWNLOAD_TIMEOUT,
     DownloadCancelled,
     DownloadIntegrityError,
     InstallKind,
@@ -58,13 +59,20 @@ Fetcher = Callable[[], ReleaseInfo]
 #: 画面には tr("中止しました") を出す)
 _CANCELLED = "cancelled"
 
-#: 終了時に切り離した確認スレッド(走ったまま QThread を壊すと Qt が異常終了するので、
+#: ダウンロードを中止して閉じるときに、スレッドが終わるのを待つ時間 [ms]。読み取りの合間なら
+#: すぐ終わる。サーバーが応答を止めているとこの時間では終わらないので、切り離す
+STOP_WAIT_MSEC = 5000
+#: 終了時に、切り離したスレッドが終わるのを待つ時間 [ms]。応答の止まったダウンロードの読み取りが
+#: 待ち時間(DOWNLOAD_TIMEOUT)で戻るまでを見込む
+DETACHED_WAIT_MSEC = int(1000 * DOWNLOAD_TIMEOUT) + 5000
+
+#: 切り離した確認・ダウンロードのスレッド(走ったまま QThread を壊すと Qt が異常終了するので、
 #: `wait_for_detached()` で終わるのを待ってから壊す)
 _DETACHED: list[tuple[QThread, QObject]] = []
 
 
-def wait_for_detached(msec: int = 15000) -> None:
-    """切り離した確認スレッドが終わるのを待つ(app.main の最後で呼ぶ)。"""
+def wait_for_detached(msec: int = DETACHED_WAIT_MSEC) -> None:
+    """切り離した確認・ダウンロードのスレッドが終わるのを待つ(app.main の最後で呼ぶ)。"""
     for thread, _worker in _DETACHED:
         if thread.isRunning():
             thread.wait(msec)
@@ -359,11 +367,33 @@ class UpdateDialog(QDialog):
             app.closeAllWindows()
 
     def _stop_download(self) -> None:
+        """ダウンロードを中止する。待っても終わらないスレッドは切り離す。
+
+        中止が効くのは読み取りの合間だけなので、サーバーが応答を止めていると待ち時間のうちに
+        終わらない。以前はそのまま戻り、走っているスレッドがダイアログの子に残った。その間に
+        メインウィンドウを閉じて終了すると、スレッドごと壊れて異常終了した(レビュー 2026-12-16
+        MI-3)。確認のスレッドと同じく親を外して一覧に移し、終わるのは `wait_for_detached()`
+        (app.main の最後)で待つ。
+        """
         self._closed = True
-        if self._thread is not None and self._thread.isRunning():
-            if self._worker is not None:
-                self._worker.cancel()
-            self._thread.wait(5000)
+        thread, worker = self._thread, self._worker
+        if thread is None or not thread.isRunning():
+            return
+        if worker is not None:
+            worker.cancel()
+        if thread.wait(STOP_WAIT_MSEC):
+            return
+        if worker is not None:
+            for signal, slot in (
+                (worker.progress, self._on_progress),
+                (worker.finished, self._on_downloaded),
+            ):
+                with contextlib.suppress(RuntimeError, TypeError):
+                    signal.disconnect(slot)
+            _DETACHED.append((thread, worker))
+        thread.setParent(None)
+        self._thread = None
+        self._worker = None
 
     def reject(self) -> None:
         # Esc で閉じたときもダウンロードを中止する。以前は Esc ではダイアログが隠れるだけで、
@@ -442,7 +472,12 @@ class UpdateChecker(QObject):
         親付きの QThread を走ったまま壊すと Qt が異常終了する(終了コード 127、配布物では
         「動作を停止しました」。レビュー 2026-10-17 GUI #13)。親を外してモジュールの一覧に移し、
         結果の受け取りを切る。終わるのは `wait_for_detached()`(app.main の最後)で待つ。
+
+        更新のダイアログがダウンロード中なら、それも中止する(メインウィンドウを閉じただけでは
+        子のダイアログに closeEvent は届かないので、ここで止める)。
         """
+        if self.dialog is not None:
+            self.dialog._stop_download()
         thread, worker = self._thread, self._worker
         self._busy = False
         if thread is None or not thread.isRunning():
