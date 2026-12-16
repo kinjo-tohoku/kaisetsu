@@ -32,7 +32,7 @@ def test_export_to_an_unwritable_path_shows_the_reason(
 ) -> None:
     """前に書き出した CSV を Excel で開いたまま同じ名前で書き出す、などで書けないとき。
 
-    以前は例外がそのまま上がり、「予期しないエラー」のダイアログになった。書けない場所の代わりに
+    以前は例外がそのまま上がり、「処理の途中でエラーが起きました … PermissionError」とだけ出た。書けない場所の代わりに
     フォルダの名前を渡して確かめる(どちらも OSError)。
     """
     win = tiny_window
