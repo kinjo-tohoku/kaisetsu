@@ -58,7 +58,6 @@ from kaisetsu.profile.background import (
     InterpolatedBackground,
     estimate_chebyshev_background,
 )
-from kaisetsu.profile.corrections import brindley_factor
 from kaisetsu.profile.stephens import MONOMIALS, monomial_name, stephens_constraint
 from kaisetsu.profile.texture import basis_size, coefficient_names, texture_index
 from kaisetsu.refine.constraints import (
@@ -68,6 +67,7 @@ from kaisetsu.refine.constraints import (
     lattice_parameter_names,
     position_constraint,
 )
+from kaisetsu.refine.fractions import Microabsorption, fraction_jacobians, weight_fractions
 from kaisetsu.refine.lsq import FitResult, refine_least_squares
 from kaisetsu.refine.parameters import Parameter, ParameterSet
 from kaisetsu.refine.pawley import PawleySolution, solve_pawley
@@ -2728,64 +2728,116 @@ class Project:
                     )
         return notes
 
-    def phase_fractions(self, hist: int = 0) -> dict[str, tuple[float, float]]:
-        """ヒストグラム hist での各相の重量分率と esd(相の名前 → (W, σ_W))。
+    def phase_fractions(self, hist: int = 0) -> dict[str, tuple[float, float | None]]:
+        """ヒストグラム hist での各相の重量分率と標準不確かさ(相の名前 → (W, σ_W))。
 
         W_p = S_p M_p / Σ_j S_j M_j(Hill & Howard, J. Appl. Cryst. 20, 467 (1987) の
         W_p ∝ S_p (ZMV)_p を、スケール因子が 1/V を陽に含むこのプログラムの定義に直したもの。
-        M は単位胞の質量)。σ_W はスケール因子の esd から相関を無視して伝播させた値。
-        Le Bail / Pawley 相はスケールに意味が無いので除外する。
+        M は単位胞の質量)。Le Bail / Pawley 相はスケールに意味が無いので除外する。
 
         相に Brindley の粒子半径が設定されていれば(X 線のみ)、微小吸収因子 τ_p で
         W_p ∝ S_p M_p / τ_p と補正する。τ_p は混合物の平均線吸収係数 μ̄ = Σ W_p μ_p に
-        依存するので数回反復する。
+        依存するので数回反復する(`kaisetsu.refine.fractions`)。
+
+        σ_W は直近の精密化の共分散 C から J C Jᵀ で求める(J は重量分率の精密化変数についての
+        微分)。ピークが重なる相どうしはスケール因子に負の相関があり、esd だけを二乗和で伝播すると
+        小さく出る(格子定数の差 0.01 % の合成 2 相で 1.77 wt%、反復試行のばらつきは 2.49 wt%。
+        docs/validation/phase_fraction_esd.md)。拘束したスケール因子と、占有率を動かした相の
+        単位胞の質量も、精密化変数を通して入る。直近の精密化の記録が無いとき、その精密化で
+        スケール因子も占有率も動かしていないときは σ_W を None にする(0 と区別する)。
         """
         h = self.histograms[hist]
-        items: list[tuple[str, float, float, float]] = []
-        for pname in h.contributions:
-            ph = self.phases[pname]
-            if ph.uses_f2_table:
-                continue
-            p = self.params[f"h{hist}:{pname}:scale"]
-            items.append((pname, p.value, p.esd or 0.0, ph.structure.cell_mass()))
-        rad = h.instrument.radiation
-        use_brindley = rad.is_xray and any(
-            self.phases[n].brindley_radius_um > 0 for n, _, _, _ in items
+        names = [n for n in h.contributions if not self.phases[n].uses_f2_table]
+        scales = np.array(
+            [self.params[f"h{hist}:{n}:scale"].value for n in names], dtype=np.float64
         )
-        if use_brindley and len(items) > 1:
-            mu = {}
-            dens = {}
-            for n, _, _, _ in items:
-                st = self.phases[n].structure
-                mu[n] = st.linear_absorption_coefficient(rad.wavelength)
-                dens[n] = st.density()
-            tau = dict.fromkeys(mu, 1.0)
-            for _ in range(6):
-                raw = {n: s * m / tau[n] for n, s, _, m in items}
-                tot = sum(raw.values())
-                w = {n: v / tot for n, v in raw.items()} if tot > 0 else dict.fromkeys(raw, 0.0)
-                # 体積分率で平均した線吸収係数
-                vol = {n: w[n] / dens[n] if dens[n] > 0 else 0.0 for n in w}
-                vtot = sum(vol.values())
-                mu_bar = sum(vol[n] / vtot * mu[n] for n in vol) if vtot > 0 else 0.0
-                for n in tau:
-                    r_cm = self.phases[n].brindley_radius_um * 1e-4
-                    tau[n] = float(brindley_factor((mu[n] - mu_bar) * r_cm))
-            items = [(n, s / tau[n], e / tau[n], m) for n, s, e, m in items]
-        total = sum(s * m for _, s, _, m in items)
-        if total <= 0:
-            return {name: (0.0, 0.0) for name, _, _, _ in items}
-        out: dict[str, tuple[float, float]] = {}
-        for name, s, _, m in items:
-            var = 0.0
-            for name2, _, es2, m2 in items:
-                if name2 == name:
-                    d = m * (total - s * m) / total**2
-                else:
-                    d = -(m * s * m2) / total**2
-                var += (d * es2) ** 2
-            out[name] = (s * m / total, math.sqrt(var))
+        masses = np.array([self.phases[n].structure.cell_mass() for n in names], dtype=np.float64)
+        micro = self._microabsorption(hist, names)
+        w = weight_fractions(scales, masses, micro)
+        esd = None
+        if float(np.sum(w)) > 0:
+            esd = self._phase_fraction_esd(hist, names, scales, masses, micro)
+        return {
+            n: (float(w[i]), None if esd is None else float(esd[i])) for i, n in enumerate(names)
+        }
+
+    def _microabsorption(self, hist: int, names: Sequence[str]) -> Microabsorption | None:
+        """Brindley の補正に使う量。X 線で、2 相以上あり、粒子半径の入った相があるときだけ。"""
+        rad = self.histograms[hist].instrument.radiation
+        radii = [self.phases[n].brindley_radius_um for n in names]
+        if not rad.is_xray or len(names) < 2 or not any(r > 0 for r in radii):
+            return None
+        structures = [self.phases[n].structure for n in names]
+        return Microabsorption(
+            mu=np.array(
+                [st.linear_absorption_coefficient(rad.wavelength) for st in structures],
+                dtype=np.float64,
+            ),
+            volume=np.array([st.lattice.volume for st in structures], dtype=np.float64),
+            radius=np.array([r * 1.0e-4 for r in radii], dtype=np.float64),
+        )
+
+    def _linear_dependence(
+        self, name: str, variables: dict[str, int], _seen: frozenset[str] = frozenset()
+    ) -> dict[str, float]:
+        """パラメータ name を精密化変数 variables の一次式で書いたときの係数(変数名 → 係数)。
+
+        精密化変数そのものなら 1、線形の拘束(連鎖を含む)で従属していれば主の係数をたどった値、
+        固定なら空。
+        """
+        if name in variables:
+            return {name: 1.0}
+        if name not in self.params or name in _seen:
+            return {}
+        tie = self.params[name].tie
+        if tie is None:
+            return {}
+        out: dict[str, float] = {}
+        for master, coeff in zip(tie.masters, tie.coeffs, strict=True):
+            for var, c in self._linear_dependence(master, variables, _seen | {name}).items():
+                out[var] = out.get(var, 0.0) + coeff * c
         return out
+
+    def _phase_fraction_esd(
+        self,
+        hist: int,
+        names: Sequence[str],
+        scales: npt.NDArray[np.float64],
+        masses: npt.NDArray[np.float64],
+        micro: Microabsorption | None,
+    ) -> npt.NDArray[np.float64] | None:
+        """重量分率の標準不確かさ。直近の精密化の共分散から伝播できなければ None。"""
+        fit = self.last_fit
+        if fit is None:
+            return None
+        variables = {n: k for k, n in enumerate(fit.names)}
+        cov = np.asarray(fit.covariance, dtype=np.float64)
+        if cov.shape != (len(variables), len(variables)):
+            return None
+        # スケール因子 S_p と単位胞の質量 M_p の、精密化変数についての微分
+        d_scale = np.zeros((len(names), len(variables)))
+        d_mass = np.zeros((len(names), len(variables)))
+        for i, pname in enumerate(names):
+            for var, c in self._linear_dependence(f"h{hist}:{pname}:scale", variables).items():
+                d_scale[i, variables[var]] += c
+            st = self.phases[pname].structure
+            by_site = [
+                self._linear_dependence(f"{pname}:{site.label}:occ", variables) for site in st.sites
+            ]
+            if not any(by_site):
+                continue
+            for dep, site_mass in zip(by_site, st.site_masses(), strict=True):
+                for var, c in dep.items():
+                    d_mass[i, variables[var]] += float(site_mass) * c
+        used = np.flatnonzero(np.any(d_scale != 0, axis=0) | np.any(d_mass != 0, axis=0))
+        if used.size == 0:
+            return None
+        by_scale, by_mass = fraction_jacobians(scales, masses, micro)
+        jac = by_scale @ d_scale[:, used] + by_mass @ d_mass[:, used]
+        var = np.einsum("ij,jk,ik->i", jac, cov[np.ix_(used, used)], jac)
+        if not np.all(np.isfinite(var)):
+            return None
+        return np.asarray(np.sqrt(np.clip(var, 0.0, None)), dtype=np.float64)
 
     def summary(self) -> str:
         """結果の要約(相、ヒストグラムごとの R 因子と R_Bragg / R_F、重量分率、パラメータ)。
@@ -2824,16 +2876,18 @@ class Project:
                 lines.append(f"  {pname}: {rep.rfactor_text()}{extra}")
             fractions = self.phase_fractions(i)
             if len(fractions) > 1:
-                lines.append(
-                    "  "
-                    + tr(
-                        "重量分率: {fractions}",
-                        fractions=", ".join(
-                            f"{n} {100 * w:.2f} ± {100 * e:.2f} wt%"
-                            for n, (w, e) in fractions.items()
-                        ),
-                    )
+                line = tr(
+                    "重量分率: {fractions}",
+                    fractions=", ".join(
+                        f"{n} {100 * w:.2f} wt%"
+                        if e is None
+                        else f"{n} {100 * w:.2f} ± {100 * e:.2f} wt%"
+                        for n, (w, e) in fractions.items()
+                    ),
                 )
+                if all(e is None for _, e in fractions.values()):
+                    line += tr("(± はスケール因子を精密化すると出ます)")
+                lines.append("  " + line)
         for i, g in enumerate(self.pdf_datasets):
             r = rf[f"g{i}"]
             lines.append(

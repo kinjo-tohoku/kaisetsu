@@ -224,7 +224,8 @@ Refining many parameters at once easily diverges, so add them a few at a time.
 3. Run the "standard recipe" with the target phase set to "All phases".
 4. "Summary" (Refine → "Show summary") gives R_Bragg and the weight fraction (wt%) of each phase. The weight
    fractions follow Hill & Howard (1987), W_p = S_p M_p / Σ S_j M_j (M is the mass of the unit cell), and the ±
-   values come from the esd of the scale factors.
+   values are propagated from the covariance of the last refinement (including the correlation between the
+   scale factors of phases whose peaks overlap; they are not shown until the scale factors have been refined).
 
 A large R_Bragg for a minor phase is normal (weak intensities are hard to separate from the background). Below
 a few percent the weight fractions are not reliable. Preferred orientation, or microabsorption in mixtures of
