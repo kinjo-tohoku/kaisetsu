@@ -147,6 +147,31 @@ def reflections_inside(
     return np.asarray(ok)
 
 
+def reflections_with_points(
+    y_calc: FloatArray,
+    y_bkg: FloatArray,
+    windows: list[tuple[int, int]],
+    contributions: list[FloatArray],
+    core_fraction: float = PARTITION_CORE_FRACTION,
+    mask: npt.NDArray[np.bool_] | None = None,
+) -> npt.NDArray[np.bool_]:
+    """反射ごとに、分配に使える観測点(`partition_intensities` と同じ条件)が 1 つでもあるか。
+
+    中心がフィット範囲の中でも、中心部の点がすべて重み 0(計数 0 の点は Poisson の重みが 0。
+    背景を引いたデータの 0 以下の点も同じ)なら使える点は無い。`partition_intensities` は
+    そういう反射に計算値をそのまま返すので、これを見ないと「計算どおりに観測できた」ことになり、
+    R_Bragg / R_F の分母を増やしていた(レビュー 2026-12-16 RA-7)。
+    """
+    net_calc = y_calc - y_bkg
+    floor = 1e-12 * max(float(np.max(np.abs(net_calc))), 1e-300)
+    out = np.zeros(len(windows), dtype=bool)
+    for k, ((i0, i1), c) in enumerate(zip(windows, contributions, strict=True)):
+        sub = None if mask is None else mask[i0:i1]
+        ok = _partition_mask(net_calc[i0:i1], c, floor, core_fraction, sub)
+        out[k] = float(np.sum(c[ok])) > 0
+    return out
+
+
 def partition_intensities(
     y_obs: FloatArray,
     y_calc: FloatArray,
@@ -240,6 +265,10 @@ def partition_uncertainties(
         sigma_y: 観測点の標準偏差(重み 0 の点は inf でよい)
         core_fraction, mask, inside: `partition_intensities` と同じ(同じ点を使う)。中心が
             範囲外の反射は観測されていないので σ = I_calc(相対 100%)を返す
+
+    中心は範囲の中でも使える点が 1 つも無い反射(中心部の点がすべて重み 0)は、強度が計算値の
+    ままで観測していないので σ = ∞ を返す。以前は 0 で、MEM が |F_obs| = |F_calc| を下限の σ で
+    拘束に入れていた(レビュー 2026-12-16 RA-7)。計算強度が 0 の反射は今までどおり 0。
     """
     net_calc = y_calc - y_bkg
     out = np.zeros(len(windows))
@@ -252,6 +281,8 @@ def partition_uncertainties(
         ok = _partition_mask(nc, c, floor, core_fraction, None if mask is None else mask[i0:i1])
         total = float(np.sum(c[ok]))
         if total <= 0:
+            if len(c) and not ok.any() and np.sum(c) > 0:
+                out[k] = np.inf
             continue
         s = sigma_y[i0:i1]
         finite = ok & np.isfinite(s)

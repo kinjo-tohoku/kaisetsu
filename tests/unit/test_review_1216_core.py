@@ -412,6 +412,151 @@ def test_sequence_rejects_a_histogram_index_out_of_range(
     assert "ヒストグラム 0 はありません" in capsys.readouterr().err
 
 
+# ----------------------------------------------------------------------
+# RA-4: 拘束・固定を変えた後に、前の精密化の注意と esd を出さない
+# ----------------------------------------------------------------------
+def test_tie_drops_the_previous_fit_record_and_esd() -> None:
+    p = _unconverged_nickel()
+    assert p.params["h0:inst:zero"].esd is not None
+    assert any("相関" in n and "h0:inst:zero" in n for n in p.diagnostics())
+    p.tie("h0:inst:zero", "h0:sample:displacement")
+    assert p.last_fit is None and p.params["h0:inst:zero"].esd is None
+    notes = p.diagnostics()
+    assert not any("相関" in n and "h0:inst:zero" in n for n in notes)
+    assert not any("収束していません" in n for n in notes)
+
+
+def test_position_correlation_note_needs_both_parameters_still_free() -> None:
+    p = _unconverged_nickel()
+    p.fix("h0:inst:zero")  # 注意に従って片方を固定した
+    notes = p.diagnostics()
+    assert not any("どちらかを固定してください" in n for n in notes)
+    assert any("収束していません" in n for n in notes)  # 値は途中のままなので、こちらは残る
+
+
+# ----------------------------------------------------------------------
+# RA-5: 拘束の連鎖は主の側から順に評価する。自分自身への拘束は断る
+# ----------------------------------------------------------------------
+def test_chained_ties_are_evaluated_in_dependency_order() -> None:
+    from kaisetsu.refine.parameters import Parameter, ParameterSet
+
+    # b ← a が先にあり、後から a ← c を足す(b は a より前に並んでいる)
+    ps = ParameterSet([Parameter("b", 0.0), Parameter("a", 1.0), Parameter("c", 5.0)])
+    ps.tie("b", "a")
+    ps.tie("a", "c", 2.0)
+    ps["c"].vary = True
+    ps.set_vector([3.0])
+    assert ps["a"].value == 6.0 and ps["b"].value == 6.0  # 以前は b が 1 つ前の a(10)のまま
+    with pytest.raises(ValueError, match="自分自身"):
+        ps.tie("c", "c", 2.0, 1.0)
+    with pytest.raises(ValueError, match="自分自身"):
+        ps.tie("c", ["a", "c"], [1.0, 1.0])
+
+
+def test_project_tie_updates_the_dependents_of_the_tied_parameter() -> None:
+    # 立方晶の a を別の量に拘束すると、a に従属する b, c もその場で決め直してモデルに書く
+    p, _h = _nickel()
+    p.tie("Ni:cell:a", "h0:inst:w", 0.0, 3.6)  # a = 3.6(係数 0 の拘束で値だけ決める)
+    assert [p.params[f"Ni:cell:{k}"].value for k in "abc"] == [3.6, 3.6, 3.6]
+    p.calculate()
+    assert np.allclose(p.phases["Ni"].structure.lattice.parameters[:3], 3.6)
+
+
+# ----------------------------------------------------------------------
+# RA-7: 使える観測点が 1 つも無い反射は「観測できた」に数えない
+# ----------------------------------------------------------------------
+def test_reflection_without_usable_points_is_not_observed() -> None:
+    from kaisetsu.mem.mpf import observed_structure_factors
+
+    p, h = _nickel()  # 111(44.5°)と 200(51.8°)
+    assert h.data.weight is not None
+    assert list(p.reflection_report().observed) == [True, True]
+    # 200 のまわりの点がすべて重み 0(計数 0 の点は Poisson の重みが 0 になる)
+    h.data.weight[np.abs(h.data.x - 51.85) < 1.5] = 0.0
+    p.invalidate_results()
+    rep = p.reflection_report()
+    assert list(rep.observed) == [True, False]
+    assert rep.r_bragg < 1e-9  # 111 だけで集計(完全に合ったデータ)
+    # MEM には「観測していない」(σ = ∞)として渡る。以前は |F_obs| = |F_calc| ± 1% の拘束になった
+    obs = observed_structure_factors(p, 0, "Ni")
+    sigma = {tuple(int(v) for v in hk): float(s) for hk, s in zip(obs.hkl, obs.sigma, strict=True)}
+    assert np.isinf(sigma[(2, 0, 0)]) and np.isfinite(sigma[(1, 1, 1)])
+
+
+# ----------------------------------------------------------------------
+# RA-9: 異方性変位パラメータのサイト対称は、座標と同じ許容差(距離)で決める
+# ----------------------------------------------------------------------
+def test_adp_site_symmetry_uses_the_same_tolerance_as_the_position() -> None:
+    # a = 50 Å の P2。2 回軸から 0.012 Å(像との距離 0.024 Å > 0.01 Å)なので一般位置。
+    # 分率座標の差は 0.00048 < 5e-4 で、以前は ADP だけが 2 回軸上として U12 = U23 = 0 に固定された
+    st = Structure(
+        Lattice.monoclinic(50.0, 6.0, 7.0, 100.0),
+        SpaceGroup.from_symbol("P 1 2 1"),
+        [
+            AtomSite(
+                "C1", "C", [0.00024, 0.12, 0.0], u_aniso=[0.02, 0.03, 0.04, 0.004, 0.005, 0.006]
+            )
+        ],
+        name="big",
+    )
+    p = Project()
+    p.add_phase(st, name="big")
+    assert not any(p.params[f"big:C1:{k}"].locked for k in "xyz")
+    assert p.params["big:C1:x"].value == 0.00024
+    for name in ("u12", "u23"):
+        q = p.params[f"big:C1:{name}"]
+        assert not q.locked and q.tie is None and q.value != 0.0
+
+
+# ----------------------------------------------------------------------
+# RA-10: Le Bail / Pawley の相には R_F を出さない
+# ----------------------------------------------------------------------
+def test_extracted_phases_report_no_structure_r_factor(
+    data_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    proj = _pbso4(data_dir, 20.0, 40.0)
+    rep = proj.reflection_report(0, "PbSO4")
+    assert np.isfinite(rep.r_f) and "R_F = —" not in proj.summary()
+    assert rep.rfactor_text() == f"R_B = {100 * rep.r_bragg:.2f}%  R_F = {100 * rep.r_f:.2f}%"
+    proj.vary("h0:bkg:*")
+    proj.refine(max_cycles=2)
+    for start in ("start_le_bail", "start_pawley"):
+        getattr(proj, start)("PbSO4")
+        assert proj.last_fit is None  # 強度の出どころを変えたので、前の精密化の記録は使えない
+        rep = proj.reflection_report(0, "PbSO4")
+        assert np.isnan(rep.r_f) and np.isfinite(rep.r_bragg)
+        assert rep.rfactor_text() == f"R_B = {100 * rep.r_bragg:.2f}%  R_F = —"
+        line = next(ln for ln in proj.summary().splitlines() if ln.startswith("  PbSO4:"))
+        assert "R_F = —" in line and "nan" not in line
+    # コマンドラインの表示も同じ
+    from kaisetsu.cli import _report
+
+    _report(proj, quiet=True)
+    out = capsys.readouterr().out
+    assert "  PbSO4: R_B = " in out and "R_F = —" in out and "nan" not in out
+    proj.stop_extraction("PbSO4")
+    assert np.isfinite(proj.reflection_report(0, "PbSO4").r_f)
+
+
+# ----------------------------------------------------------------------
+# RA-12: 同じ背景オブジェクトを 2 つのヒストグラムに渡しても共有しない
+# ----------------------------------------------------------------------
+def test_histograms_do_not_share_a_background_object() -> None:
+    p = Project()
+    p.add_phase(_ni(), name="Ni")
+    x = np.linspace(20.0, 60.0, 401)
+    bg = ChebyshevBackground([10.0, 1.0], 20.0, 60.0)
+    inst = CWInstrument(Radiation.characteristic("Cu", kalpha2=False), w=0.004)
+    for _ in range(2):
+        p.add_histogram(PowderData(x, np.ones_like(x), weight=np.ones_like(x)), inst, background=bg)
+    h0, h1 = p.histograms
+    assert h0.background is not h1.background
+    p.params["h0:bkg:0"].value = 50.0
+    p.params["h0:bkg:0"].apply()
+    assert h0.background.coefficients[0] == 50.0
+    assert h1.background.coefficients[0] == 10.0 and bg.coefficients[0] == 10.0
+
+
 def test_projects_without_a_fit_record_still_open(tmp_path: Path) -> None:
     p = _unconverged_nickel()
     d = project_to_dict(p)

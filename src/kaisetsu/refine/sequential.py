@@ -166,7 +166,7 @@ def refine_sequence(
     # 次のデータに引きずらない。GLM レビュー 2026-10-17 #7)
     x_min0, x_max0 = h.x_min, h.x_max
 
-    real_fit: FitResult | None = None  # 本番の精密化の結果(esd 付け直しの 1 サイクルは除く)
+    real_fit: FitResult | None = None  # 行に採った精密化の結果(備考の「未収束」はこれで決める)
 
     def _refine_once() -> float:
         nonlocal real_fit
