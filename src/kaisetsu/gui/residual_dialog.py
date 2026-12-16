@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -28,7 +29,7 @@ from PySide6.QtWidgets import (
 from kaisetsu.gui.i18n import tr
 from kaisetsu.gui.paths import last_dir, remember_dir
 from kaisetsu.io.export import write_unexplained_peaks_csv
-from kaisetsu.refine.project import Project
+from kaisetsu.refine.project import HistogramEntry, Project, merge_ranges
 from kaisetsu.refine.residual import (
     ResidualFeatures,
     find_residual_features,
@@ -37,6 +38,21 @@ from kaisetsu.refine.residual import (
 
 if TYPE_CHECKING:
     from kaisetsu.gui.main_window import MainWindow
+
+#: 除外領域を足したあとに残っていてほしいフィットの点数の下限(メインウィンドウの範囲の編集・
+#: 図の上の除外と同じ基準)
+MIN_FIT_POINTS = 20
+
+
+def _points_left(h: HistogramEntry, ranges: Sequence[tuple[float, float]]) -> int:
+    """除外領域を ranges にしたときに、フィットに使える点の数(範囲の中で重みが正)。"""
+    x = h.data.x
+    assert h.data.weight is not None
+    m = (x >= h.x_min) & (x <= h.x_max) & (h.data.weight > 0)
+    for lo, hi in merge_ranges(ranges):
+        m &= ~((x >= lo) & (x <= hi))
+    return int(np.count_nonzero(m))
+
 
 (
     COL_APPLY,
@@ -90,6 +106,7 @@ class ResidualDialog(QDialog):
         self.project = project
         self.main = main
         self.features: list[ResidualFeatures] = []
+        self._failed: list[str] = []  # 調べられなかったヒストグラムの説明
         self._rows: list[tuple[str, int, int]] = []  # (種類, ヒストグラム, 要素の添字)
         self.setWindowTitle(tr("残差の点検"))
         self.resize(900, 520)
@@ -125,6 +142,7 @@ class ResidualDialog(QDialog):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         layout.addWidget(self.table, 1)
         self.status = QLabel("")
+        self.status.setWordWrap(True)
         layout.addWidget(self.status)
         row = QHBoxLayout()
         self.exclude_btn = QPushButton(tr("選んだピークを除外領域に追加"))
@@ -162,11 +180,15 @@ class ResidualDialog(QDialog):
     def detect(self) -> None:
         """残差を調べ直して表を埋める。"""
         self.features = []
+        # 調べられなかったヒストグラムは控えておき、`_fill` が集計と一緒に出す。以前はここで
+        # 出した文を `_fill` がすぐ上書きして、全部が調べられなくても「特徴はありません」と
+        # 出ていた(レビュー 2026-12-16 RB-11)
+        self._failed = []
         for i in range(len(self.project.histograms)):
             try:
                 self.features.append(find_residual_features(self.project, i))
             except (ValueError, IndexError) as exc:
-                self.status.setText(tr("h{hist}: 調べられませんでした({error})", hist=i, error=exc))
+                self._failed.append(tr("h{hist}: 調べられませんでした({error})", hist=i, error=exc))
         self._fill()
 
     def _features_of(self, hist: int) -> ResidualFeatures:
@@ -182,11 +204,20 @@ class ResidualDialog(QDialog):
             u = f.unit
             for j, p in enumerate(f.peaks):
                 kind = "未同定ピーク" if p.unindexed else "強度の不一致"
-                note = (
-                    tr("相の反射で説明できない(不純物・試料台・第二相)")
-                    if p.unindexed
-                    else tr("反射はあるが観測が計算より強い(占有率・配向・第二相の重なり)")
-                )
+                if p.unindexed:
+                    note = tr("相の反射で説明できない(不純物・試料台・第二相)")
+                elif p.line and p.line_modeled:
+                    note = tr(
+                        "強い反射の {line} 線の位置({line} の強度比が合っていない)", line=p.line
+                    )
+                elif p.line:
+                    note = tr(
+                        "強い反射の {line} 線の位置(計算に {line} が入っていない。"
+                        "装置の設定を確かめる)",
+                        line=p.line,
+                    )
+                else:
+                    note = tr("反射はあるが観測が計算より強い(占有率・配向・第二相の重なり)")
                 self._add_row(
                     kind,
                     f.hist,
@@ -217,16 +248,20 @@ class ResidualDialog(QDialog):
                     checkable=True,
                 )
                 n_hump += 1
-        self.status.setText(
-            tr(
-                "未同定ピーク {unindexed}、強度の不一致 {misfit}、こぶ {humps}",
-                unindexed=n_unidx,
-                misfit=n_misfit,
-                humps=n_hump,
+        lines = list(self._failed)
+        if self._rows:
+            lines.append(
+                tr(
+                    "未同定ピーク {unindexed}、強度の不一致 {misfit}、こぶ {humps}",
+                    unindexed=n_unidx,
+                    misfit=n_misfit,
+                    humps=n_hump,
+                )
             )
-            if self._rows
-            else tr("残差に目立つ特徴はありません")
-        )
+        elif self.features or not self._failed:
+            # 1 つも調べられなかったときは「特徴はありません」とは言わない
+            lines.append(tr("残差に目立つ特徴はありません"))
+        self.status.setText("\n".join(lines))
         self.exclude_btn.setEnabled(n_unidx > 0)
         self.hump_btn.setEnabled(n_hump > 0)
         self.copy_btn.setEnabled(n_unidx + n_misfit > 0)
@@ -296,6 +331,25 @@ class ResidualDialog(QDialog):
         for hist, idx in chosen:
             p = self._features_of(hist).peaks[idx]
             by_hist.setdefault(hist, []).append((p.lo, p.hi))
+        # 範囲の編集や図の上の除外と同じく、フィットに使える点が残るか確かめてから足す。確かめずに
+        # 足していたので、狭いデータでは全部の点を除外できて、次の精密化が「フィットに使える
+        # データ点がありません」で止まった(レビュー 2026-12-16 GB-9)
+        for hist, ranges in by_hist.items():
+            h = self.project.histograms[hist]
+            n = _points_left(h, [*h.excluded, *ranges])
+            if n < MIN_FIT_POINTS:
+                QMessageBox.warning(
+                    self,
+                    tr("残差の点検"),
+                    f"h{hist}: "
+                    + tr(
+                        "この設定ではフィットに使える点が {n} 点しか残りません(最低 {minimum} 点)。"
+                        "範囲か除外領域を見直してください。",
+                        n=n,
+                        minimum=MIN_FIT_POINTS,
+                    ),
+                )
+                return 0
         added: list[str] = []
         for hist, ranges in by_hist.items():
             h = self.project.histograms[hist]

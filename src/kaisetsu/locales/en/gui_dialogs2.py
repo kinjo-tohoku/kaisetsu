@@ -180,6 +180,8 @@ T: dict[str, str] = {
     "h{hist}: 調べられませんでした({error})": "h{hist}: could not be inspected ({error})",
     "相の反射で説明できない(不純物・試料台・第二相)": "Not explained by phase reflections (impurity, sample holder, second phase)",
     "反射はあるが観測が計算より強い(占有率・配向・第二相の重なり)": "Reflection present, but observed is stronger than calculated (occupancy, orientation, overlapping second phase)",
+    "強い反射の {line} 線の位置({line} の強度比が合っていない)": "At the {line} line of a strong reflection (the {line} intensity ratio does not match)",
+    "強い反射の {line} 線の位置(計算に {line} が入っていない。装置の設定を確かめる)": "At the {line} line of a strong reflection ({line} is not in the calculation; check the instrument settings)",
     "{lo:.2f}〜{hi:.2f}{unit}": "{lo:.2f}–{hi:.2f}{unit}",
     "幅 {fwhm:.2f}{unit}": "Width {fwhm:.2f}{unit}",
     "広い山(非晶質成分、または背景の項数不足)": "Broad hump (amorphous component, or too few background terms)",
