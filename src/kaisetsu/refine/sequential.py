@@ -19,7 +19,6 @@ Rwp が悪いままなら、発散した値ではなく前のデータの値を�
 
 from __future__ import annotations
 
-import contextlib
 import csv
 import time
 from collections.abc import Callable, Iterable, Sequence
@@ -29,7 +28,7 @@ from pathlib import Path
 import numpy as np
 
 from kaisetsu.i18n import tr
-from kaisetsu.io.readers import read_powder_data
+from kaisetsu.io.readers import read_powder_data, too_few_points_message
 from kaisetsu.io.readers.bruker import is_bruker_raw
 from kaisetsu.io.readers.gsas import is_gsas_file
 from kaisetsu.pattern.histogram import PowderData
@@ -37,6 +36,7 @@ from kaisetsu.refine.cell_scan import CellScanResult, scan_all_cells
 from kaisetsu.refine.lsq import FitResult, convergence_note
 from kaisetsu.refine.project import Project, check_data_matches_instrument
 from kaisetsu.refine.recipe import Recipe
+from kaisetsu.refine.undo import UndoState
 
 
 @dataclass
@@ -142,13 +142,26 @@ def refine_sequence(
         cell_scan: 真なら、失敗したか Rwp が前のデータの 1.5 倍 + 2 ポイントより悪いときに
             格子定数の初期値を ±1% 振って谷を見つけ直し、もう一度精密化する
     """
+    if not 0 <= hist < len(project.histograms):
+        # 範囲外は IndexError(コマンドラインではトレースバック)、負の番号は末尾のヒストグラムを
+        # 黙って選んでいた(レビュー 2026-12-16 RB-10)
+        raise ValueError(
+            tr(
+                "ヒストグラム {hist} はありません(このプロジェクトのヒストグラムは {n} 個)",
+                hist=hist,
+                n=len(project.histograms),
+            )
+        )
     result = SequenceResult()
     h = project.histograms[hist]
     vary_names = project.params.free_names()
     prev_rwp: float | None = None
     reference = dict(h.data.metadata)  # 最初のデータの BANK・走査(後のファイルも同じものを読む)
-    #: 大きく悪化したデータの後で、次のデータを読む前に戻す値(None なら戻さない)
-    pending_restore: dict[str, float] | None = None
+    # 戻すのは値だけでなくモデルの形ごと(`UndoState`)。標準手順は Kα2 を外す・ハンプを足す・
+    # 軽原子の U を拘束する・動かす量を選び直すので、値だけ戻すと、採らなかった振り直しの形が
+    # 行の値と次のデータに残った(レビュー 2026-12-16 RB-1)
+    #: 大きく悪化したデータの後で、次のデータを読む前に戻す状態(None なら戻さない)
+    pending_restore: UndoState | None = None
     # フィット範囲は最初の設定を保ち、データが届かない分だけ狭める(前のデータで狭めた範囲を
     # 次のデータに引きずらない。GLM レビュー 2026-10-17 #7)
     x_min0, x_max0 = h.x_min, h.x_max
@@ -172,9 +185,14 @@ def refine_sequence(
         t0 = time.perf_counter()
         try:
             if pending_restore is not None:
-                project.restore(pending_restore)
+                pending_restore.restore(project)
                 pending_restore = None
             data = read_like(p, reference)
+            # 形式を読み違えた数点〜十数点の「データ」でも、変数がそれより少なければ精密化は
+            # 通ってしまう。GUI の読み込みと同じ検査で、その行を失敗にする(レビュー 2026-12-16 RB-8)
+            few = too_few_points_message(data, p.name)
+            if few:
+                raise ValueError(few)
             check_data_matches_instrument(data, h.instrument)
             h.data = data
             h.x_min = max(x_min0, float(data.x[0]))
@@ -183,7 +201,7 @@ def refine_sequence(
             if reset_background:
                 project.reset_background(hist, None, True)
             project.build_parameters()
-            start = project.snapshot()  # 前のデータの結果(失敗したらここに戻す)
+            start = UndoState.capture(project)  # 前のデータの結果(失敗したらここに戻す)
             notes: list[str] = []
             try:
                 rwp = _refine_once()
@@ -199,13 +217,14 @@ def refine_sequence(
             if cell_scan and bad:
                 # 前の値から外れた(相転移・大きな熱膨張)。谷を見つけ直してやり直す。
                 # 振り直しで例外が出ても、1 回目が成功していればその結果を採る
-                end = project.snapshot()
+                end = UndoState.capture(project)
+                esd_first = {q.name: q.esd for q in project.params}
                 fit_first = real_fit
                 rwp2 = float("inf")
                 retry_error: Exception | None = None
                 scans: list[CellScanResult] = []
                 try:
-                    project.restore(start)
+                    start.restore(project)
                     scans = list(scan_all_cells(project))
                     rwp2 = _refine_once()
                 except Exception as exc:
@@ -219,10 +238,14 @@ def refine_sequence(
                         )
                     )
                 elif failure is None:
-                    project.restore(end)
-                    real_fit = fit_first
-                    with contextlib.suppress(Exception):
-                        project.refine(max_cycles=1)  # esd を付け直す(収束判定には使わない)
+                    # 1 回目の終わりの状態に、値を動かさずに戻す。以前は esd を付け直すために
+                    # 1 サイクルだけ精密化していたので、1 回目が評価回数の上限で止まっていると
+                    # 行の値と Rwp が 1 回目のものから動き、備考(1 回目の未収束)と対応しなかった
+                    # (レビュー 2026-12-16 RB-2)
+                    end.restore(project)
+                    for q in project.params:
+                        q.esd = esd_first.get(q.name)
+                    project.last_fit = real_fit = fit_first
                     if retry_error is not None:
                         notes.append(
                             tr(
@@ -236,7 +259,7 @@ def refine_sequence(
                     notes.append(tr("振り直しの精密化でもエラー({error})", error=retry_error))
             if failure is not None:
                 # 2 回とも失敗。発散した値を次のデータの初期値にせず、前のデータの値に戻す
-                project.restore(start)
+                start.restore(project)
                 raise failure
             unconverged = convergence_note(real_fit, short=True)
             if unconverged:

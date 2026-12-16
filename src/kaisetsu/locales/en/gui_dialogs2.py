@@ -223,6 +223,7 @@ T: dict[str, str] = {
     "精密化するパラメータが選ばれていません(表でチェックしてから開いてください)": "No parameters are selected for refinement (check them in the table before opening this dialog)",
     "ファイルを追加してください": "Please add files",
     "中止を要求しました(いまのデータの精密化が終わると止まります)": "Stop requested (stops when the current data set is finished)",
+    "最後のデータの精密化が失敗したので、「結果をメインに反映」は使えません(失敗したファイルを外してもう一度実行してください)": 'The refinement of the last data set failed, so "Apply result to main window" is not available (remove the failed file and run again)',
     "メインウィンドウには反映しませんでした(未保存の確認でやめたか、精密化の実行中)": "Not applied to the main window (cancelled at the unsaved-changes prompt, or a refinement is running)",
     "メインウィンドウに反映しました(最後のデータの状態)": "Applied to the main window (state of the last data set)",
     "逐次精密化の実行中です。中止して閉じますか?": "Sequential refinement is running. Stop it and close?",

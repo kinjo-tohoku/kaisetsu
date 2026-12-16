@@ -8,20 +8,24 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
+import pytest
 
 from kaisetsu.api import (
     AtomSite,
     ChebyshevBackground,
     CWInstrument,
     Lattice,
+    PhaseContribution,
     PowderData,
     Project,
     Radiation,
     SampleGeometry,
     SpaceGroup,
     Structure,
+    calculate_pattern,
     read_powder_data,
 )
 from kaisetsu.io.project import (
@@ -31,6 +35,8 @@ from kaisetsu.io.project import (
     project_to_dict,
     save_project,
 )
+from kaisetsu.refine import sequential
+from kaisetsu.refine.lsq import FitResult
 from kaisetsu.refine.project import HistogramEntry
 from kaisetsu.refine.recipe import _tie_uiso_group
 from kaisetsu.refine.undo import UndoState
@@ -258,6 +264,152 @@ def test_insensitive_variables_are_not_counted_as_degrees_of_freedom() -> None:
     assert np.isclose(rb.chi2, fit_b.chi2, rtol=1e-9)
     # 開き直しても同じ自由度(直近の精密化の記録が残るので)
     assert np.isclose(clone_project(b).rfactors()["total"].chi2, rb.chi2, rtol=1e-9)
+
+
+# ----------------------------------------------------------------------
+# RB-1 / RB-2: 逐次精密化の振り直しを採らなかったら、1 回目の状態に(値を動かさずに)戻る
+# ----------------------------------------------------------------------
+def _sequence(
+    tmp_path: Path, a_values: tuple[float, ...] = (4.000, 4.004)
+) -> tuple[Project, list[Path]]:
+    """格子定数を少しずつ変えた合成データの列と、1 つ目のデータを入れたプロジェクト。"""
+
+    def cell(a: float) -> Structure:
+        return Structure(
+            Lattice.cubic(a),
+            SpaceGroup.from_symbol("P m -3 m"),
+            [AtomSite("Ni", "Ni", [0, 0, 0], u_iso=0.006)],
+        )
+
+    inst = CWInstrument(Radiation.xray(1.5406), w=0.004, s_l=0.01, h_l=0.01, polarization=0.7)
+    x = np.arange(20.0, 80.0, 0.05)
+    bkg = ChebyshevBackground([60.0, -5.0], 20.0, 80.0)
+    rng = np.random.default_rng(1)
+    paths = []
+    for i, a in enumerate(a_values):
+        y = calculate_pattern(
+            x, [PhaseContribution(cell(a), scale=40.0)], inst, SampleGeometry(), bkg
+        ).y_calc
+        path = tmp_path / f"T{i}.xy"
+        np.savetxt(path, np.column_stack([x, rng.poisson(y).astype(float)]))
+        paths.append(path)
+    proj = Project("seq")
+    proj.add_phase(cell(4.0), name="Ni")
+    proj.add_histogram(PowderData(*np.loadtxt(paths[0]).T), inst, SampleGeometry(), n_background=2)
+    proj.phase_contribution(0, "Ni").scale = 40.0
+    proj.build_parameters()
+    proj.vary("h0:bkg:*", "h0:Ni:scale", "Ni:cell:a")
+    return proj, paths
+
+
+def test_sequence_keeps_the_first_attempt_exactly_when_the_retry_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proj, paths = _sequence(tmp_path)
+    calls = {"n": 0}
+    first: dict[str, Any] = {}
+    real_refine = proj.refine
+    real_rf = proj.rfactors
+
+    def refine(*args: Any, **kwargs: Any) -> FitResult:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            # 2 つ目のデータの 1 回目: 評価回数の上限で止まる(値は途中)
+            fit = real_refine(*args, **{**kwargs, "max_cycles": 1})
+            assert fit.hit_evaluation_limit
+            first["fit"] = fit
+            first["values"] = proj.snapshot()
+            first["rwp"] = real_rf()[proj.histograms[0].name].rwp
+            return fit
+        if calls["n"] == 3:
+            # 振り直し: 標準手順がするようにモデルの形を変えてから失敗する
+            proj.add_hump(0, 50.0, 5.0, 30.0)
+            proj.fix_all()
+            raise RuntimeError("retry blew up")
+        return real_refine(*args, **kwargs)
+
+    def rfactors() -> dict[str, Any]:
+        d = real_rf()
+        if calls["n"] == 2:  # 1 回目を「大きく悪化」に見せて振り直させる
+            d = {k: replace(v, rwp=v.rwp * 10 + 0.5) for k, v in d.items()}
+        return d
+
+    monkeypatch.setattr(proj, "refine", refine)
+    monkeypatch.setattr(proj, "rfactors", rfactors)
+    monkeypatch.setattr(sequential, "scan_all_cells", lambda project: [])
+    res = sequential.refine_sequence(proj, paths, params=["Ni:cell:a"], cell_scan=True)
+    row = res.rows[1]
+    assert row.ok and "1 回目の結果を採用" in row.message and "未収束" in row.message
+    assert calls["n"] == 3  # esd を付け直すための精密化はしない
+    # 行の値・Rwp・esd は 1 回目のもの(以前はもう 1 サイクル回して値が動いた)
+    assert row.values["Ni:cell:a"] == first["values"]["Ni:cell:a"]
+    assert row.rwp == first["rwp"]
+    k = first["fit"].names.index("Ni:cell:a")
+    assert row.esds["Ni:cell:a"] == float(first["fit"].esd[k])
+    # 振り直しが変えたモデルの形は残らない
+    assert proj.histograms[0].humps == []
+    assert proj.snapshot() == first["values"]
+    assert sorted(proj.params.free_names()) == sorted(first["fit"].names)
+    assert proj.last_fit is first["fit"]
+
+
+def test_sequence_restores_the_model_shape_when_both_attempts_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proj, paths = _sequence(tmp_path, (4.000, 4.004, 4.008))
+    calls = {"n": 0}
+    real_refine = proj.refine
+
+    def refine(*args: Any, **kwargs: Any) -> FitResult:
+        calls["n"] += 1
+        if calls["n"] in (2, 3):  # 2 つ目のデータは 1 回目も振り直しも失敗
+            proj.add_hump(0, 50.0, 5.0, 30.0)
+            proj.params["Ni:cell:a"].value = 9.9
+            raise RuntimeError("diverged")
+        return real_refine(*args, **kwargs)
+
+    monkeypatch.setattr(proj, "refine", refine)
+    monkeypatch.setattr(sequential, "scan_all_cells", lambda project: [])
+    res = sequential.refine_sequence(proj, paths, params=["Ni:cell:a"], cell_scan=True)
+    assert [r.ok for r in res.rows] == [True, False, True]
+    # 失敗した試行が足したハンプは、次のデータに残らない
+    assert proj.histograms[0].humps == []
+    assert not any(":hump" in n for n in proj.params.names())
+    assert res.rows[2].values["Ni:cell:a"] == pytest.approx(4.008, abs=5e-4)
+
+
+# ----------------------------------------------------------------------
+# RB-8 / RB-10 / MI-7: 逐次精密化の入口の検査(点数が少なすぎるデータ、--hist の範囲外)
+# ----------------------------------------------------------------------
+def test_sequence_rejects_a_file_with_too_few_points(tmp_path: Path) -> None:
+    proj, paths = _sequence(tmp_path)
+    short = tmp_path / "short.xy"
+    np.savetxt(short, np.loadtxt(paths[1])[::80])  # 15 点(形式を読み違えたときの点数)
+    before = proj.snapshot()
+    res = sequential.refine_sequence(proj, [short, paths[1]], params=["Ni:cell:a"])
+    assert [r.ok for r in res.rows] == [False, True]
+    assert "15 点しかありません" in res.rows[0].message
+    assert before["Ni:cell:a"] == 4.0 and len(proj.histograms[0].data) == 1200
+
+
+def test_sequence_rejects_a_histogram_index_out_of_range(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from kaisetsu.cli import _run
+
+    proj, paths = _sequence(tmp_path)
+    for bad in (1, 99, -1):  # -1 は「最後のヒストグラム」を黙って選んでいた
+        with pytest.raises(ValueError, match="ヒストグラム"):
+            sequential.refine_sequence(proj, paths, hist=bad)
+    project_file = save_project(proj, tmp_path / "seq.kaisetsu.json")
+    for bad in ("3", "-1"):
+        assert _run(["sequence", str(project_file), str(paths[1]), "--hist", bad]) == 2
+        out = capsys.readouterr()
+        assert f"--hist {bad} はありません" in out.out and "Traceback" not in out.err
+    # ヒストグラムの無いプロジェクトでも、トレースバックではなくエラーの文で終わる
+    empty = save_project(Project("empty"), tmp_path / "empty.kaisetsu.json")
+    assert _run(["sequence", str(empty), str(paths[1]), "--recipe", "standard"]) == 1
+    assert "ヒストグラム 0 はありません" in capsys.readouterr().err
 
 
 def test_projects_without_a_fit_record_still_open(tmp_path: Path) -> None:

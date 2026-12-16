@@ -247,6 +247,7 @@ T: dict[str, str] = {
     "相(CIF)がありません": "No phase (CIF) given",
     "中止しました(途中までの結果を返します)": "Stopped (returning the results obtained so far)",
     # refine/sequential.py(逐次精密化)
+    "ヒストグラム {hist} はありません(このプロジェクトのヒストグラムは {n} 個)": "Histogram {hist} does not exist (this project has {n} histogram(s))",
     "(失敗)": "(failed)",
     "格子定数の初期値を振り直して再精密化: {scans}": "Rescanned the initial lattice parameters and refined again: {scans}",
     "振り直しの精密化でエラー({error})。1 回目の結果を採用": "Error in the refinement after rescanning ({error}). Using the first result",
