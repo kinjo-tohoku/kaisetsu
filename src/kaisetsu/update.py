@@ -41,6 +41,9 @@ ZIP_NAME = "kaisetsu-windows.zip"
 INSTALLER_URL = f"{RELEASES_PAGE}/download/{INSTALLER_NAME}"
 ZIP_URL = f"{RELEASES_PAGE}/download/{ZIP_NAME}"
 USER_AGENT = f"kaisetsu/{__version__}"
+#: ダウンロードの接続・読み取りの待ち時間 [秒]。サーバーが応答を止めると、読み取りはこの時間まで
+#: 戻らず、その間は中止も効かない(GUI は閉じるときにこの時間を見込んでスレッドの終わりを待つ)
+DOWNLOAD_TIMEOUT = 30.0
 
 InstallKind = Literal["installer", "portable", "python"]
 
@@ -278,13 +281,15 @@ def download_file(
     *,
     progress: Callable[[int, int], None] | None = None,
     cancel: Callable[[], bool] | None = None,
-    timeout: float = 30.0,
+    timeout: float = DOWNLOAD_TIMEOUT,
     chunk: int = 1 << 16,
     expected_size: int = 0,
     sha256: str = "",
 ) -> Path:
     """URL をファイルに落とす。progress(受信バイト, 総バイト(不明なら 0))、cancel() が真なら中止。
 
+    cancel() を見るのは読み取りの合間だけ。サーバーが応答を止めていると、読み取りが timeout で
+    戻るまで中止は効かない。
     途中のファイルは `dest` に ".part" を付けた名前に書き、終わってから改名する。
     `sha256`(16 進)があれば受信しながら SHA-256 を計算して照合し、無ければ `expected_size` と
     大きさを比べる(`verify_download`)。一致しなければ `DownloadIntegrityError` で、ファイルは
@@ -351,7 +356,7 @@ def download_installer(
     *,
     progress: Callable[[int, int], None] | None = None,
     cancel: Callable[[], bool] | None = None,
-    timeout: float = 30.0,
+    timeout: float = DOWNLOAD_TIMEOUT,
 ) -> Path:
     """Release のインストーラを落とし、その Release の digest(無ければ大きさ)と照合する。"""
     return download_file(
@@ -391,6 +396,7 @@ def launch_installer(path: Path) -> None:
 
 
 __all__ = [
+    "DOWNLOAD_TIMEOUT",
     "INSTALLER_URL",
     "RELEASES_PAGE",
     "ZIP_URL",
