@@ -83,7 +83,7 @@ def read_structure(
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(tr("CIF ファイルが見つかりません: {path}", path=path))
-    doc = _read_document(path)
+    doc = read_cif_document(path)
     cif_block = _structure_block(doc) if block is None else doc.find_block(block)
     if cif_block is None:
         raise ValueError(tr("CIF にブロック {block!r} がありません", block=block))
@@ -445,8 +445,11 @@ def _decode_cif(raw: bytes) -> str:
     return raw.decode("latin-1")
 
 
-def _read_document(path: Path) -> gemmi.cif.Document:
-    """CIF を gemmi で読む。`data_` 見出しの無いファイル(一部のソフトが書き出す)は見出しを補う。"""
+def read_cif_document(path: Path) -> gemmi.cif.Document:
+    """CIF を gemmi で読む。`data_` 見出しの無いファイル(一部のソフトが書き出す)は見出しを補う。
+
+    文字コードは `_decode_cif` で判定する。pdCIF の粉末データの読み込み(`io.readers.pdcif`)も使う。
+    """
     text = _decode_cif(path.read_bytes())
     try:
         return gemmi.cif.read_string(text)

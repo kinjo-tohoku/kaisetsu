@@ -250,10 +250,13 @@ class TOFInstrument:
             two_theta=z.two_theta if z.two_theta is not None else 90.0,
         )
         sig = [prof.get(k, 0.0) for k in ("SigmaSquare0", "SigmaSquare1", "SigmaSquare2")]
+        gam = [prof.get(k, 0.0) for k in ("Gamma0", "Gamma1", "Gamma2")]
         if any(k in prof for k in ("SigmaSquare0", "SigmaSquare1", "SigmaSquare2")) and (
-            max(sig) > 0
+            max(sig) > 0 or any(gam)
         ):
-            # SuperHRPD(BL08)の配布ファイルは σ² が d⁴ の項だけ(ローレンツ幅が主)
+            # SuperHRPD(BL08)の配布ファイルは σ² が d⁴ の項だけ(ローレンツ幅が主)。σ² が全部 0 と
+            # 書かれていてもローレンツ幅があればそのまま 0 にする(以前は既定の sig1 = 50 が残り、
+            # 無いはずのガウス幅が足された。レビュー 2026-12-16 IO-6)。幅が何も無ければ既定のまま
             inst.sig0, inst.sig1, inst.sig2 = sig
         if any(k in prof for k in ("Gamma0", "Gamma1", "Gamma2")):
             inst.z = prof.get("Gamma0", 0.0)
@@ -281,7 +284,7 @@ class TOFInstrument:
         from kaisetsu.io.readers.zrietveld import is_zdiffractometer
 
         p = Path(path)
-        head = p.read_text(encoding="utf-8", errors="replace")[:4000]
+        head = p.read_text(encoding="utf-8-sig", errors="replace")[:4000]
         if is_zdiffractometer(head):
             return cls.from_zdiffractometer(p)
         return cls.from_instprm(p, bank)

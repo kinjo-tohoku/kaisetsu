@@ -186,7 +186,8 @@ class CWInstrument:
         """
         p = Path(path)
         recs: dict[str, str] = {}
-        for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+        # utf-8-sig: BOM 付きだと 1 行目(HTYPE のことがある)が INS で始まらず落ちた(IO-9)
+        for line in p.read_text(encoding="utf-8-sig", errors="replace").splitlines():
             if line.startswith("INS"):
                 recs[line[:12]] = line[12:]
         htype = recs.get("INS   HTYPE ", "").strip()[:3]
@@ -286,7 +287,8 @@ class CWInstrument:
         from kaisetsu.io.readers.zrietveld import is_zdiffractometer
 
         p = Path(path)
-        head = p.read_text(encoding="utf-8", errors="replace")[:4000]
+        # BOM 付きで保存し直したファイルも同じに読む(レビュー 2026-12-16 IO-9)
+        head = p.read_text(encoding="utf-8-sig", errors="replace")[:4000]
         if is_zdiffractometer(head):
             return cls.from_zdiffractometer(p)
         if "INS   HTYPE" in head or head.lstrip().startswith("INS"):

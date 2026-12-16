@@ -1,6 +1,7 @@
 """ASCII 2〜3 列(2θ, 強度[, σ])のリーダー。
 
-'#', '!', '/', ';' で始まる行とヘッダ文字列は読み飛ばす。区切りは空白・カンマ・タブ。
+'#', '!', '/', ';' で始まる行とヘッダ文字列は読み飛ばす。区切りは空白・カンマ・タブ
+(CSV の引用符 "10.00","1,234" も可)。
 文字コードは UTF-8(BOM 付きも可)と UTF-16(BOM で判定。Excel の「Unicode テキスト」)。
 cp932 などの日本語ヘッダは読めない文字として読み飛ばす(数値の行には影響しない)。
 
@@ -251,6 +252,47 @@ def _data_lines(text: str) -> list[str]:
     return out
 
 
+def _column_lines(lines: list[str]) -> list[str]:
+    """データの行の候補のうち、数が 2 つ以上並ぶ行(列のデータ)。
+
+    小数点の書き方はこの行だけで判定する。「1.5406 wavelength」のような数で始まる見出しの
+    ピリオドで本文の小数点のカンマを列の区切りと読み、「10,0 100,5」が x = 10、y = 0 になっていた
+    (レビュー 2026-12-16 IO-3)。
+    """
+    return [ln for ln in lines if _leading_numbers([t for t in _SPLIT.split(ln) if t]) >= 2]
+
+
+#: CSV の引用符で囲んだ欄("10.00"、"1,234")
+_QUOTED = re.compile(r'"([^"\n]*)"')
+#: 引用符の中の、千の位のカンマが付いた数(1,234、12,345.6)
+_QUOTED_THOUSANDS = re.compile(r"^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$")
+
+
+def _unquote(text: str) -> str:
+    """CSV の引用符を外す(「"10.00","1234"」→「10.00,1234」)。
+
+    Excel は桁区切りを付けた数を「10.00,"1,234"」と書く。引用符の中のカンマは列の区切りでは
+    ないので、小数点がピリオドのファイルか、その行の列の区切りがカンマなら、千の位として取り除く
+    (それ以外は小数点のカンマかもしれないので残す)。以前は引用符の付いた行だけが黙って抜け、
+    全部の欄に引用符が付いたファイルは 1 点も読めなかった(レビュー 2026-12-16 IO-2)。
+    """
+    plain = _column_lines(_data_lines(text.replace('"', "")))
+    has_point = bool(_DECIMAL_POINT.search("\n".join(plain)))
+
+    def unquote_line(line: str) -> str:
+        thousands = has_point or "," in _QUOTED.sub("", line)
+
+        def field(m: re.Match[str]) -> str:
+            inner = m.group(1).strip()
+            if thousands and _QUOTED_THOUSANDS.match(inner):
+                return inner.replace(",", "")
+            return inner
+
+        return _QUOTED.sub(field, line)
+
+    return "\n".join(unquote_line(ln) if '"' in ln else ln for ln in text.splitlines())
+
+
 def _numeric_fields(line: str) -> list[str]:
     """空白・タブ・セミコロンで区切った欄のうち、先頭から続く数の欄(3 つまで)。"""
     out = []
@@ -294,8 +336,10 @@ def parse_xy_text(text: str, name: str, path: str = "") -> PowderData:
     ys: list[float] = []
     es: list[float] = []
     meta: dict[str, object] = {"format": "xy", "path": path}
+    if '"' in text:
+        text = _unquote(text)
     data = _data_lines(text)
-    data_text = "\n".join(data)
+    data_text = "\n".join(_column_lines(data))
     # 小数点の有無はデータの行だけで見る(ヘッダの「1.5406」で千の位のカンマと誤解しない。
     # Gemini のレビュー 2026-12-13)
     has_point = bool(_DECIMAL_POINT.search(data_text))

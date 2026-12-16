@@ -31,6 +31,10 @@ def _is_num(tok: str) -> bool:
     return bool(_NUM.match(tok))
 
 
+def _to_float(tok: str) -> float:
+    return float(tok.replace("D", "E").replace("d", "e"))
+
+
 def _body_lines(text: str) -> list[str]:
     out: list[str] = []
     for raw in text.splitlines():
@@ -84,6 +88,16 @@ def is_rietan_block(head: str, *, complete: bool = False) -> bool:
     # 列数は最後の行以外で揃い、最後の行はそれ以下
     if any(c != counts[0] for c in counts[:-1]) or counts[-1] > counts[0]:
         return False
+    if len(counts) >= 2 and all(c == 3 for c in counts):
+        # 本文も 3 列で、1 列目が 1 行目の値から同じ刻みで増えていれば、見出しの無い 3 列の XYE
+        # (「50.00 12 3.5」で始まる短いファイルが「点数 50、開始角 12、刻み 3.5」に見え、行数が
+        # 合うと 18 点が 50 点のデータになった。レビュー 2026-12-16 IO-4)
+        col = [_to_float(first[0])] + [
+            _to_float(ln.replace(",", " ").split()[0]) for ln in lines[1:]
+        ]
+        d = np.diff(col)
+        if np.all(d > 0) and np.ptp(d) <= 0.05 * float(np.mean(d)) + 1e-9:
+            return False
     if total > n + counts[0]:
         return False
     return not complete or total >= n
@@ -105,7 +119,7 @@ def read_rietan_block(path: str | Path) -> PowderData:
         for tok in line.replace(",", " ").split():
             if not _is_num(tok):
                 break
-            vals.append(float(tok.replace("D", "E").replace("d", "e")))
+            vals.append(_to_float(tok))
         if len(vals) >= n:
             break
     if len(vals) < n:

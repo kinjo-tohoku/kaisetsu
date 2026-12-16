@@ -30,6 +30,7 @@ from kaisetsu.crystal.atoms import AtomSite
 from kaisetsu.crystal.lattice import Lattice
 from kaisetsu.crystal.spacegroup import SpaceGroup
 from kaisetsu.crystal.structure import Structure
+from kaisetsu.io.readers.xy import decode_text
 from kaisetsu.pattern.histogram import PowderData
 
 
@@ -151,7 +152,9 @@ def _structure_from_phase(ph: dict[str, Any], name: str) -> Structure | None:
 def read_opxrd(path: str | Path) -> OpxrdPattern:
     """opXRD の JSON を読む。"""
     p = Path(path)
-    raw = json.loads(p.read_text(encoding="utf-8"))
+    # 形式の判定(is_opxrd)は BOM を外した文字列で行うので、読む側も同じにする(BOM 付きは判定を
+    # 通ったあと json のエラーになっていた。レビュー 2026-12-16 IO-8)
+    raw = json.loads(decode_text(p.read_bytes()))
     x = np.asarray(raw["two_theta_values"], dtype=np.float64)
     y = np.asarray(raw["intensities"], dtype=np.float64)
     order = np.argsort(x, kind="stable")
