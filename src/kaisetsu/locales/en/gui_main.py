@@ -63,7 +63,7 @@ T: dict[str, str] = {
     "バンクの選択": "Select bank",
     "このファイルには {n} 個の BANK(Bruker ではレンジ)があります:": "This file contains {n} BANKs (ranges in Bruker files):",
     "データを読み込めませんでした:\n{error}": "Could not load the data:\n{error}",
-    "{file} には {n} 個のスキャンがあります。1 つ目を読みました(XRDML の 2 つ目以降は、装置のソフトで別のファイルに書き出してください)": "{file} contains {n} scans; the first one was loaded (to use the second and later XRDML scans, export them to separate files with the instrument software)",
+    "{file} には {n} 個のスキャンがあります。1 つ目を読みました(2 つ目以降は、装置のソフトで別のファイルに書き出してください)": "{file} contains {n} scans; the first one was loaded (to use the second and later scans, export them to separate files with the instrument software)",
     "TOF 装置パラメータ(バンク {bank})": "TOF instrument parameters (bank {bank})",
     "このデータの装置と試料の設定": "Instrument and sample for this data",
     "ファイルから読み取り: ターゲット {target}, λ1 = {wavelength} Å": "Read from the file: target {target}, λ1 = {wavelength} Å",
