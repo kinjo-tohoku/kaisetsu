@@ -105,9 +105,26 @@ class Parameter:
             self.setter(self.value)
 
     def __repr__(self) -> str:
-        esd = f" ± {self.esd:.3g}" if self.esd is not None else ""
         flag = "*" if self.is_free else ("=" if self.tie is not None else " ")
-        return f"{flag}{self.name} = {self.value:.6g}{esd}"
+        return f"{flag}{self.name} = {value_text(self.value, self.esd)}"
+
+
+def value_text(value: float, esd: float | None) -> str:
+    """「値 ± esd」。esd があれば、値を esd の有効数字 2 桁目の位まで出す(9.372296 ± 0.000034)。
+
+    以前は値を有効数字 6 桁に丸めていたので、結果の要約の格子定数が esd より粗い桁で出た
+    (9.3723 ± 3.43e-05。a が 10 Å を超えると丸めの誤差が esd を超える)。esd が無い値と、
+    小数で書くと長くなる値(1e-4 より小さい、esd が 1e-9 より小さい)は今までどおり。
+    """
+    if esd is None:
+        return f"{value:.6g}"
+    usable = math.isfinite(value) and math.isfinite(esd) and esd > 0.0
+    if not usable or (value != 0.0 and abs(value) < 1e-4):
+        return f"{value:.6g} ± {esd:.3g}"
+    decimals = max(-math.floor(math.log10(esd)) + 1, 0)
+    if decimals > 9:
+        return f"{value:.6g} ± {esd:.3g}"
+    return f"{value:.{decimals}f} ± {esd:.{decimals}f}"
 
 
 class ParameterSet:
