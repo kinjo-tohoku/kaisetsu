@@ -38,18 +38,31 @@ def available_height(widget: QWidget) -> int:
     return int(widget.screen().availableGeometry().height())
 
 
-def fit_dialog_to_screen(dialog: QDialog, buttons: QWidget | None = None, margin: int = 90) -> bool:
+def fit_dialog_to_screen(
+    dialog: QDialog,
+    buttons: QWidget | None = None,
+    margin: int = 90,
+    *,
+    needed_height: int | None = None,
+    width: int | None = None,
+) -> bool:
     """中身が画面より高いダイアログをスクロール領域に入れ、ボタンは常に見えるようにする。
 
     ダイアログに既に付いているレイアウトをそのまま QScrollArea の中身に移し、
     `buttons`(QDialogButtonBox など)だけを外に出す。収まるときは何もしない。
+
+    Args:
+        needed_height: 中身に要る高さ。省略すると sizeHint の高さ。表やログのように伸び縮みする
+            部品が入ったダイアログは sizeHint が実際に要る高さよりずっと大きいので、
+            minimumSizeHint の高さを渡す
+        width: スクロール化したときの中身の幅。省略すると sizeHint の幅
 
     Returns:
         スクロール化したら True
     """
     hint = dialog.sizeHint()
     limit = available_height(dialog) - margin
-    if hint.height() <= limit:
+    if (hint.height() if needed_height is None else needed_height) <= limit:
         return False
     old = dialog.layout()
     if old is None:
@@ -72,6 +85,7 @@ def fit_dialog_to_screen(dialog: QDialog, buttons: QWidget | None = None, margin
         row.setContentsMargins(11, 6, 11, 11)
         row.addWidget(buttons)
         outer.addLayout(row)
-    width = hint.width() + scroll.verticalScrollBar().sizeHint().width() + 8
-    dialog.resize(width, max(limit, 320))
+    inner = hint.width() if width is None else width
+    total = inner + scroll.verticalScrollBar().sizeHint().width() + 8
+    dialog.resize(min(total, dialog.screen().availableGeometry().width() - 40), max(limit, 320))
     return True

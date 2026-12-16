@@ -34,7 +34,9 @@ class HelpWindow(QWidget):
     def __init__(self, parent: QWidget | None = None, directory: Path | None = None) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle(tr("利用者ガイド"))
-        self.resize(1000, 720)
+        # 画面の低いノート PC でも下の端が画面の外に出ない大きさにする
+        avail = self.screen().availableGeometry()
+        self.resize(min(1000, avail.width() - 40), min(720, avail.height() - 60))
         # 表示の言語の版(英語・中国語はサブフォルダ en / zh。無ければ日本語版)
         self.directory = directory if directory is not None else user_guide_dir(current_language())
         self.current: str = ""

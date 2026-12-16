@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from kaisetsu.gui.dialog_utils import available_height, fit_dialog_to_screen
 from kaisetsu.gui.i18n import tr
 from kaisetsu.gui.paths import last_dir, remember_dir
 from kaisetsu.io.project import INSTRUMENT_TEMPLATE_FILTER, load_instrument_template
@@ -297,6 +298,12 @@ class LatticeDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self._sync_wavelength()
+        # 画面の低いノート PC では中身をスクロールにして、下のボタン(CSV に保存、結果を開く、
+        # 閉じる)を画面の中に残す。以前は 720 px 固定で、拡大率 150% の画面では下の行が
+        # 画面の外に出て押せなかった
+        need = self.minimumSizeHint().height()
+        if not fit_dialog_to_screen(self, buttons, needed_height=need, width=1000):
+            self.resize(1000, min(720, available_height(self) - 90))
 
     # ------------------------------------------------------------------
     def _list_box(self, title: str, kind: str) -> QGroupBox:
