@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from kaisetsu.gui.dialog_utils import available_height, fit_dialog_to_screen
+from kaisetsu.gui.dialogs import WAVELENGTH_MAX, WAVELENGTH_MIN
 from kaisetsu.gui.i18n import tr
 from kaisetsu.gui.paths import last_dir, remember_dir
 from kaisetsu.io.project import INSTRUMENT_TEMPLATE_FILTER, load_instrument_template
@@ -60,6 +61,9 @@ DATA_PATTERNS = (
 )
 #: 装置のプリセットの既定(PRESETS のキー)
 DEFAULT_PRESET = "放射光 X 線 (キャピラリ, Debye-Scherrer)"
+#: 解析中に閉じるとき、中止を頼んでから処理中の 1 件が終わるのを待つ時間 [ms]。これを過ぎたら
+#: 閉じずに待ち、終わったところで閉じる
+STOP_WAIT_MS = 5000
 
 
 def _data_filter() -> str:
@@ -155,6 +159,8 @@ class LatticeDialog(QDialog):
         self._file_wavelength_used = False
         #: 「波長を変える」を外す前に打ってあった値(付け直したら戻す)
         self._typed_wavelength: float | None = None
+        #: 解析中に「閉じる」を押されて、処理中の 1 件が終わるのを待っているか
+        self._close_requested = False
         self.setWindowTitle(tr("Le Bail で自動解析"))
         self.resize(1000, 720)
         layout = QVBoxLayout(self)
@@ -214,7 +220,9 @@ class LatticeDialog(QDialog):
             )
         )
         self.wavelength = QDoubleSpinBox()
-        self.wavelength.setRange(0.1, 10.0)
+        # 装置のダイアログと同じ範囲にする。以前は 0.1〜10 Å で、高エネルギー放射光の 0.07 Å や
+        # 冷中性子の 12 Å が黙って端の値に丸められた(レビュー 2026-12-16 GB-2)
+        self.wavelength.setRange(WAVELENGTH_MIN, WAVELENGTH_MAX)
         self.wavelength.setDecimals(6)
         self.wavelength.setSingleStep(0.0001)
         self.wavelength.setSuffix(" Å")
@@ -465,6 +473,19 @@ class LatticeDialog(QDialog):
         lam = meta.get("wavelength")
         if not isinstance(lam, int | float) or not lam > 0:
             return
+        if not WAVELENGTH_MIN <= lam <= WAVELENGTH_MAX:
+            # 欄に入らない値(単位の取り違えなど)は、端の値に丸めて使わずに知らせる
+            self.log.appendPlainText(
+                tr(
+                    "{name} のヘッダの波長 {wavelength:.6g} Å は、入力できる範囲"
+                    "({lo:g}〜{hi:g} Å)の外なので使いません",
+                    name=name,
+                    wavelength=lam,
+                    lo=WAVELENGTH_MIN,
+                    hi=WAVELENGTH_MAX,
+                )
+            )
+            return
         self._file_wavelength = float(lam)
         self._file_wavelength_used = False
         self._typed_wavelength = None
@@ -557,6 +578,11 @@ class LatticeDialog(QDialog):
     def _done(self, ok: bool, message: str, batch: object) -> None:
         self.run_btn.setEnabled(True)
         self.log.appendPlainText(message)
+        if self._close_requested:
+            # 処理中の 1 件が終わるのを待たせていた「閉じる」を、ここで済ませる
+            self._close_requested = False
+            self.reject()
+            return
         if not ok or not isinstance(batch, LatticeBatch):
             return
         self.batch = batch
@@ -619,24 +645,45 @@ class LatticeDialog(QDialog):
                 self, tr("結果"), tr("メインウィンドウで開ける結果がありません")
             )
             return
-        adopt(proj, source=tr("Le Bail 格子定数: {name}", name=proj.name))
+        # 未保存の確認でやめたとき・精密化の実行中は開かれない。以前は戻り値を見ず、押しても
+        # 何も起きなかったように見えた(レビュー 2026-12-16 GB-14)
+        if adopt(proj, source=tr("Le Bail 格子定数: {name}", name=proj.name)) is False:
+            self.log.appendPlainText(
+                tr("メインウィンドウでは開きませんでした(未保存の確認でやめたか、精密化の実行中)")
+            )
 
-    def _stop(self) -> None:
-        if self._thread is not None and self._thread.isRunning():
-            # 解析中に閉じたら中止を頼んで待つ(以前は頼まずに 10 秒待って閉じていたので、
-            # 多数のデータを処理中だとスレッドが走ったまま破棄された。レビュー 2026-10-18 その他)
-            if self._worker is not None:
-                self._worker.cancel()
-            self._thread.wait(60000)
+    def _stop(self) -> bool:
+        """解析中なら中止を頼んで待つ。スレッドが止まっていれば(走っていなければ)True。"""
+        if self._thread is None or not self._thread.isRunning():
+            return True
+        if self._close_requested:
+            return False  # すでに待っている。終わったら `_done` が閉じる
+        # 解析中に閉じたら中止を頼んで待つ(以前は頼まずに 10 秒待って閉じていたので、
+        # 多数のデータを処理中だとスレッドが走ったまま破棄された。レビュー 2026-10-18 その他)
+        if self._worker is not None:
+            self._worker.cancel()
+        if self._thread.wait(STOP_WAIT_MS):
+            return True
+        # 中止は次のデータに移る前にしか見ないので、時間のかかる 1 件はここまでに終わらない。
+        # 以前は待った結果を見ずに閉じ、走ったままのスレッドを残した(続けて別の一括処理を
+        # 始めると同時に走り、スレッドを壊すと異常終了する)。終わるまで閉じない
+        # (レビュー 2026-12-16 GB-13)
+        self._close_requested = True
+        self.log.appendPlainText(
+            tr("処理中のデータが終わるのを待っています。終わったらこのダイアログを閉じます")
+        )
+        return False
 
     def reject(self) -> None:
         # 「閉じる」・Esc でも中止する(以前はダイアログが隠れるだけで裏で走り続けた。GD-2)
-        self._stop()
-        super().reject()
+        if self._stop():
+            super().reject()
 
     def closeEvent(self, event) -> None:  # type: ignore[no-untyped-def]
-        self._stop()
-        event.accept()
+        if self._stop():
+            event.accept()
+        else:
+            event.ignore()
 
 
 __all__ = ["LatticeDialog"]

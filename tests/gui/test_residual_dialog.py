@@ -110,7 +110,7 @@ def test_main_window_has_residual_action_and_recipe_options(qtbot) -> None:
     names = [s.name for s in dlg.recipe().steps]
     assert "Kα2 なしを試す" in names and "非対称(放射光)" in names
     dlg.ka2.setChecked(False)
-    dlg.asym.setChecked(True)
+    dlg.asym.setCurrentIndex(dlg.asym.findData("on"))
     names = [s.name for s in dlg.recipe().steps]
     assert "Kα2 なしを試す" not in names and "非対称" in names
     wiz = StartWizard(win)

@@ -663,8 +663,8 @@ class Project:
         *,
         qmax: float | None = None,
         qmin: float | None = None,
-        qdamp: float = 0.0,
-        qbroad: float = 0.0,
+        qdamp: float | None = None,
+        qbroad: float | None = None,
         name: str | None = None,
         phases: Iterable[str] | None = None,
         r_min: float | None = None,
@@ -676,6 +676,7 @@ class Project:
 
         qmax / qmin / lorch を省略するとデータのメタデータ(.gr ヘッダ、I(Q) 変換の記録)から取り、
         無ければ 0 / 0 / 偽(終端効果なし・窓なし)。I(Q) 変換の qmax はデータの上限で切った値。
+        qdamp / qbroad も省略するとヘッダの値(0〜1 Å⁻¹ の数のときだけ)を使い、無ければ 0。
         r_min の既定は 1.0 Å(それより内側は終端リップルだけで情報が無い)。
         """
         if radiation not in ("xray", "neutron"):
@@ -696,6 +697,19 @@ class Project:
             qmin = float(q0) if isinstance(q0, int | float) else 0.0
         if lorch is None:
             lorch = bool(data.metadata.get("lorch", False)) if own else False
+
+        def header_resolution(key: str) -> float:
+            # ヘッダの Qdamp / Qbroad(標準試料で決めた分解能)。以前は読み込むだけで使わず、
+            # 省略すると 0 になった(レビュー 2026-12-16 MI-9)
+            v = data.metadata.get(key)
+            if isinstance(v, bool) or not isinstance(v, int | float):
+                return 0.0
+            return float(v) if 0.0 <= v <= 1.0 else 0.0
+
+        if qdamp is None:
+            qdamp = header_resolution("qdamp")
+        if qbroad is None:
+            qbroad = header_resolution("qbroad")
         r_lo = max(float(data.r[0]), 1.0) if r_min is None else float(r_min)
         r_hi = float(data.r[-1]) if r_max is None else float(r_max)
         if not r_hi > r_lo:

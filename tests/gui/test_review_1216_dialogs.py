@@ -1,11 +1,15 @@
-"""レビュー(2026-12-16)のウィザードと図の回帰テスト。
+"""レビュー(2026-12-16)のウィザード、Le Bail・標準手順・PDF のダイアログ、図の回帰テスト。
 
-GB-6(CIF が読めないと、先に読み込んだデータだけがプロジェクトに残る)、
-GB-10(PDF の差の曲線が図の外)、GB-12(6 相目以降のティックが図の外)。
+GB-2(Le Bail の波長の欄の範囲)、GB-6(ウィザードで CIF が読めないとデータだけ残る)、
+GB-7(標準手順でピーク非対称を止められない)、GB-10(PDF の差の曲線が図の外)、
+GB-12(6 相目以降のティックが図の外)、GB-13 / GB-14(Le Bail 一括の中止と「メインで開く」)、
+MI-9(PDF のヘッダの Q_damp / Q_broad)、MI-10(I(Q) → G(r) の古いプレビュー)。
 """
 
 from __future__ import annotations
 
+import threading
+import types
 from pathlib import Path
 
 import numpy as np
@@ -13,15 +17,21 @@ import pytest
 
 pytest.importorskip("PySide6")
 
+from PySide6.QtCore import QThread
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+from kaisetsu.api import Project
+from kaisetsu.gui import lattice_dialog as ld
 from kaisetsu.gui import wizard as wizard_mod
+from kaisetsu.gui.dialogs import WAVELENGTH_MAX, WAVELENGTH_MIN, RecipeDialog
+from kaisetsu.gui.lattice_dialog import LatticeDialog
 from kaisetsu.gui.main_window import MainWindow
+from kaisetsu.gui.pdf_dialogs import PDFDataDialog, TransformDialog
 from kaisetsu.gui.plot_widget import PDF_DIFF_OFFSET, PatternPlot
 from kaisetsu.gui.wizard import StartWizard
 from kaisetsu.pattern.calculator import PatternResult
 from kaisetsu.pattern.histogram import PowderData
-from kaisetsu.pdf.data import PDFData
+from kaisetsu.pdf.data import PDFData, read_pdf_data
 
 CU = "実験室 X 線 Cu Kα (Bragg-Brentano, モノクロメータ)"
 
@@ -110,6 +120,51 @@ def test_wizard_blocks_next_while_the_chosen_cif_is_unreadable(
     assert "P n m a" in page.info.text() and page.isComplete()
 
 
+# ---------------------------------------------------------------- GB-2
+def test_lattice_dialog_wavelength_range_matches_instrument_dialog(qtbot) -> None:  # type: ignore[no-untyped-def]
+    """GB-2: 0.1 Å より短い放射光・10 Å より長い中性子のヘッダの波長が丸められない。"""
+    dlg = LatticeDialog(Project("t"))
+    qtbot.addWidget(dlg)
+    assert dlg.wavelength.minimum() == pytest.approx(WAVELENGTH_MIN)
+    assert dlg.wavelength.maximum() == pytest.approx(WAVELENGTH_MAX)
+    dlg.apply_file_wavelength("high_energy.xy", {"wavelength": 0.0709})
+    dlg.use_wavelength.setChecked(True)
+    assert dlg.options()["wavelength"] == pytest.approx(0.0709)
+    cold = LatticeDialog(Project("t"))
+    qtbot.addWidget(cold)
+    cold.apply_file_wavelength("cold.dat", {"wavelength": 12.0})
+    cold.use_wavelength.setChecked(True)
+    assert cold.options()["wavelength"] == pytest.approx(12.0)
+
+
+def test_lattice_dialog_ignores_header_wavelength_outside_the_range(qtbot) -> None:  # type: ignore[no-untyped-def]
+    """GB-2: 入力できる範囲の外のヘッダの波長(単位違いなど)は端に丸めて使わず、ログで知らせる。"""
+    dlg = LatticeDialog(Project("t"))
+    qtbot.addWidget(dlg)
+    dlg.apply_file_wavelength("odd.xy", {"wavelength": 154.06})
+    assert "odd.xy" in dlg.log.toPlainText() and "154.06" in dlg.log.toPlainText()
+    dlg.use_wavelength.setChecked(True)
+    # 上限の 30 Å ではなく、選んだ装置(放射光のプリセット)の 0.5 Å のまま
+    assert dlg.options()["wavelength"] == pytest.approx(0.5)
+
+
+# ---------------------------------------------------------------- GB-7
+def test_recipe_dialog_can_keep_asymmetry_fixed(qtbot) -> None:  # type: ignore[no-untyped-def]
+    """GB-7: ピーク非対称を「動かさない」にすると、放射光のデータでも SH/L の段階が入らない。"""
+    dlg = RecipeDialog(["L"])
+    qtbot.addWidget(dlg)
+
+    def asym_steps() -> list[str]:
+        return [s.name for s in dlg.recipe().steps if any("sh_l" in p for p in s.patterns)]
+
+    # 既定は自動(放射光のデータだけ動かす)
+    assert dlg.asym.currentData() == "auto" and asym_steps() == ["非対称(放射光)"]
+    dlg.asym.setCurrentIndex(dlg.asym.findData("off"))
+    assert asym_steps() == []
+    dlg.asym.setCurrentIndex(dlg.asym.findData("on"))
+    assert asym_steps() == ["非対称"]
+
+
 # ---------------------------------------------------------------- GB-10
 def test_pdf_difference_curve_is_inside_the_first_view(qtbot, data_dir: Path) -> None:  # type: ignore[no-untyped-def]
     """GB-10: PDF を読み込んだ直後の縦の範囲に、差の曲線が入っている(本物の描画で確かめる)。"""
@@ -184,3 +239,135 @@ def test_tick_rows_do_not_undo_a_zoom(qtbot) -> None:  # type: ignore[no-untyped
     vb.setYRange(10.0, 500.0, padding=0)
     plot.set_result(res, {f"p{i}": np.array([42.0 + i]) for i in range(8)})
     assert vb.targetRange()[1] == pytest.approx([10.0, 500.0])
+
+
+# ---------------------------------------------------------------- GB-13
+def test_lattice_dialog_stays_open_while_the_worker_is_still_running(
+    qtbot, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    """GB-13: 中止を頼んでも処理中の 1 件が終わらないあいだは閉じず、終わったら閉じる。"""
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_batch(paths, cifs, inst, smp, *, progress=None, cancel=None, **kw):  # type: ignore[no-untyped-def]
+        started.set()
+        while not release.is_set():  # 処理中の 1 件は中止を見ない
+            QThread.msleep(5)
+        return types.SimpleNamespace(results=[])
+
+    monkeypatch.setattr(ld, "refine_lattice_batch", slow_batch)
+    monkeypatch.setattr(ld, "STOP_WAIT_MS", 50)
+    dlg = LatticeDialog(Project("t"))
+    qtbot.addWidget(dlg)
+    dlg.show()
+    dlg.files.addItem("a.xy")
+    dlg.cifs.addItem("a.cif")
+    dlg.run()
+    try:
+        assert started.wait(3.0)
+        assert dlg._thread is not None and dlg._worker is not None
+        dlg.reject()  # 「閉じる」/ Esc
+        assert dlg.isVisible() and dlg._thread.isRunning() and dlg._worker._cancel
+        assert "終わ" in dlg.log.toPlainText().splitlines()[-1]
+        dlg.close()  # × でも同じ
+        assert dlg.isVisible() and dlg._thread.isRunning()
+    finally:
+        release.set()
+    qtbot.waitUntil(lambda: not dlg.isVisible(), timeout=5000)
+    assert dlg._thread is not None and not dlg._thread.isRunning()
+
+
+# ---------------------------------------------------------------- GB-14
+def test_lattice_dialog_says_when_the_result_was_not_opened(
+    qtbot, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    """GB-14: 未保存の確認でキャンセルしたら、開かなかったことをログに出す。"""
+    win = MainWindow()
+    qtbot.addWidget(win)
+    win.mark_dirty()
+    before = win.project
+    dlg = LatticeDialog(win.project, win, main=win)
+    qtbot.addWidget(dlg)
+    result = Project("lebail")
+    dlg.batch = types.SimpleNamespace(  # type: ignore[assignment]
+        results=[types.SimpleNamespace(ok=True, project=result)]
+    )
+    monkeypatch.setattr(win, "_ask", lambda box: QMessageBox.StandardButton.Cancel)
+    dlg.open_in_main()
+    assert win.project is before
+    assert "開きませんでした" in dlg.log.toPlainText()
+    dlg.log.clear()
+    monkeypatch.setattr(win, "_ask", lambda box: QMessageBox.StandardButton.Discard)
+    dlg.open_in_main()
+    assert win.project is result and "開きませんでした" not in dlg.log.toPlainText()
+
+
+# ---------------------------------------------------------------- MI-9
+def _gr_file(path: Path, header: str) -> Path:
+    r = np.arange(0.5, 20.0, 0.05)
+    rows = "\n".join(f"{a:.3f} {b:.6f}" for a, b in zip(r, np.sin(2.5 * r) / r, strict=True))
+    path.write_text(header + "#### start data\n#L r G(r)\n" + rows + "\n", encoding="utf-8")
+    return path
+
+
+def test_pdf_header_resolution_reaches_dialog_and_project(qtbot, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    """MI-9: ヘッダの Qdamp / Qbroad が、条件のダイアログの初期値と add_pdf の既定になる。"""
+    data = read_pdf_data(
+        _gr_file(tmp_path / "std.gr", "# qmax = 22.0\n# Qdamp = 0.03\n# Qbroad = 0.02\n")
+    )
+    assert data.metadata["qdamp"] == pytest.approx(0.03)
+    dlg = PDFDataDialog(data)
+    qtbot.addWidget(dlg)
+    v = dlg.values()
+    assert v["qdamp"] == pytest.approx(0.03) and v["qbroad"] == pytest.approx(0.02)
+    g = Project("p").add_pdf(data)
+    assert g.qdamp == pytest.approx(0.03) and g.qbroad == pytest.approx(0.02)
+    # 明示した値はヘッダより優先
+    g2 = Project("p").add_pdf(data, qdamp=0.05, qbroad=0.0)
+    assert g2.qdamp == pytest.approx(0.05) and g2.qbroad == 0.0
+
+
+def test_pdf_resolution_defaults_without_header(qtbot, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    """MI-9: ヘッダに無い・値が変なときは今までの既定(ダイアログ 0.04 / 0、add_pdf 0 / 0)。"""
+    r = np.arange(0.5, 20.0, 0.05)
+    for data in (
+        PDFData(r, np.sin(r), None, name="plain"),
+        PDFData(r, np.sin(r), None, name="odd", metadata={"qdamp": -0.1, "qbroad": "?"}),
+        PDFData(r, np.sin(r), None, name="nan", metadata={"qdamp": float("nan"), "qbroad": 5.0}),
+    ):
+        dlg = PDFDataDialog(data)
+        qtbot.addWidget(dlg)
+        v = dlg.values()
+        assert v["qdamp"] == pytest.approx(0.04) and v["qbroad"] == 0.0, data.name
+        g = Project("p").add_pdf(data)
+        assert g.qdamp == 0.0 and g.qbroad == 0.0, data.name
+
+
+# ---------------------------------------------------------------- MI-10
+def test_transform_preview_is_cleared_when_conditions_change(qtbot, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    """MI-10: 変換のあとで条件やファイルを変えたら、古いプレビューの曲線とログを残さない。"""
+    q = np.arange(0.3, 25.0, 0.01)
+    iq = 28.0**2 * np.exp(-((q / 20) ** 2)) * (1 + 0.3 * np.sin(q * 2.49) / (q * 2.49) * 12)
+    p = tmp_path / "iq.dat"
+    np.savetxt(p, np.column_stack([q, iq]))
+    dlg = TransformDialog(None, "Ni")
+    qtbot.addWidget(dlg)
+    curves = (dlg._fq_raw, dlg._fq, dlg._poly, dlg._gr)
+
+    def n_points() -> list[int]:
+        return [0 if c.getData()[0] is None else len(c.getData()[0]) for c in curves]
+
+    assert dlg.log.text() == ""
+    dlg.sample_edit.setText(str(p))
+    assert dlg.log.text() == ""  # まだ変換していないので、消した知らせも出さない
+    dlg.qmax.setValue(24.0)
+    dlg.run_transform()
+    old_log = dlg.log.text()
+    assert dlg.result is not None and all(n > 0 for n in n_points()) and old_log
+    dlg.qmax.setValue(22.0)
+    assert dlg.result is None and n_points() == [0, 0, 0, 0]
+    assert dlg.log.text() and old_log not in dlg.log.text()
+    dlg.run_transform()
+    assert all(n > 0 for n in n_points())
+    dlg.sample_edit.setText(str(tmp_path / "other.dat"))
+    assert n_points() == [0, 0, 0, 0]
