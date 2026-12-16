@@ -579,8 +579,11 @@ class LatticeDialog(QDialog):
         self.run_btn.setEnabled(True)
         self.log.appendPlainText(message)
         if self._close_requested:
-            # 処理中の 1 件が終わるのを待たせていた「閉じる」を、ここで済ませる
+            # 処理中の 1 件が終わるのを待たせていた「閉じる」を、ここで済ませる。ワーカーは終わって
+            # いて、スレッドも止まるところ(finished で quit 済み)なので、止まってから閉じる
             self._close_requested = False
+            if self._thread is not None:
+                self._thread.wait(60000)
             self.reject()
             return
         if not ok or not isinstance(batch, LatticeBatch):
