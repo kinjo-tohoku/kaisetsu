@@ -44,11 +44,11 @@ import numpy as np
 from kaisetsu.crystal import Lattice, Structure
 from kaisetsu.crystal.cif import read_structure
 from kaisetsu.i18n import tr
-from kaisetsu.io.readers import read_powder_data
+from kaisetsu.io.readers import read_powder_data, too_few_points_message
 from kaisetsu.pattern.histogram import PowderData
 from kaisetsu.pattern.instrument import CWInstrument, GeometryKind, SampleGeometry
 from kaisetsu.pattern.tof import TOFInstrument
-from kaisetsu.refine.project import Project, lower_bound_note
+from kaisetsu.refine.project import Project, lower_bound_note, safe_phase_name
 from kaisetsu.refine.recipe import POSITION_TAILS, Recipe
 from kaisetsu.scattering.radiation import Radiation
 
@@ -295,7 +295,10 @@ def _load_structures(
             name = names[i]
         else:
             name = st.name or (Path(s).stem if not isinstance(s, Structure) else f"phase{i + 1}")
-        name = name.replace(":", "_")
+        # 相の名前に使える形に直す(「CIF から相を追加」と同じ)。以前は ':' しか直さず、CIF の
+        # 名前が h0 や bkg のような予約語だったり * ? [ ] を含んだりすると、正しい CIF なのに
+        # 「相の名前は使えません」で失敗した(レビュー 2026-12-16 RB-9)
+        name = safe_phase_name(name)
         base, k = name, 2
         while any(name == n for n, _ in out):
             name = f"{base}_{k}"
@@ -523,7 +526,16 @@ def refine_lattice(
     label = (data.name or "data") if isinstance(data, PowderData) else Path(data).stem
     try:
         inst = instrument if wavelength is None else with_wavelength(instrument, wavelength)
-        pd = data if isinstance(data, PowderData) else read_powder_data(data)
+        if isinstance(data, PowderData):
+            pd = data
+        else:
+            pd = read_powder_data(data)
+            # 形式を読み違えて数点〜数十点になったデータは、通常の読み込みやウィザードと同じく
+            # ここで止める。背景と格子定数くらいなら変数の数が点数を超えないので、意味の無い
+            # 格子定数と Rwp が「成功」として返っていた(レビュー 2026-12-16 RB-8)
+            few = too_few_points_message(pd, Path(data).name)
+            if few:
+                raise ValueError(few)
         phases = _load_structures(structures, names)
         if not phases:
             raise ValueError(tr("相(CIF)がありません"))
