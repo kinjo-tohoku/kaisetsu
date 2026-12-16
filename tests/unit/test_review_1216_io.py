@@ -116,6 +116,7 @@ def test_rietan_block_with_three_values_per_line_still_read(tmp_path: Path) -> N
 # ---------------------------------------------------------------- IO-5: pdCIF の文字コード
 _PDCIF = """data_test
 _pd_phase_name 'NAME'
+_diffrn_radiation_probe 'PROBE'
 _diffrn_radiation_wavelength 1.5406
 loop_
 _pd_meas_2theta_scan
@@ -129,12 +130,17 @@ _pd_meas_intensity_total
 
 @pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16", "cp932"])
 def test_pdcif_encodings(tmp_path: Path, encoding: str) -> None:
-    """IO-5: BOM 付き UTF-8、UTF-16、cp932 の pdCIF(構造の CIF と同じ扱い)。"""
+    """IO-5: BOM 付き UTF-8、UTF-16、cp932 の pdCIF(構造の CIF と同じ扱い)。
+
+    BOM 付きと UTF-16 は解釈できず、cp932 は日本語の入った値を取り出すところで止まっていた。
+    """
     p = tmp_path / "t.cif"
-    p.write_bytes(_PDCIF.replace("NAME", "酸化物の試料").encode(encoding))
+    text = _PDCIF.replace("NAME", "酸化物の試料").replace("PROBE", "X線")
+    p.write_bytes(text.encode(encoding))
     d = read_pdcif(p)
     assert list(d.x) == [10.0, 10.1, 10.2, 10.3] and d.y[-1] == 130.0
     assert d.metadata["wavelength"] == pytest.approx(1.5406)
+    assert d.metadata["probe"] == "X線"
     assert len(read_powder_data(p)) == 4
 
 
