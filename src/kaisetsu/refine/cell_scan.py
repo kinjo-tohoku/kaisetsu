@@ -17,6 +17,7 @@
 初期値が span より外れているとみて ±CELL_SCAN_WIDE_SPAN に広げる(文献と組成が違う、相転移で
 1% を超えて跳んだ、など)。谷の有無で決めるのは、走査が背景を合わせる前に走るので Rwp の大きさが
 当てにならないため(実データでの確認 2026-12-13、docs/validation/cell_scan.md 6 節)。
+広げたときは各軸の走査も広げた範囲の半分(±1.5%)で振る。
 
 採用は Rwp が CELL_SCAN_GAIN(0.2 ポイント)以上下がるときだけ。初期値が既に谷の中なら
 何も変えない。
@@ -27,7 +28,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -228,6 +229,32 @@ def _set_scaled(
     project.params.apply_all()
 
 
+#: Pawley の相の控え(相の名前 → (ヒストグラムごとの |F|² の表, 直近の解))
+_PawleyTables = dict[str, tuple[dict[int, dict[tuple[int, int, int], float]], dict[int, Any]]]
+
+
+def _copy_pawley_tables(project: Project) -> _PawleyTables:
+    """Pawley の相の |F|² の表と直近の解を控える。"""
+    return {
+        name: ({i: dict(t) for i, t in ph.f2_tables.items()}, dict(ph.pawley_solutions))
+        for name, ph in project.phases.items()
+        if ph.pawley
+    }
+
+
+def _restore_pawley_tables(project: Project, saved: _PawleyTables) -> None:
+    """`_copy_pawley_tables` の控えに戻す(表の辞書は差し替えず、中身を書き戻す)。"""
+    for name, (tables, solutions) in saved.items():
+        ph = project.phases[name]
+        for i in [i for i in ph.f2_tables if i not in tables]:
+            del ph.f2_tables[i]
+        for i, table in tables.items():
+            current = ph.f2_tables.setdefault(i, {})
+            current.clear()
+            current.update(table)
+        ph.pawley_solutions = dict(solutions)
+
+
 def _scan_1d(
     project: Project,
     params: Sequence[Parameter],
@@ -240,6 +267,10 @@ def _scan_1d(
     base = [p.value for p in params]
     factors = 1.0 + step * np.arange(-half, half + 1)
     rwp = np.empty(len(factors))
+    # Pawley の相は各点の計算で強度を解いて表を書き換える。控えておかないと、最後に試した格子で
+    # 解いた表が残り、元の格子では範囲の外に中心がある反射(解き直されない)の裾がその値のまま
+    # になる(レビュー 2026-12-16 RB-6)
+    tables = _copy_pawley_tables(project)
     try:
         for k, f in enumerate(factors):
             _set_scaled(project, params, base, float(f))
@@ -250,6 +281,7 @@ def _scan_1d(
         # 途中で例外(パターンが大きすぎる等)が出ても格子を元に戻す。戻さないと呼び出し側が
         # 「初期値のまま進めます」と言いながら失敗した倍率の格子で次へ進む(レビュー 2026-10-18 M2)
         _set_scaled(project, params, base, 1.0)
+        _restore_pawley_tables(project, tables)
     return factors, rwp
 
 
@@ -285,27 +317,31 @@ def scan_cell(
     params = independent_cell_lengths(project, phase)
     if not project.histograms or not params:
         return CellScanResult(phase, [], float("nan"), float("nan"), 0.0, 0, message=tr("対象なし"))
-    step, _ = scan_step(project, span)
     n_points = 0
+    values_before = {p.name: p.value for p in project.params}
     frozen = _freeze_others(project, phase)
     rwp0 = analytic_rwp(project, frozen)
     rwp_now = rwp0
     factors_adopted: dict[str, float] = {}
     notes: list[str] = []
     span_used = span
+    step = 0.0
     # 等方。±span の断面に谷が無ければ ±CELL_SCAN_WIDE_SPAN に広げてもう一度(最初から広ければ
     # 1 回だけ。同じ範囲を 2 回走査していた、GLM レビュー 2026-10-17 #6)。広げたあとは一番低い点
     spans = [span] if span >= CELL_SCAN_WIDE_SPAN else [span, CELL_SCAN_WIDE_SPAN]
     for sp in spans:
-        step_sp, half_sp = scan_step(project, sp)
-        f_iso, rwp_iso = _scan_1d(project, params, step_sp, half_sp, progress, frozen)
+        # 刻みは実際に使った範囲のもの。広げたあとも各軸の走査とログが最初の範囲(±span/2、
+        # 最初の刻み)のままで、a と b が逆向きに 2% ずれた斜方晶は 3 周しても 0.4% 残った
+        # (レビュー 2026-12-16 RB-3)
+        step, half_sp = scan_step(project, sp)
+        f_iso, rwp_iso = _scan_1d(project, params, step, half_sp, progress, frozen)
         n_points += len(f_iso)
         span_used = sp
         valley = int(np.argmin(rwp_iso)) if sp == spans[-1] else _valley_index(rwp_iso)
         if valley is None:
             continue  # 谷が無い(平ら、または端に向かって下がるだけ): 広げる
         k = valley
-        if rwp_now - rwp_iso[k] >= min_gain and abs(f_iso[k] - 1.0) > 0.5 * step_sp:
+        if rwp_now - rwp_iso[k] >= min_gain and abs(f_iso[k] - 1.0) > 0.5 * step:
             base = [p.value for p in params]
             _set_scaled(project, params, base, float(f_iso[k]))
             for p in params:
@@ -322,7 +358,7 @@ def scan_cell(
         break  # 谷があった(初期値が底なら何も変えない)、または広げ終わった
     # 各軸(独立な格子定数が 2 つ以上のとき)。改善が止まるまで繰り返す
     if len(params) > 1:
-        half_ax = max(math.ceil(0.5 * span / step), 1)
+        half_ax = max(math.ceil(0.5 * span_used / step), 1)
         for _round in range(CELL_SCAN_AXIS_ROUNDS):
             improved = False
             for p in params:
@@ -346,6 +382,14 @@ def scan_cell(
                     improved = True
             if not improved:
                 break
+    # 構造の格子を今の値にそろえる(最後に試した格子のまま残り、すぐ後の要約の相の行に出た)。
+    # 値を変えた格子定数(拘束で連動するものも)の esd は前の値のものなので消す
+    # (レビュー 2026-12-16 RB-12)
+    for ph in project.phases.values():
+        ph.sync()
+    for p in project.params:
+        if p.value != values_before.get(p.name, p.value):
+            p.esd = None
     for h in project.histograms:
         h.result = None
     project.last_fit = None
