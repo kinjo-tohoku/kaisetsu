@@ -269,8 +269,10 @@ class Lattice:
             return Lattice(a, a, c, 90.0, 90.0, 120.0)
         if system is CrystalSystem.TRIGONAL:
             # 六方軸設定を既定とする。菱面体軸は rhombohedral() を使う。判定の許容差は
-            # Project の lattice_constraint と同じ 1e-3°(丸めた 119.99° でも六方軸と見る)
-            if abs(ga - 120.0) < 1e-3 or abs(al - 90.0) < 1e-3:
+            # Project の lattice_constraint と同じ 1e-3°(丸めた 119.99° でも α が 90° なら六方軸と
+            # 見る)。γ も 90° なら α = β = γ = 90° の菱面体軸(立方晶に近い三方晶)で、以前は
+            # これも六方軸とみなして γ = 120° の別の格子にしていた(レビュー 2026-12-16 CR-7)
+            if abs(ga - 120.0) < 1e-3 or (abs(al - 90.0) < 1e-3 and abs(ga - 90.0) >= 1e-3):
                 return Lattice(a, a, c, 90.0, 90.0, 120.0)
             return Lattice(a, a, a, al, al, al)
         if system is CrystalSystem.MONOCLINIC:
