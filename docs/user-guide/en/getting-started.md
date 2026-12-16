@@ -82,9 +82,13 @@ data contain these elements with natural values, a note after the refinement tel
 Open Data → "First refinement (wizard)…" and
 
 1. choose the diffraction data file (the number of points and the 2θ range are shown);
-2. choose the CIF (the space group and lattice parameters are shown);
+2. choose the CIF (the space group and lattice parameters are shown). The phase is named after the name
+   written in the CIF; when the CIF has only a database number (as COD files do), the formula (LaB6, …)
+   becomes the name;
 3. choose an instrument preset (Cu Kα Bragg-Brentano, synchrotron, neutron, …) and correct the wavelength
-   if it differs;
+   if it differs. A line above the fields says whether the data file gave the wavelength (that value has
+   been entered) or not (the fields are still at their defaults). For synchrotron or neutron data in a file
+   without a wavelength, choose the right preset here;
 4. choose Rietveld or Le Bail under "Analysis type". Rietveld calculates the intensities from the
    atomic coordinates in the CIF and refines the structure. Le Bail does not use the structure: it fits the
    intensity of each reflection to the data and determines only the lattice parameters and the peak shape
@@ -144,6 +148,10 @@ the light atoms (O, C, Li, …), because they cannot be determined individually 
 If "Also run Le Bail (no structure)…" is ticked, the Rwp of a structure-free Le Bail fit (the lower limit
 given by the profile and background alone) is shown at the end. A large difference from the Rietveld Rwp
 suggests looking at the structural model (occupancies, preferred orientation, a second phase).
+When even the Le Bail fit does not get below Rwp 20% (with χ² above 4), the calculated peak positions do
+not match the observed ones. Adjusting the atoms will not help, so the message asks you to check whether
+the CIF is the right one (phase, space group, lattice parameters), the radiation and wavelength of the
+instrument, and whether a phase is missing.
 When the analysis type is Le Bail, the phase is switched to the Le Bail method ("Le Bail" is shown in the phase
 list), the coordinate and displacement-parameter stages are skipped, and the lattice parameters and peak widths
 are refined while the reflection intensities are re-fitted to the data at each stage (no R_Bragg or structural
@@ -171,6 +179,8 @@ The notes ("Note:") after the refinement also list peaks that the phases cannot 
 - **Panel width**: drag the border between the table and the plot to change the width (it can be made as narrow
   as about 300 px on a notebook; the filter buttons wrap). Drag a panel's title to detach it as a separate
   window; hide panels from the "View" menu. The window size and panel layout are restored at the next start.
+  On a screen narrower than 1500 px (a notebook), the structure view starts hidden and the χ² history shares
+  the place of the parameter table as a tab (the χ² history is in front while refining, the table afterwards).
 - **Log** (bottom): loading, the course of the refinement (χ² at each iteration), warnings (strongly correlated
   parameters, …).
 - **Status bar**: Rp, Rwp, Rexp and χ² of the current histogram on the left. While refining, a moving bar with
@@ -255,7 +265,9 @@ there). Excluded regions are saved in the project file.
   cannot be written (read-only, locked by OneDrive) gives an error; use "Save as…" with another place.
 - "Export calculated pattern as CSV…", "Export reflection list as CSV…" and "Export phase as CIF (opens in
   VESTA)…" pass the results to other programs (Excel, VESTA, …). While a PDF is shown, the calculated-pattern
-  export writes G(r). The CSV files are UTF-8 with a BOM, so they open directly in Excel.
+  export writes G(r). The CSV files are UTF-8 with a BOM, so they open directly in Excel. If a CSV exported
+  earlier is still open in Excel and you export under the same name, a message says the file cannot be
+  written: close it in Excel and try again, or export under a different name.
 - "Save plot as image (PNG/SVG)…" saves the current plot. SVG can be edited in Illustrator or Inkscape.
 - From the "View" menu you can show or hide the "Structure" panel (3D view of the phase; drag to rotate, wheel
   to zoom) and the "χ² history" panel (χ² at each iteration, with vertical lines between stages).
