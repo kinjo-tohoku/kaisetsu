@@ -139,6 +139,8 @@ class MEMResult:
     #: history の各 (λ, C) について、内側の最小化が収束した(L-BFGS の収束か、C が落ち着いた)か。
     #: 偽なら反復予算で打ち切った途中の値(lbfgs のみ)
     history_converged: list[bool] = field(default_factory=list)
+    #: 入力の σ(|F_obs|)。inf は観測していない反射(測定範囲の外)。None なら全部を観測として扱う
+    sigma: FloatArray | None = None
 
     @property
     def grid(self) -> tuple[int, int, int]:
@@ -146,9 +148,16 @@ class MEMResult:
         return (int(n[0]), int(n[1]), int(n[2]))
 
     def r_factor(self) -> float:
-        """R_F = Σ||F_obs| - |F_calc|| / Σ|F_obs|(F000 を除く)。"""
+        """R_F = Σ||F_obs| - |F_calc|| / Σ|F_obs|(F000 と、観測していない σ = ∞ の反射を除く)。
+
+        σ = ∞ の反射は拘束に入らず、F_obs にはモデルの計算値が入っているだけなので、数えると
+        MEM が合わせていない反射のずれが R_F に混じった(レビュー 2026-12-16 MI-4)。
+        """
         fo = np.abs(self.f_obs)
         fc = np.abs(self.f_calc)
+        if self.sigma is not None:
+            observed = np.isfinite(self.sigma)
+            fo, fc = fo[observed], fc[observed]
         s = float(np.sum(fo))
         return float(np.sum(np.abs(fo - fc)) / s) if s > 0 else float("nan")
 
@@ -477,6 +486,7 @@ def run_mem(
             history=history,
             elapsed=time.perf_counter() - t0,
             message=msg,
+            sigma=inp.sigma,
         )
     if method != "lbfgs":
         raise ValueError(tr("method は 'lbfgs' か 'zspa' です"))
@@ -665,6 +675,7 @@ def run_mem(
         message=msg + note,
         density_negative=density_negative,
         history_converged=history_converged,
+        sigma=inp.sigma,
     )
 
 

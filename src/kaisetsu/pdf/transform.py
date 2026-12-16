@@ -154,6 +154,8 @@ class TransformResult:
 
     qmax_eff は実際にフーリエ変換・Lorch 窓・多項式の次数に使った Q_max(設定の qmax とデータの
     上限 Q の小さい方)。フィットの終端効果にはこちらを使う(to_pdf_data のメタデータ)。
+    qmin_eff は実際のフーリエ変換の下限(設定の qmin とデータの下限 Q の大きい方)。実験室のデータは
+    2θ = 10° から(Cu Kα で Q = 0.71 Å⁻¹)のように設定の既定 0.5 より上から始まることが多い。
     """
 
     q: FloatArray
@@ -168,12 +170,15 @@ class TransformResult:
     settings: TransformSettings
     log: list[str] = field(default_factory=list)
     qmax_eff: float = 0.0
+    qmin_eff: float | None = None
 
     def to_pdf_data(self, name: str = "") -> PDFData:
         """G(r) を PDFData にする。メタデータの qmax / qmin / lorch はフィットの終端効果に使う。"""
         meta: dict[str, object] = {
             "qmax": self.qmax_eff if self.qmax_eff > 0 else self.settings.qmax,
-            "qmin": self.settings.qmin,
+            # 設定の qmin のままだと、データに無い Q_min〜データの下限の成分をモデルだけが持つ
+            # (レビュー 2026-12-16 MI-5)
+            "qmin": self.qmin_eff if self.qmin_eff is not None else self.settings.qmin,
             "lorch": bool(self.settings.lorch),
             "rpoly": self.settings.rpoly,
             "composition": str(self.settings.composition),
@@ -303,8 +308,10 @@ def transform(
     r = np.arange(settings.rmin, settings.rmax + 0.5 * settings.rstep, settings.rstep)
     ft = (qa >= settings.qmin) & (qa <= qmax_eff) & np.isfinite(fq)
     gr = sine_transform(qa[ft], fq[ft], r, qmax_eff, settings.lorch)
+    # 下限も Q_max と同じく、使った最初の点ではなくデータそのものの最小 Q と設定の大きい方
+    qmin_eff = max(settings.qmin, float(np.min(qa[np.isfinite(ic)])))
     log.append(
-        tr("フーリエ変換: Q = {qmin:g}〜{qmax:.3f} Å⁻¹", qmin=settings.qmin, qmax=qmax_eff)
+        tr("フーリエ変換: Q = {qmin:g}〜{qmax:.3f} Å⁻¹", qmin=qmin_eff, qmax=qmax_eff)
         + (tr("(Lorch 窓あり)") if settings.lorch else "")
     )
     return TransformResult(
@@ -320,6 +327,7 @@ def transform(
         settings=settings,
         log=log,
         qmax_eff=qmax_eff,
+        qmin_eff=qmin_eff,
     )
 
 

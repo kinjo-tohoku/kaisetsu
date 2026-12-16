@@ -19,6 +19,7 @@ import argparse
 import sys
 import time
 from collections.abc import Sequence
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 from kaisetsu import __version__
@@ -113,7 +114,10 @@ def _save_outputs(project: object, args: argparse.Namespace) -> None:
         n = max(len(p.read_text(encoding="utf-8").splitlines()) - 1, 0)
         print(tr("説明できないピークの一覧({n} 本): {path}", n=n, path=p))
     if args.cif:
-        name = args.phase or next(iter(project.phases))
+        names = _matching_phases(project, args.phase)
+        if not names:
+            raise ValueError(_no_phase_for_cif())
+        name = names[0]
         ph = project.phases[name]
         ph.sync()
         write_structure(ph.structure, args.cif)
@@ -145,13 +149,52 @@ def _check_hist(project: object, args: argparse.Namespace) -> str | None:
     return None
 
 
+def _matching_phases(project: object, phase: str | None) -> list[str]:
+    """--phase(名前か、Pb* のようなパターン)に合う相の名前。指定が無ければ全部。"""
+    from kaisetsu.refine.project import Project
+
+    assert isinstance(project, Project)
+    return [n for n in project.phases if not phase or fnmatchcase(n, phase)]
+
+
+def _no_phase_for_cif() -> str:
+    return tr("--cif で書き出す相がありません(プロジェクトに相がありません)")
+
+
+def _check_phase(project: object, args: argparse.Namespace) -> str | None:
+    """--phase に合う相が無い、--cif で書き出す相が無いときの説明(表示の言語)。
+
+    以前は、打ち間違えた --phase をどの段階にも一致しないパターンとして黙って読み飛ばし、背景と
+    装置だけを精密化した結果を保存していた。相の無いプロジェクトの --cif は StopIteration で
+    落ちていた(レビュー 2026-12-16 MI-6、MI-8)。
+    """
+    from kaisetsu.refine.project import Project
+
+    assert isinstance(project, Project)
+    phase = getattr(args, "phase", None)
+    if phase and not _matching_phases(project, phase):
+        return tr(
+            "--phase {phase} に合う相がありません(相: {names})",
+            phase=phase,
+            names=", ".join(project.phases) or tr("なし"),
+        )
+    if getattr(args, "cif", None) and not project.phases:
+        return _no_phase_for_cif()
+    return None
+
+
+def _check_args(project: object, args: argparse.Namespace) -> str | None:
+    """精密化・計算を始める前に確かめる引数(--hist、--phase、--cif)。"""
+    return _check_hist(project, args) or _check_phase(project, args)
+
+
 def cmd_refine(args: argparse.Namespace) -> int:
     from kaisetsu.io.project import load_project, save_project
     from kaisetsu.refine.recipe import pdf_recipe, standard_recipe
 
     path = Path(args.project)
     project = load_project(path)
-    err = _check_hist(project, args)
+    err = _check_args(project, args)
     if err:
         print(err)
         return 2
@@ -235,7 +278,7 @@ def cmd_search(args: argparse.Namespace) -> int:
 
     path = Path(args.project)
     project = load_project(path)
-    err = _check_hist(project, args)
+    err = _check_args(project, args)
     if err:
         print(err)
         return 2
@@ -271,7 +314,7 @@ def cmd_calc(args: argparse.Namespace) -> int:
     from kaisetsu.io.project import load_project
 
     project = load_project(Path(args.project))
-    err = _check_hist(project, args)
+    err = _check_args(project, args)
     if err:
         print(err)
         return 2
