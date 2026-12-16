@@ -46,7 +46,7 @@ S2_REF = 1.0  # μs²
 G2_TOL = 0.0  # deg²
 L_TOL = 0.0  # deg
 S2_TOL = 0.0  # μs²
-#: 罰則をかける点の数(ヒストグラムのデータ範囲を等分)
+#: 罰則をかける点の数(ヒストグラムのフィットに使う点から等間隔に取る)
 N_PENALTY_POINTS = 32
 
 
@@ -108,11 +108,18 @@ class WidthViolation:
 
 
 def _grid(h: HistogramEntry, n: int) -> FloatArray | None:
+    """幅を調べる位置。フィットに使う点から、順番で等間隔に n 個取る(両端を含む)。
+
+    以前は使う点の最初と最後のあいだを等分していたので、除外領域の内側も調べていた。除外した
+    角度だけで幅が負になるときにも「幅が負」として、標準手順が U, V, W を固定してやり直し、
+    罰則も掛かっていた(レビュー 2026-12-16 RB-4)。
+    """
     m = h.mask()
     if not m.any():
         return None
     x = h.data.x[m]
-    return np.linspace(float(x[0]), float(x[-1]), n)
+    idx = np.round(np.linspace(0.0, len(x) - 1.0, n)).astype(np.int64)
+    return np.asarray(x[idx], dtype=np.float64)
 
 
 def _raw_widths(h: HistogramEntry, xs: FloatArray) -> list[tuple[str, FloatArray, float, float]]:
@@ -129,7 +136,7 @@ def _raw_widths(h: HistogramEntry, xs: FloatArray) -> list[tuple[str, FloatArray
 
 
 def width_violations(project: Project, n_points: int = 512) -> list[WidthViolation]:
-    """各ヒストグラムのデータ範囲で、ピーク幅が負になっている範囲を返す。"""
+    """各ヒストグラムのフィットに使う点で、ピーク幅が負になっている範囲を返す。"""
     out: list[WidthViolation] = []
     for i, h in enumerate(project.histograms):
         xs = _grid(h, n_points)
