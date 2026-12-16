@@ -752,7 +752,13 @@ class Project:
         )
         if estimate or kind != current:
             if kind == "points":
-                h.background = InterpolatedBackground.from_pattern(h.data.x, h.data.y, n)
+                # 固定点もフィット範囲の中に置く(以前はデータ全体に置いていて、範囲を狭めた
+                # あとに頼んだ点数のうち範囲に入る数点しか効かなかった。レビュー 2026-12-16 PT-8)
+                m = (h.data.x >= h.x_min) & (h.data.x <= h.x_max)
+                x, y = (
+                    (h.data.x[m], h.data.y[m]) if np.count_nonzero(m) >= 2 else (h.data.x, h.data.y)
+                )
+                h.background = InterpolatedBackground.from_pattern(x, y, n)
             else:
                 h.background = _initial_background(h.data, n, h.x_min, h.x_max)
         elif kind == "points":

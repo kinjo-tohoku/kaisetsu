@@ -180,7 +180,8 @@ class CWInstrument:
         Kα2 の強度比 KRATIO。λ2 が無ければ比は使わない。GSAS-II のソースのコメントは
         「pola & ratio」の順だが、実際の対応は names の並びで決まり偏光が先。GSAS-II 5.7.4 に
         PbSO4 の INST_XRY.PRM を読ませると I(L2)/I(L1) = 0.5、Polariz. = 0.7)、
-        PRCF1 行のプロファイル型が 3 なら PRCF11 = U V W、PRCF12 = X Y S/L H/L(SH/L はその和)、
+        PRCF1 行のプロファイル型が 3 なら PRCF11 = U V W、PRCF12 = X Y S/L H/L(GSAS-II は和の
+        SH/L だけを持つが、ここでは S/L と H/L を別々のまま取り込む)、
         それ以外は X = Y = 0、SH/L = 0.002。U, V, W は cdeg²、X, Y は cdeg(GSAS の単位)。
         """
         p = Path(path)
@@ -229,7 +230,12 @@ class CWInstrument:
             d["SH/L"] = float(c2[2]) + float(c2[3])
         else:
             d["X"], d["Y"], d["SH/L"] = 0.0, 0.0, 0.002
-        return cls.from_gsas2(d)
+        inst = cls.from_gsas2(d)
+        if ptype == 3 and len(c2) >= 4:
+            # S/L と H/L はファイルに別々に書いてあるので、その比のまま取り込む(以前は和を
+            # 半分ずつに分けていて、`sh_l` の説明と食い違っていた。レビュー 2026-12-16 PT-2)
+            inst.s_l, inst.h_l = float(c2[2]), float(c2[3])
+        return inst
 
     @classmethod
     def from_zdiffractometer(cls, path: str | Path) -> CWInstrument:

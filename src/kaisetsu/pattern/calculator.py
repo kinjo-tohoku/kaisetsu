@@ -97,15 +97,19 @@ class PhaseContribution:
         return self.size_axial_um is not None
 
     def inverse_size(self, hkl: IntArray | None, n: int) -> FloatArray:
-        """反射ごとの 1/p [1/μm](サイズ広がりなしなら 0)。一軸モデルは hkl が要る。"""
-        if self.size_um is None or self.size_um <= 0:
-            return np.zeros(n)
+        """反射ごとの 1/p [1/μm](サイズ広がりなしなら 0)。一軸モデルは hkl が要る。
+
+        一軸モデルで軸に垂直な方向のサイズが 0(広がりなし)のときは、軸方向の広がりだけを残す
+        (以前は垂直方向が 0 だと軸方向の広がりまで消え、表の size_ax が計算に効かなかった。
+        レビュー 2026-12-16 PT-4)。
+        """
+        inv_perp = 0.0 if self.size_um is None or self.size_um <= 0 else 1.0 / self.size_um
         if self.size_axial_um is None or hkl is None:
-            return np.full(n, 1.0 / self.size_um)
+            return np.full(n, inv_perp)
         pa = max(float(self.size_axial_um), 1e-6)
         st = self.structure
         c2 = axis_cos2(hkl, st.lattice, st.spacegroup, self.size_axis)
-        return np.asarray(np.sqrt((1.0 - c2) / self.size_um**2 + c2 / pa**2))
+        return np.asarray(np.sqrt((1.0 - c2) * inv_perp**2 + c2 / pa**2))
 
     def texture_basis(self) -> tuple[tuple[int, FloatArray], ...]:
         st = self.structure
@@ -369,7 +373,9 @@ def calculate_pattern(
         fg1: FloatArray | None = None
         fl1: FloatArray | None = None
         for wl, ratio in rad.wavelengths:
-            reuse = kalpha2_mode == "gsas" and wl != lam1 and corr1 is not None
+            # 使い回すのは Kα2 だけ。Kβ は λ1 から 10% 離れていて、tanθ の 1 次の近似では位置が
+            # 2θ = 100° で 0.8° ずれ、幅や LP も Kα1 の角度のものになる(レビュー 2026-12-16 PT-7)
+            reuse = kalpha2_mode == "gsas" and wl == rad.wavelength2 and corr1 is not None
             if reuse:
                 # GSAS-II 流: Kα1 の補正位置に (360/π)(Δλ/λ) tanθ を足し、
                 # 強度補正と幅は Kα1 の位置で求めたものを使い回す
