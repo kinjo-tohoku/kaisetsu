@@ -1072,7 +1072,7 @@ class MainWindow(QMainWindow):
             self.log(tr("CIF を書き出しました: {path}", path=path))
 
     def _write_export(self, title: str, path: str, write: Callable[[], object]) -> bool:
-        """書き出す。書けなければ理由を出して False(以前は「予期しないエラー」になった)。
+        """書き出す。書けなければ理由と対処を出して False(以前は例外の名前だけのエラーになった)。
 
         いちばん多いのは、前に書き出した CSV を Excel で開いたまま同じ名前で書き出すとき
         (Windows では開いているファイルに書けない)。
