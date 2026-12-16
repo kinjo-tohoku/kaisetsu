@@ -612,7 +612,23 @@ class RecipeDialog(QDialog):
                 "3 通りを試し、χ² の差が小さければ変数の少ない方を採ります"
             )
         )
-        self.asym = QCheckBox(tr("ピーク非対称 (SH/L) を動かす"))
+        # ピーク非対称(standard_recipe の asymmetry)。以前はチェックボックスで、外すと「自動」
+        # (放射光のデータだけ動かす)になり、校正済みの SH/L を固定したつもりでも放射光のデータ
+        # では動いた。動かさないを選べるように 3 択にする(レビュー 2026-12-16 GB-7)
+        self.asym = QComboBox()
+        for label, mode in (
+            (tr("ピーク非対称 (SH/L): 自動(放射光のデータだけ動かす)"), "auto"),
+            (tr("ピーク非対称 (SH/L): 動かす"), "on"),
+            (tr("ピーク非対称 (SH/L): 動かさない(校正済みの値を使う)"), "off"),
+        ):
+            self.asym.addItem(label, mode)
+        self.asym.setToolTip(
+            tr(
+                "放射光(λ < 1.2 Å)の鋭いピークは、非対称が合わないと最強ピークの残差が Rwp を"
+                "決めるので、自動では放射光のデータだけ SH/L を動かします。標準試料で決めた値を"
+                "そのまま使うときは「動かさない」にします"
+            )
+        )
         self.po = QCheckBox(tr("選択配向 (March-Dollase) を動かす"))
         self.rough = QCheckBox(
             tr("表面粗さを動かす(吸収の強い試料で U が負になるとき。Bragg-Brentano)")
@@ -688,7 +704,7 @@ class RecipeDialog(QDialog):
             adp=self.adp.isChecked(),
             occupancy=self.occ.isChecked(),
             position=str(self.disp.currentData()),
-            asymmetry=True if self.asym.isChecked() else None,
+            asymmetry={"on": True, "off": False}.get(str(self.asym.currentData())),
             preferred_orientation=self.po.isChecked(),
             roughness=self.rough.isChecked(),
             try_no_kalpha2=self.ka2.isChecked(),

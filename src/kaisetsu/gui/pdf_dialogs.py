@@ -48,6 +48,14 @@ def _spin(value: float, lo: float, hi: float, decimals: int, step: float) -> QDo
     return s
 
 
+def _header_resolution(meta: dict[str, object], key: str) -> float | None:
+    """ヘッダの分解能(metadata の "qdamp" / "qbroad")。無いか、0〜1 Å⁻¹ の数でなければ None。"""
+    v = meta.get(key)
+    if isinstance(v, bool) or not isinstance(v, int | float):
+        return None
+    return float(v) if 0.0 <= v <= 1.0 else None
+
+
 class PDFDataDialog(QDialog):
     """G(r) を読み込んだ後の条件: 放射線、Q_max、Q_damp/Q_broad の初期値、フィット範囲。"""
 
@@ -61,6 +69,10 @@ class PDFDataDialog(QDialog):
             if isinstance(meta.get("qmax"), int | float)
             else 0.0
         )
+        # ヘッダに Q_damp / Q_broad(標準試料で決めた分解能)があれば初期値にする。以前は読むだけで
+        # 使わず、いつも 0.04 / 0 で開いていた(レビュー 2026-12-16 MI-9)
+        qdamp = _header_resolution(meta, "qdamp")
+        qbroad = _header_resolution(meta, "qbroad")
         form.addRow(
             QLabel(
                 tr(
@@ -71,6 +83,16 @@ class PDFDataDialog(QDialog):
                     n=len(data),
                 )
                 + (tr("、ヘッダの Q_max = {qmax:g} Å⁻¹", qmax=qmax) if qmax > 0 else "")
+                + (
+                    "\n" + tr("ヘッダの Q_damp = {qdamp:g} Å⁻¹ を初期値にしました", qdamp=qdamp)
+                    if qdamp is not None
+                    else ""
+                )
+                + (
+                    "\n" + tr("ヘッダの Q_broad = {qbroad:g} Å⁻¹ を初期値にしました", qbroad=qbroad)
+                    if qbroad is not None
+                    else ""
+                )
             )
         )
         self.radiation = QComboBox()
@@ -82,12 +104,12 @@ class PDFDataDialog(QDialog):
             tr("G(r) を作ったときの Q_max。終端効果(リップル)の計算に使う。0 なら無効")
         )
         form.addRow("Q_max [Å⁻¹]", self.qmax)
-        self.qdamp = _spin(0.04, 0.0, 1.0, 4, 0.005)
+        self.qdamp = _spin(0.04 if qdamp is None else qdamp, 0.0, 1.0, 4, 0.005)
         self.qdamp.setToolTip(
             tr("装置分解能による G(r) の減衰。放射光 X 線 0.03〜0.07、中性子 0.01〜0.03 程度")
         )
         form.addRow("Q_damp [Å⁻¹]", self.qdamp)
-        self.qbroad = _spin(0.0, 0.0, 1.0, 4, 0.005)
+        self.qbroad = _spin(0.0 if qbroad is None else qbroad, 0.0, 1.0, 4, 0.005)
         self.qbroad.setToolTip(tr("分解能によるピーク幅の広がり。標準試料で決める。通常は 0〜0.03"))
         form.addRow("Q_broad [Å⁻¹]", self.qbroad)
         self.r_min = _spin(max(float(data.r[0]), 1.0), 0.0, 1000.0, 2, 0.5)
@@ -259,7 +281,22 @@ class TransformDialog(QDialog):
         fit_dialog_to_screen(self, buttons)
 
     def _invalidate(self, *_args: object) -> None:
+        """条件やファイルが変わった: プレビューの結果を捨て、曲線とログも消す。
+
+        以前は結果だけを捨てたので、試料や Q の範囲を変えたあとも前の条件の曲線とログが
+        残り、いまの条件のプレビューに見えた(レビュー 2026-12-16 MI-10)。
+        """
+        had_preview = self.result is not None
         self.result = None
+        for curve in (self._fq_raw, self._fq, self._poly, self._gr):
+            curve.setData([], [])
+        if had_preview:
+            self.log.setText(
+                tr(
+                    "条件かファイルを変えたので、前のプレビューを消しました。"
+                    "「変換してプレビュー」で作り直せます"
+                )
+            )
 
     def _browse(self, edit: QLineEdit) -> None:
         path, _ = QFileDialog.getOpenFileName(
