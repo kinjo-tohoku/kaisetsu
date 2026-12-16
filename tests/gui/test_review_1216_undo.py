@@ -16,10 +16,13 @@ from PySide6.QtCore import Qt
 
 from kaisetsu.gui.main_window import MainWindow
 from kaisetsu.gui.param_model import COL_DESC, COL_VALUE, COL_VARY
+from kaisetsu.gui.sequence_dialog import SequenceDialog
 from kaisetsu.gui.worker import RefineWorker
 from kaisetsu.pattern.instrument import CWInstrument, SampleGeometry
+from kaisetsu.refine.project import Project
 from kaisetsu.refine.recipe import Recipe, standard_recipe
 from kaisetsu.scattering import Radiation
+from tests.gui.conftest import write_tiny_pattern
 
 
 def _window(qtbot, data_dir: Path) -> MainWindow:
@@ -94,6 +97,44 @@ def test_ctrl_z_removes_the_ties_of_the_standard_recipe(qtbot, data_dir: Path) -
     assert {p.name: p.vary for p in proj.params} == vary1
     assert proj.params[master].min == 0.0
     assert "拘束" in _row_text(win, tied[0], COL_DESC)
+
+
+# ----------------------------------------------------------------------
+# GB-11: 逐次精密化の最後のデータが失敗したら「結果をメインに反映」は押せない
+# ----------------------------------------------------------------------
+def test_sequence_result_is_not_applied_when_the_last_file_failed(
+    qtbot, tiny_window: MainWindow, tmp_path: Path
+) -> None:
+    win = tiny_window
+    win.project.vary("h0:bkg:*", "h0:Ni:scale")
+    good = str(write_tiny_pattern(tmp_path / "s0.xy", scale=1.2, seed=1))
+    missing = str(tmp_path / "no_such_file.xy")
+    applied: list[Project] = []
+
+    def run(paths: list[str]) -> SequenceDialog:
+        dlg = SequenceDialog(win.project, apply=applied.append)
+        qtbot.addWidget(dlg)
+        dlg.set_paths(paths)
+        dlg.run()
+        qtbot.waitUntil(
+            lambda: dlg._thread is not None and not dlg._thread.isRunning(), timeout=120_000
+        )
+        qtbot.waitUntil(lambda: dlg.run_btn.isEnabled(), timeout=5000)
+        return dlg
+
+    dlg = run([good, missing])
+    assert dlg.result is not None and [r.ok for r in dlg.result.rows] == [True, False]
+    assert not dlg.apply_btn.isEnabled()
+    assert "最後のデータの精密化が失敗" in dlg.log.toPlainText()
+    dlg.apply_to_main()
+    assert applied == []
+    assert dlg.save_btn.isEnabled()  # 表の CSV は保存できる
+    # 最後のデータが成功していれば、途中の失敗があっても反映できる
+    dlg = run([missing, good])
+    assert dlg.result is not None and [r.ok for r in dlg.result.rows] == [False, True]
+    assert dlg.apply_btn.isEnabled()
+    dlg.apply_to_main()
+    assert len(applied) == 1
 
 
 # ----------------------------------------------------------------------

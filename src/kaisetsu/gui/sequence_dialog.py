@@ -244,11 +244,26 @@ class SequenceDialog(QDialog):
                 self.table.setItem(r, 4 + c, QTableWidgetItem(txt))
         self.table.resizeColumnsToContents()
         self.save_btn.setEnabled(True)
-        self.apply_btn.setEnabled(self.apply is not None)
+        # 最後のデータが失敗していると、作業用のプロジェクトは「失敗したデータ + 前のデータの値」
+        # (読めなかったファイルなら、その前のデータのまま)で、表のどの行の結果でもない。
+        # それをメインに渡せないようにする(レビュー 2026-12-16 GB-11)
+        applicable = self._last_row_ok()
+        self.apply_btn.setEnabled(self.apply is not None and applicable)
+        if self.apply is not None and not applicable:
+            self.log.appendPlainText(
+                tr(
+                    "最後のデータの精密化が失敗したので、「結果をメインに反映」は使えません"
+                    "(失敗したファイルを外してもう一度実行してください)"
+                )
+            )
+
+    def _last_row_ok(self) -> bool:
+        """最後のデータの精密化が成功したか(メインに渡せる状態か)。"""
+        return self.result is not None and bool(self.result.rows) and self.result.rows[-1].ok
 
     def apply_to_main(self) -> None:
         """最後のデータの状態(精密化済みのコピー)をメインウィンドウに渡す。"""
-        if self.apply is None or self.result is None or self.is_running():
+        if self.apply is None or not self._last_row_ok() or self.is_running():
             return
         # apply が False を返したら反映していない(メインの未保存の確認でキャンセル、実行中)。
         # 以前は見ずに「反映しました」と書いていた(レビュー 2026-10-18 M8)

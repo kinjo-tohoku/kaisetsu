@@ -387,6 +387,19 @@ def cmd_sequence(args: argparse.Namespace) -> int:
     from kaisetsu.refine.sequential import refine_sequence
 
     project = load_project(Path(args.project))
+    n_hist = len(project.histograms)
+    if n_hist and not 0 <= args.hist < n_hist:
+        # 範囲外の --hist はトレースバックになり、負の番号は末尾のヒストグラムを黙って選んでいた
+        # (レビュー 2026-12-16 MI-7。ヒストグラムの無いプロジェクトは refine_sequence が断る)
+        print(
+            tr(
+                "--hist {hist} はありません(ヒストグラムは 0〜{last} の {n} 個)",
+                hist=args.hist,
+                last=n_hist - 1,
+                n=n_hist,
+            )
+        )
+        return 2
     recipe = None
     if args.recipe == "standard":
         recipe = standard_recipe(
