@@ -95,6 +95,10 @@ class XrayScatteringFactors:
     @staticmethod
     def atomic_number(species: str) -> int:
         el = split_species(species)[0]
+        if el in ("D", "T"):
+            # `resolve` と同じく H として扱う(gemmi は D を知っているが T は元素として読めず、
+            # T のサイトがあると異常分散・吸収係数の計算が止まった。レビュー 2026-12-16 CR-5)
+            return 1
         z = gemmi.Element(el).atomic_number
         if z == 0:
             raise ValueError(tr("元素記号を解釈できません: {species!r}", species=species))

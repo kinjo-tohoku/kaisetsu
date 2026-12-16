@@ -106,6 +106,7 @@ T: dict[str, str] = {
     "サイト {label} の座標 {axis} = {text!r} を {value:.6f} と解釈しました": "Interpreted coordinate {axis} = {text!r} of site {label} as {value:.6f}",
     "CIF {name}: サイト {label} の座標 {axis} が {text!r} で数値になっていません。'1/3' や '?' ではなく 0.333333 のように小数で書いてください": "CIF {name}: coordinate {axis} of site {label} is {text!r}, not a number. Write decimals such as 0.333333 instead of '1/3' or '?'",
     "ラベル {label!r} が {n} 回あるので {labels} に付け直しました": "Label {label!r} appears {n} times; renamed to {labels}",
+    "ラベル {label!r} の記号(: * ? [ ])はパラメータ名に使えないので {new!r} に付け直しました": "Label {label!r} contains characters (: * ? [ ]) that cannot be used in parameter names; renamed to {new!r}",
     "CIF {name} を解釈できません: {error}": "Cannot parse CIF {name}: {error}",
     "CIF {name}: サイト {label!r} の type_symbol {symbol!r} を元素として解釈できません。元素記号(イオンなら 'O2-' のように)に直してください。NH4 や H2O のような分子・基は、原子ごとのサイトに分けてください": "CIF {name}: cannot interpret type_symbol {symbol!r} of site {label!r} as an element. Change it to an element symbol (for an ion, e.g. 'O2-'). Split molecules or groups such as NH4 or H2O into one site per atom",
     "サイト {label} の type_symbol {symbol!r} は元素記号として読めないので {element} とみなしました": "type_symbol {symbol!r} of site {label} is not an element symbol; treated as {element}",

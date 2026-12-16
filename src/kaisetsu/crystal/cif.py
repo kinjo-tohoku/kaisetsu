@@ -114,6 +114,7 @@ def read_structure(
     sites = _read_sites(st, cif_block, raw, notes, lattice)
     if not sites:
         raise ValueError(tr("CIF {name}: 原子サイトがありません", name=path.name))
+    _sanitize_labels(sites, notes)
     _rename_duplicate_labels(sites, notes)
 
     formula_value = cif_block.find_value("_chemical_formula_sum")
@@ -216,14 +217,20 @@ def _number_or_none(text: str) -> float | None:
         return None
 
 
-def _aniso_b_or_beta(block: gemmi.cif.Block, lattice: Lattice) -> dict[str, FloatArray]:
-    """_atom_site_aniso_B_ij か _atom_site_aniso_beta_ij の表を U_ij に換算する(ラベル → 6 成分)。
+def _aniso_b_or_beta(
+    block: gemmi.cif.Block, lattice: Lattice
+) -> dict[str, list[FloatArray | None]]:
+    """_atom_site_aniso_B_ij か _atom_site_aniso_beta_ij の表を U_ij に換算する。
+
+    戻り値はラベル → その表の行の順の 6 成分(数値でない行は None)。ラベルが重複した CIF では、
+    同じラベルの行を原子サイトの出てくる順に対応させる(gemmi の U_ij と同じ。以前は最初の行を
+    同じラベルの全サイトに使っていた。レビュー 2026-12-16 CR-3)。
 
     gemmi は U_ij しか読まないので、B や β で書かれた CIF では異方性が黙って落ちていた
     (レビュー 2026-12-12 C-14)。U_ij = B_ij / (8π²)、U_ij = β_ij / (2π² a*_i a*_j)。
     出典: K. N. Trueblood et al., Acta Cryst. A52, 770-781 (1996) 表 1
     """
-    out: dict[str, FloatArray] = {}
+    out: dict[str, list[FloatArray | None]] = {}
     order = ("11", "22", "33", "12", "13", "23")
     idx = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))
     n = np.sqrt(np.diag(lattice.reciprocal_metric_tensor))
@@ -232,9 +239,11 @@ def _aniso_b_or_beta(block: gemmi.cif.Block, lattice: Lattice) -> dict[str, Floa
         table = block.find("_atom_site_aniso_", tags)
         if not table:
             continue
+        rows: dict[str, list[FloatArray | None]] = {}
         for row in table:
             vals = [_number_or_none(row[k + 1]) for k in range(6)]
             if any(v is None for v in vals):
+                rows.setdefault(row[0], []).append(None)
                 continue
             arr = np.array([float(v) for v in vals if v is not None])
             if kind == "B":
@@ -243,7 +252,9 @@ def _aniso_b_or_beta(block: gemmi.cif.Block, lattice: Lattice) -> dict[str, Floa
                 arr = np.array(
                     [arr[k] / (2.0 * math.pi**2 * n[i] * n[j]) for k, (i, j) in enumerate(idx)]
                 )
-            out.setdefault(row[0], arr)
+            rows.setdefault(row[0], []).append(arr)
+        for label, arrs in rows.items():
+            out.setdefault(label, arrs)  # B と β の両方があれば B
     return out
 
 
@@ -258,6 +269,7 @@ def _read_sites(
     # gemmi がラベルを type_symbol に入れるので、元素記号に落として使う
     has_type_symbol = bool(block.find_values("_atom_site_type_symbol"))
     aniso_other = _aniso_b_or_beta(block, lattice)
+    seen: Counter[str] = Counter()  # 同じラベルが何回目か(重複したラベルと B / β の表の対応)
     sites: list[AtomSite] = []
     for i, s in enumerate(st.sites):
         row = raw.row_for(i, s.label)
@@ -267,8 +279,9 @@ def _read_sites(
             aniso = np.array(
                 [s.aniso.u11, s.aniso.u22, s.aniso.u33, s.aniso.u12, s.aniso.u13, s.aniso.u23]
             )
-        elif s.label in aniso_other:
-            aniso = aniso_other[s.label]
+        elif seen[s.label] < len(aniso_other.get(s.label, ())):
+            aniso = aniso_other[s.label][seen[s.label]]
+        seen[s.label] += 1
         u_iso = float(s.u_iso) if math.isfinite(s.u_iso) else float("nan")
         if not (u_iso > 0.0) and _number_or_none(row.get("U_iso_or_equiv", "")) is None:
             # U の列が ? や . で、B の列に値がある表(gemmi は B を見ない。レビュー 2026-12-12 CR-6)
@@ -366,6 +379,32 @@ def _coordinate_from_text(text: str | None, label: str, axis: str, notes: _Notes
             text=shown,
         )
     )
+
+
+#: パラメータ名("相:サイト:x")の区切りと、パラメータを選ぶパターンの文字
+_LABEL_UNSAFE = ":*?[]"
+
+
+def _sanitize_labels(sites: list[AtomSite], notes: _Notes) -> None:
+    """ラベルの : * ? [ ] を _ に置き換える(相の名前の `safe_phase_name` と同じ文字)。
+
+    ラベルはパラメータ名("相:ラベル:x")になり、精密化で動かすパラメータはパターン("相:*:x")で
+    選ぶ。'O[1]' のようなラベルは名前そのものがパターンとして解釈されて自分自身に一致せず、標準
+    手順でそのサイトだけ動かない(サイトが 1 つなら段階ごと止まる)ことがあった
+    (レビュー 2026-12-16 CR-2)。置き換えで重なったラベルは `_rename_duplicate_labels` が付け直す。
+    """
+    for s in sites:
+        new = "".join("_" if ch in _LABEL_UNSAFE else ch for ch in s.label)
+        if new != s.label:
+            notes.warn(
+                tr(
+                    "ラベル {label!r} の記号(: * ? [ ])はパラメータ名に使えないので"
+                    " {new!r} に付け直しました",
+                    label=s.label,
+                    new=new,
+                )
+            )
+            s.label = new
 
 
 def _rename_duplicate_labels(sites: list[AtomSite], notes: _Notes) -> None:

@@ -106,6 +106,7 @@ T: dict[str, str] = {
     "サイト {label} の座標 {axis} = {text!r} を {value:.6f} と解釈しました": "已将位点 {label} 的坐标 {axis} = {text!r} 解释为 {value:.6f}",
     "CIF {name}: サイト {label} の座標 {axis} が {text!r} で数値になっていません。'1/3' や '?' ではなく 0.333333 のように小数で書いてください": "CIF {name}：位点 {label} 的坐标 {axis} 为 {text!r}，不是数值。请写成 0.333333 这样的小数，而不是 '1/3' 或 '?'",
     "ラベル {label!r} が {n} 回あるので {labels} に付け直しました": "标签 {label!r} 出现了 {n} 次，已重命名为 {labels}",
+    "ラベル {label!r} の記号(: * ? [ ])はパラメータ名に使えないので {new!r} に付け直しました": "标签 {label!r} 中的符号（: * ? [ ]）不能用于参数名，已重命名为 {new!r}",
     "CIF {name} を解釈できません: {error}": "无法解析 CIF {name}：{error}",
     "CIF {name}: サイト {label!r} の type_symbol {symbol!r} を元素として解釈できません。元素記号(イオンなら 'O2-' のように)に直してください。NH4 や H2O のような分子・基は、原子ごとのサイトに分けてください": "CIF {name}：无法将位点 {label!r} 的 type_symbol {symbol!r} 解析为元素。请改为元素符号（离子写成 'O2-' 这样的形式）。NH4、H2O 这类分子或基团请拆分为每个原子一个位点",
     "サイト {label} の type_symbol {symbol!r} は元素記号として読めないので {element} とみなしました": "位点 {label} 的 type_symbol {symbol!r} 不是元素符号，已按 {element} 处理",

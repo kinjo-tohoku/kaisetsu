@@ -59,15 +59,20 @@ class Radiation:
     ratio3: float = 0.0
 
     def __post_init__(self) -> None:
-        if self.wavelength <= 0:
+        # nan と inf も断る(nan は「<= 0」が偽になって通り、計算が全部 nan になった。
+        # レビュー 2026-12-16 CR-4)
+        def bad(w: float) -> bool:
+            return not (math.isfinite(w) and w > 0)
+
+        if bad(self.wavelength):
             raise ValueError(
                 tr("波長は正でなければなりません: {wavelength}", wavelength=self.wavelength)
             )
-        if self.wavelength2 is not None and self.wavelength2 <= 0:
+        if self.wavelength2 is not None and bad(self.wavelength2):
             raise ValueError(
                 tr("副波長は正でなければなりません: {wavelength}", wavelength=self.wavelength2)
             )
-        if self.wavelength3 is not None and self.wavelength3 <= 0:
+        if self.wavelength3 is not None and bad(self.wavelength3):
             raise ValueError(
                 tr("第 3 の波長は正でなければなりません: {wavelength}", wavelength=self.wavelength3)
             )
