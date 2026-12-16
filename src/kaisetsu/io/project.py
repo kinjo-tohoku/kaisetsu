@@ -12,13 +12,15 @@
                         phases: {phase: {scale, delta1, delta2, sratio, rcut, spdiameter,
                                          stepcut}}}],
       "params": {name: {value, vary, min, max, step, esd, tie}},
+      "scale_vary_before": {name: bool},
       "last_fit": null | {names, values, esd, correlation, chi2, n_data, n_params,
                           n_evaluations, success, status, message, elapsed, insensitive,
                           degenerate},
       "log": [...]
     }
-last_fit(直近の精密化の記録)は後から足した省略可能な項目で、schema_version は上げていない
-(無いファイルは記録なしで開き、この項目を知らない版は読み飛ばす)。
+scale_vary_before(Le Bail / Pawley で固定する前のスケールのチェック)と last_fit(直近の
+精密化の記録)は後から足した省略可能な項目で、schema_version は上げていない(無いファイルは
+それ無しで開き、この項目を知らない版は読み飛ばす)。
 データ配列も JSON に含める(数万点なら数百 KB)。`save_project(..., external_arrays=True)` なら
 配列を同名の .npz に分けて保存し、JSON には {"$npz": キー} を置く(大きなデータ向け)。
 """
@@ -354,6 +356,12 @@ def project_to_dict(proj: Project) -> dict[str, Any]:
         "histograms": hists,
         "pdf_datasets": pdfs,
         "params": params,
+        # Le Bail / Pawley で固定したスケールの、固定する前の「精密化」のチェック。保存しないと、
+        # 開き直してから構造に戻したときにチェックが消えたままになった(保存しなければ戻るのに。
+        # レビュー 2026-12-16 RA-6)
+        "scale_vary_before": {
+            name: bool(v) for name, v in proj._scale_vary_before.items() if name in proj.params
+        },
         "last_fit": _fit_to_dict(proj.last_fit),
         "penalize_negative_widths": bool(proj.penalize_negative_widths),
         "log": list(proj.log),
@@ -571,6 +579,11 @@ def project_from_dict(d: dict[str, Any]) -> Project:
             proj.params.tie(name, t["masters"], t["coeffs"], t.get("offset", 0.0))
     proj.params.evaluate_ties()
     proj.params.apply_all()
+    before = d.get("scale_vary_before")
+    if isinstance(before, dict):
+        proj._scale_vary_before = {
+            str(name): bool(v) for name, v in before.items() if name in proj.params
+        }
     proj.last_fit = _fit_from_dict(d.get("last_fit"), proj)
     proj.log = list(d.get("log", []))
     proj.penalize_negative_widths = bool(d.get("penalize_negative_widths", False))
