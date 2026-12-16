@@ -12,8 +12,13 @@
                         phases: {phase: {scale, delta1, delta2, sratio, rcut, spdiameter,
                                          stepcut}}}],
       "params": {name: {value, vary, min, max, step, esd, tie}},
+      "last_fit": null | {names, values, esd, correlation, chi2, n_data, n_params,
+                          n_evaluations, success, status, message, elapsed, insensitive,
+                          degenerate},
       "log": [...]
     }
+last_fit(直近の精密化の記録)は後から足した省略可能な項目で、schema_version は上げていない
+(無いファイルは記録なしで開き、この項目を知らない版は読み飛ばす)。
 データ配列も JSON に含める(数万点なら数百 KB)。`save_project(..., external_arrays=True)` なら
 配列を同名の .npz に分けて保存し、JSON には {"$npz": キー} を置く(大きなデータ向け)。
 """
@@ -50,6 +55,7 @@ from kaisetsu.profile.background import (
     GaussianHump,
     InterpolatedBackground,
 )
+from kaisetsu.refine.lsq import FitResult
 from kaisetsu.refine.project import HistogramEntry, Project
 from kaisetsu.scattering.radiation import Radiation, RadiationType
 
@@ -348,9 +354,81 @@ def project_to_dict(proj: Project) -> dict[str, Any]:
         "histograms": hists,
         "pdf_datasets": pdfs,
         "params": params,
+        "last_fit": _fit_to_dict(proj.last_fit),
         "penalize_negative_widths": bool(proj.penalize_negative_widths),
         "log": list(proj.log),
     }
+
+
+def _fit_to_dict(fit: FitResult | None) -> dict[str, Any] | None:
+    """直近の精密化の記録(`Project.last_fit`)。反復ごとの χ² の履歴は保存しない。
+
+    保存しないと、開き直したプロジェクトでは `Project.diagnostics()` の「収束していません」
+    「ゼロ点と試料変位が区別できていません」「データに感度がありません」「組み合わせでしか
+    決まりません」が消え、値と esd だけが残って収束した結果に見えた(レビュー 2026-12-16 GA-8)。
+    共分散は相関行列と esd から戻せるので保存しない。
+    """
+    if fit is None:
+        return None
+    return {
+        "names": list(fit.names),
+        "values": [_f(float(v)) for v in fit.values],
+        "esd": [_f(float(v)) for v in fit.esd],
+        "correlation": [[_f(float(v)) for v in row] for row in np.asarray(fit.correlation)],
+        "chi2": _f(fit.chi2),
+        "n_data": int(fit.n_data),
+        "n_params": int(fit.n_params),
+        "n_evaluations": int(fit.n_evaluations),
+        "success": bool(fit.success),
+        "status": int(fit.status),
+        "message": str(fit.message),
+        "elapsed": _f(fit.elapsed),
+        "insensitive": list(fit.insensitive),
+        "degenerate": [list(group) for group in fit.degenerate],
+    }
+
+
+def _fit_from_dict(d: object, proj: Project) -> FitResult | None:
+    """保存された直近の精密化の記録を戻す。
+
+    記録の無いファイル(この項目を保存しない版のもの、精密化していないプロジェクト)、形が
+    合わない記録、今のパラメータに無い名前を含む記録は None(記録なしで開く)。
+    """
+    if not isinstance(d, dict):
+        return None
+    try:
+        names = [str(n) for n in d["names"]]
+        n = len(names)
+        esd = np.asarray(d["esd"], dtype=np.float64)
+        corr = np.asarray(d["correlation"], dtype=np.float64)
+        values = np.asarray(d.get("values", [proj.params[nm].value for nm in names]), dtype=float)
+        if (
+            any(nm not in proj.params for nm in names)
+            or esd.shape != (n,)
+            or values.shape != (n,)
+            or corr.shape != (n, n)
+        ):
+            return None
+        chi2 = d.get("chi2")
+        return FitResult(
+            names=names,
+            values=values,
+            esd=esd,
+            covariance=corr * np.outer(esd, esd),
+            correlation=corr,
+            chi2=float("nan") if chi2 is None else float(chi2),
+            n_data=int(d.get("n_data", 0)),
+            n_params=int(d.get("n_params", n)),
+            n_evaluations=int(d.get("n_evaluations", 0)),
+            success=bool(d.get("success", True)),
+            message=str(d.get("message", "")),
+            elapsed=float(d.get("elapsed") or 0.0),
+            insensitive=[str(v) for v in d.get("insensitive", [])],
+            degenerate=[[str(v) for v in group] for group in d.get("degenerate", [])],
+            status=int(d.get("status", -1)),
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def project_from_dict(d: dict[str, Any]) -> Project:
@@ -493,6 +571,7 @@ def project_from_dict(d: dict[str, Any]) -> Project:
             proj.params.tie(name, t["masters"], t["coeffs"], t.get("offset", 0.0))
     proj.params.evaluate_ties()
     proj.params.apply_all()
+    proj.last_fit = _fit_from_dict(d.get("last_fit"), proj)
     proj.log = list(d.get("log", []))
     proj.penalize_negative_widths = bool(d.get("penalize_negative_widths", False))
     return proj
@@ -762,7 +841,7 @@ def clone_project(proj: Project) -> Project:
 
     `copy.deepcopy` はパラメータの setter(クロージャ)を関数ごと共有するので、コピー側の値を
     書くと元のモデルが書き換わる。保存 → 読み込みと同じ経路なら完全に独立になる。
-    `last_fit` は引き継がない。
+    直近の精密化の記録(`last_fit`)は保存される分(反復の履歴以外)を引き継ぐ。
     """
     return project_from_dict(project_to_dict(proj))
 
