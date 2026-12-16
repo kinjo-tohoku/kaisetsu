@@ -51,6 +51,11 @@ class PDFData:
             raise ValueError(tr("r と G(r) の長さが一致しません"))
         if len(self.r) < 4:
             raise ValueError(tr("PDF のデータ点が少なすぎます"))
+        if not (np.all(np.isfinite(self.r)) and np.all(np.isfinite(self.g))):
+            # nan は下の単調増加の検査も通り、Rw と χ² が nan になった(レビュー 2026-12-16 MI-2)
+            raise ValueError(
+                tr("r か G(r) に数値でない値(nan、inf)があります。データを確かめてください")
+            )
         if np.any(np.diff(self.r) <= 0):
             raise ValueError(tr("r は単調増加でなければなりません"))
         if self.dg is not None:

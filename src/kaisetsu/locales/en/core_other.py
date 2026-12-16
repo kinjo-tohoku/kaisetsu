@@ -11,6 +11,8 @@ T: dict[str, str] = {
     "CIF({name}): {path}": "CIF ({name}): {path}",
     "--hist {hist} はありません(ヒストグラムは 0〜{last} の {n} 個)": "--hist {hist} does not exist (there are {n} histograms, numbered 0–{last})",
     "--hist {hist} はありません(PDF データは 0〜{last} の {n} 個)": "--hist {hist} does not exist (there are {n} PDF data sets, numbered 0–{last})",
+    "--phase {phase} に合う相がありません(相: {names})": "No phase matches --phase {phase} (phases: {names})",
+    "--cif で書き出す相がありません(プロジェクトに相がありません)": "There is no phase to write with --cif (the project has no phases)",
     "精密化にチェックの入ったパラメータがありません(--recipe standard を使ってください)": "No parameters are checked for refinement (use --recipe standard)",
     "現在チェックの入っている {n} 変数で精密化します": "Refining the {n} currently checked parameters",
     "[{step}] 変数 {n}  Rwp = {rwp:.3f}%  χ² = {chi2:.3f}": "[{step}] {n} variables  Rwp = {rwp:.3f}%  χ² = {chi2:.3f}",
@@ -234,6 +236,7 @@ T: dict[str, str] = {
     # pdf/data.py
     "r と G(r) の長さが一致しません": "r and G(r) have different lengths",
     "PDF のデータ点が少なすぎます": "Too few PDF data points",
+    "r か G(r) に数値でない値(nan、inf)があります。データを確かめてください": "r or G(r) contains non-numeric values (nan, inf). Check the data",
     "r は単調増加でなければなりません": "r must be strictly increasing",
     "dG の長さが r と一致しません": "dG and r have different lengths",
     "PDF データファイルが見つかりません: {path}": "PDF data file not found: {path}",
