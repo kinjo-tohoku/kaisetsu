@@ -1826,7 +1826,9 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, tr("戻す"), tr("精密化の実行中は戻せません(Esc で中止)"))
             return
         current = UndoState.capture(self.project)
-        # 値だけでなく Kα2 の比とハンプも戻す(標準手順が変える。レビュー 2026-12-12 GM-3)
+        # 値だけでなく Kα2 の比とハンプも戻す(標準手順が変える。レビュー 2026-12-12 GM-3)。
+        # 標準手順の張った拘束・上下限・「精密化」のチェックと、Le Bail / Pawley の抽出強度の表も
+        # (レビュー 2026-12-16 RA-2 / RA-3)
         names = self._undo_values.restore(self.project)
         self._undo_values = current
         self.log(

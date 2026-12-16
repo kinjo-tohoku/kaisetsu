@@ -4,28 +4,47 @@
 ない)、残差のこぶを背景のハンプにしたり(パラメータの数が変わる)する。以前の Ctrl+Z は値だけを
 戻していたので、Kα2 なしのまま・ハンプが残ったままになり、戻したつもりの計算パターンが精密化前と
 違っていた(レビュー 2026-12-12 GM-3)。
+
+標準手順はほかに、軽原子の U_iso を拘束で共通にして「0 以上」に限り、動かす量(「精密化」の
+チェック)を選び直し、Le Bail / Pawley の相では抽出強度の表を更新する。これらも戻さないと、
+拘束が残って従属にされたサイトの個別の値が戻らず、表は精密化後の強度のままで、戻したあとの Rwp が
+精密化前と合わなかった(レビュー 2026-12-16 RA-2 / RA-3)。逐次精密化の振り直しもこの状態で戻す。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from kaisetsu.pattern.instrument import CWInstrument
 from kaisetsu.profile.background import GaussianHump
+from kaisetsu.refine.parameters import Tie
 
 if TYPE_CHECKING:
     from kaisetsu.refine.project import Project
     from kaisetsu.scattering.radiation import Radiation
 
+#: 相 → ヒストグラム添字 → 代表 hkl → |F|²
+F2Tables = dict[str, dict[int, dict[tuple[int, int, int], float]]]
+
+
+def _copy_tie(tie: Tie | None) -> Tie | None:
+    return None if tie is None else Tie(tuple(tie.masters), tuple(tie.coeffs), tie.offset)
+
 
 @dataclass(frozen=True)
 class UndoState:
-    """パラメータの値、各ヒストグラムの放射線(Kα2 の比を含む)とハンプ。"""
+    """パラメータの値・「精密化」のチェック・拘束・上下限、各ヒストグラムの放射線(Kα2 の比を含む)と
+    ハンプ、Le Bail / Pawley の抽出強度の表。"""
 
     values: dict[str, float]
     radiations: tuple[Radiation | None, ...]
     humps: tuple[tuple[tuple[float, float, float], ...], ...]
+    vary: dict[str, bool] = field(default_factory=dict)
+    ties: dict[str, Tie | None] = field(default_factory=dict)
+    #: 名前 → (min, max, min_limit, max_limit)
+    limits: dict[str, tuple[float, float, float | None, float | None]] = field(default_factory=dict)
+    f2_tables: F2Tables = field(default_factory=dict)
 
     @classmethod
     def capture(cls, project: Project) -> UndoState:
@@ -38,12 +57,19 @@ class UndoState:
             humps=tuple(
                 tuple((g.center, g.fwhm, g.height) for g in h.humps) for h in project.histograms
             ),
+            vary={p.name: p.vary for p in project.params},
+            ties={p.name: _copy_tie(p.tie) for p in project.params},
+            limits={p.name: (p.min, p.max, p.min_limit, p.max_limit) for p in project.params},
+            f2_tables={
+                name: {i: dict(t) for i, t in ph.f2_tables.items()}
+                for name, ph in project.phases.items()
+            },
         )
 
     def restore(self, project: Project) -> list[str]:
         """この状態に戻す。値を戻したパラメータの名前を返す(`Project.restore` と同じ)。
 
-        取ったあとにヒストグラムが増えていたら、増えた分はそのまま。
+        取ったあとにヒストグラム・相・パラメータが増えていたら、増えた分はそのまま。
         """
         rebuild = False
         for h, rad, humps in zip(project.histograms, self.radiations, self.humps, strict=False):
@@ -54,6 +80,21 @@ class UndoState:
                 rebuild = True
         if rebuild:
             project.build_parameters()
+        params = project.params
+        # 拘束は値より先に戻す(`Project.restore` は拘束されていない量の値だけを戻すので、
+        # 拘束を外してからでないと、従属にされていたサイトの個別の値が戻らない)
+        for p in params:
+            if p.name in self.ties:
+                tie = self.ties[p.name]
+                if tie is None or all(m in params for m in tie.masters):
+                    p.tie = _copy_tie(tie)
+            if p.name in self.limits:
+                p.min, p.max, p.min_limit, p.max_limit = self.limits[p.name]
+            if p.name in self.vary:
+                p.vary = self.vary[p.name]
+        for name, tables in self.f2_tables.items():
+            if name in project.phases:
+                project.phases[name].f2_tables = {i: dict(t) for i, t in tables.items()}
         return project.restore(self.values)
 
 
