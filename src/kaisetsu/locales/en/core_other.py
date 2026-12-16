@@ -236,7 +236,7 @@ T: dict[str, str] = {
     # pdf/data.py
     "r と G(r) の長さが一致しません": "r and G(r) have different lengths",
     "PDF のデータ点が少なすぎます": "Too few PDF data points",
-    "r か G(r) に数値でない値(nan、inf)があります。データを確かめてください": "r or G(r) contains non-numeric values (nan, inf). Check the data",
+    "r か G(r) に数値でない値(NaN / inf)があります": "r or G(r) contains non-numeric values (NaN / inf)",
     "r は単調増加でなければなりません": "r must be strictly increasing",
     "dG の長さが r と一致しません": "dG and r have different lengths",
     "PDF データファイルが見つかりません: {path}": "PDF data file not found: {path}",
