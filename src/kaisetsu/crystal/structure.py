@@ -147,6 +147,19 @@ class Structure:
         """単位胞の質量 [g/mol](占有率込み)。原子量は gemmi の表を使う。"""
         return sum(n * gemmi.Element(el).weight for el, n in self.composition().items())
 
+    def site_masses(self) -> FloatArray:
+        """サイトごとの、占有率 1 あたりの単位胞の質量 [g/mol](多重度 × 原子量)。
+
+        `cell_mass` = Σ 占有率 × この値。占有率の誤差を単位胞の質量に伝えるのに使う。
+        """
+        return np.array(
+            [
+                float(m) * gemmi.Element(s.element).weight
+                for s, m in zip(self.sites, self.multiplicities(), strict=True)
+            ],
+            dtype=np.float64,
+        )
+
     def density(self) -> float:
         """計算密度 [g/cm³] = M_cell / (N_A V)。"""
         v = self.lattice.volume

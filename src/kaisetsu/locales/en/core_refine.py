@@ -205,6 +205,7 @@ T: dict[str, str] = {
     "ヒストグラム h{index} ({name}): {n} 点, {rfactors}": "Histogram h{index} ({name}): {n} points, {rfactors}",
     "集合組織指数 J = {j:.3f}": "Texture index J = {j:.3f}",
     "重量分率: {fractions}": "Weight fractions: {fractions}",
+    "(± はスケール因子を精密化すると出ます)": " (± appears after the scale factors are refined)",
     "PDF g{index} ({name}): {n} 点 (r = {r_min:.2f}〜{r_max:.2f} Å), Rw = {rw:.3f}%  χ² = {chi2:.3f}": "PDF g{index} ({name}): {n} points (r = {r_min:.2f}–{r_max:.2f} Å), Rw = {rw:.3f}%  χ² = {chi2:.3f}",
     "全体: {rfactors}": "Total: {rfactors}",
     "パラメータ(* 精密化中, = 拘束):": "Parameters (* refined, = constrained):",
