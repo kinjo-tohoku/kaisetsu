@@ -59,6 +59,18 @@ def parse_number(value: Any) -> float | None:
     return v if math.isfinite(v) else None
 
 
+def is_check_only_change(roles: object) -> bool:
+    """`ParameterModel.dataChanged` の roles が、「精密化」のチェックだけの変更を表すか。
+
+    値の編集は(拘束で連動する行も描き直すので)roles を付けずに出し、チェックの変更は
+    CheckStateRole だけを付けて出す(`ParameterModel.setData`)。受け取る側が、値が変わったときだけ
+    直近の精密化の記録を捨てるのに使う。
+    """
+    if not isinstance(roles, list | tuple) or len(roles) != 1:
+        return False
+    return int(roles[0]) == int(Qt.ItemDataRole.CheckStateRole)
+
+
 def _format_value(p: Parameter) -> str:
     v = p.value
     if v == 0:
