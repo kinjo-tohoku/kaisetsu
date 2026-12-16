@@ -202,6 +202,31 @@ def test_last_fit_survives_save_and_reload(tmp_path: Path) -> None:
     assert c.diagnostics() == notes
 
 
+# ----------------------------------------------------------------------
+# RA-6 / IO-7: Le Bail / Pawley 中に保存しても、構造に戻すとスケールのチェックが戻る
+# ----------------------------------------------------------------------
+def test_scale_check_returns_after_extraction_is_saved_and_reopened(
+    data_dir: Path, tmp_path: Path
+) -> None:
+    for k, start in enumerate(("start_le_bail", "start_pawley")):
+        proj = _pbso4(data_dir, 20.0, 40.0)
+        proj.vary("h0:PbSO4:scale")
+        getattr(proj, start)("PbSO4")
+        assert proj.params["h0:PbSO4:scale"].locked
+        reopened = load_project(save_project(proj, tmp_path / f"lb{k}.kaisetsu.json"))
+        for q in (reopened, clone_project(proj), clone_project(reopened)):
+            assert q.params["h0:PbSO4:scale"].locked and not q.params["h0:PbSO4:scale"].vary
+            q.stop_extraction("PbSO4")
+            scale = q.params["h0:PbSO4:scale"]
+            assert not scale.locked and scale.vary
+    # チェックの無かったスケールは、戻しても無いまま
+    proj = _pbso4(data_dir, 20.0, 40.0)
+    proj.start_le_bail("PbSO4")
+    q = clone_project(proj)
+    q.stop_extraction("PbSO4")
+    assert not q.params["h0:PbSO4:scale"].vary
+
+
 def test_projects_without_a_fit_record_still_open(tmp_path: Path) -> None:
     p = _unconverged_nickel()
     d = project_to_dict(p)
