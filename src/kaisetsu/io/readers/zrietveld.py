@@ -74,7 +74,9 @@ class ZDiffractometer:
 
 
 def is_zdiffractometer(head: str) -> bool:
-    return head.lstrip().startswith("[File format version]") or (
+    # 先頭の BOM(U+FEFF)は lstrip() では取れない。BOM 付きで保存し直したファイルを GSAS-II の
+    # .instprm と見て「定波長の装置パラメータではありません」と断っていた(レビュー 2026-12-16 IO-9)
+    return head.lstrip("﻿ \t\r\n").startswith("[File format version]") or (
         "[Diffracto meter format version]" in head[:400]
     )
 
@@ -105,7 +107,7 @@ _MISC_KEYS = ("Z", "Ds")
 
 def parse_zdiffractometer(path: str | Path) -> ZDiffractometer:
     """zDiffractometer を読む。"""
-    text = Path(path).read_text(encoding="utf-8", errors="replace")
+    text = Path(path).read_text(encoding="utf-8-sig", errors="replace")
     pairs = _pairs(text)
     z = ZDiffractometer()
     block: str | None = None  # 直前の見出し([Wave length] など)

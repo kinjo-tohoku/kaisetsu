@@ -21,6 +21,7 @@ from pathlib import Path
 import gemmi
 import numpy as np
 
+from kaisetsu.crystal.cif import read_cif_document
 from kaisetsu.i18n import tr
 from kaisetsu.pattern.histogram import PowderData
 
@@ -60,7 +61,9 @@ def _number(block: gemmi.cif.Block, tag: str) -> float | None:
 def read_pdcif(path: str | Path) -> PowderData:
     """pdCIF の粉末データを読む。粉末データの loop が無ければ ValueError。"""
     p = Path(path)
-    doc = gemmi.cif.read(str(p))
+    # 構造の CIF と同じ読み方(BOM 付き UTF-8、UTF-16、cp932)。以前は gemmi にファイルをそのまま
+    # 渡していて、Windows のメモ帳で保存し直した pdCIF が読めなかった(レビュー 2026-12-16 IO-5)
+    doc = read_cif_document(p)
     for block in doc:
         y: np.ndarray | None = None
         used = ""

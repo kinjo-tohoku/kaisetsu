@@ -19,6 +19,8 @@ from kaisetsu.i18n import tr
 from kaisetsu.pattern.histogram import PowderData
 
 _NUM_LINE = re.compile(r"^\s*[-+]?\d")
+#: .ras のスキャンの始まり(1 ファイルに複数あることがある)
+_RAS_SCAN = re.compile(r"^[ \t]*\*RAS_INT_START", re.MULTILINE)
 
 
 def _powder(x: list[float], y: list[float], name: str, meta: dict[str, object]) -> PowderData:
@@ -40,8 +42,13 @@ def is_ras_text(head: str) -> bool:
 
 
 def parse_ras_text(text: str, name: str = "") -> PowderData:
-    """Rigaku SmartLab / MiniFlex の .ras 本文を解釈する(最初のスキャンのみ)。"""
+    """Rigaku SmartLab / MiniFlex の .ras 本文を解釈する(最初のスキャンのみ)。
+
+    スキャン(``*RAS_INT_START`` のブロック)が複数あれば 1 つ目だけ読み、数を metadata["n_scans"] に
+    残す(XRDML と同じ。以前は 2 つ目以降があることがどこにも出なかった。レビュー 2026-12-16 IO-10)。
+    """
     meta: dict[str, object] = {"format": "Rigaku RAS"}
+    meta["n_scans"] = max(len(_RAS_SCAN.findall(text)), 1)
     x: list[float] = []
     y: list[float] = []
     in_data = False
@@ -130,12 +137,17 @@ def read_rasx(path: str | Path) -> PowderData:
             )
         # BOM 付きだと最初の 1 点が落ちていた(レビュー 2026-12-12 IO-5)
         text = zf.read(profiles[0]).decode("utf-8-sig", errors="replace")
-        meta: dict[str, object] = {"format": "Rigaku RASX"}
-        conds = [
-            n
-            for n in names
-            if re.search(r"MesurementConditions\d*\.xml$|MeasurementConditions\d*\.xml$", n)
-        ]
+        # スキャンが複数(Data0、Data1、…)あれば 1 つ目だけ読み、数を残す(レビュー 2026-12-16 IO-10)
+        meta: dict[str, object] = {"format": "Rigaku RASX", "n_scans": len(profiles)}
+        folder = profiles[0].rpartition("/")[0]
+        conds = sorted(
+            (
+                n
+                for n in names
+                if re.search(r"MesurementConditions\d*\.xml$|MeasurementConditions\d*\.xml$", n)
+            ),
+            key=lambda n: (n.rpartition("/")[0] != folder, n),  # 読むスキャンと同じフォルダを先に
+        )
         if conds:
             try:
                 root = ElementTree.fromstring(zf.read(conds[0]))
