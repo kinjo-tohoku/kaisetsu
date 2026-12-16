@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 #: ウィザードの窓の大きさ = 装置ページに埋め込む欄の大きさ + これ(ページの余白、見出し、
 #: 「次へ」の行、スクロールバーの分)[px]
 WIZARD_EXTRA_WIDTH = 70
-WIZARD_EXTRA_HEIGHT = 215
+WIZARD_EXTRA_HEIGHT = 265
 
 #: 標準手順のピーク位置の補正(position)→ Le Bail 並走 `refine_lattice` の position
 LATTICE_POSITION = {"auto": "auto", "zero": "zero", "displacement": "distance", "both": "both"}
@@ -206,6 +206,13 @@ class InstrumentPage(QWizardPage):
         self.tof_note.setStyleSheet("color: #b02020; font-weight: bold;")
         self.tof_note.hide()
         layout.addWidget(self.tof_note)
+        # 下の欄の波長がデータファイルから来たのか、既定値のままなのかを言う。言わないと、波長が
+        # 書かれていないファイル(テキスト、GSAS 形式など)の中性子や放射光のデータを、既定の
+        # Cu Kα のまま気づかずに精密化してしまう
+        self.file_note = QLabel("")
+        self.file_note.setWordWrap(True)
+        self.file_note.setStyleSheet("color: #444;")
+        layout.addWidget(self.file_note)
         # ダイアログの中身だけ埋め込む(OK/Cancel ボタンは隠す)。QDialog は親を付けて作っても
         # 独立した窓のままで、レイアウトに入れてもページと一緒には表示されない(このページが
         # 見出しだけになり、プリセットも波長も選べなかった)。窓ではなくページの中の部品にする。
@@ -224,6 +231,38 @@ class InstrumentPage(QWizardPage):
         """TOF のデータを選んだときは、定波長の装置の欄を使えなくして理由を出す。"""
         self.tof_note.setVisible(flag)
         self.dialog.setEnabled(not flag)
+        if flag:
+            self.file_note.setText("")
+        self.file_note.setVisible(not flag)
+
+    def set_file_hint(self, meta: dict[str, object]) -> None:
+        """データファイルに線種や波長が書かれていたかどうかを、欄の上に出す。"""
+        self.file_note.setText(file_hint_text(meta))
+
+
+def file_hint_text(meta: dict[str, object]) -> str:
+    """装置ページに出す、データファイルから読めた線種・波長の説明。"""
+    lam = meta.get("wavelength")
+    has_lam = isinstance(lam, int | float) and not isinstance(lam, bool) and lam > 0
+    target = str(meta.get("target", "") or "").strip().capitalize()
+    probe = f"{meta.get('probe', '')} {meta.get('radiation_type', '')}".lower()
+    if has_lam:
+        assert isinstance(lam, int | float)
+        kind = tr("中性子") if "neutron" in probe else tr("X 線")
+        return tr(
+            "データファイルに波長 {lam:.5f} Å({kind})が書かれていたので、その値を入れてあります。",
+            lam=float(lam),
+            kind=kind,
+        )
+    if target:
+        return tr(
+            "データファイルにターゲット {target} が書かれていたので、その波長を入れてあります。",
+            target=target,
+        )
+    return tr(
+        "このデータファイルには線種と波長が書かれていません。下の欄は既定の値のままです。"
+        "放射光や中性子のデータ、Cu 以外の管球のデータは、プリセットを選び直すか波長を入れてください。"
+    )
 
 
 class RunPage(QWizardPage):
@@ -414,6 +453,7 @@ class StartWizard(QWizard):
         dlg = self.page_inst.dialog
         dlg.reset_hints()
         dlg.apply_hints(meta)
+        self.page_inst.set_file_hint(meta)
 
     def accept(self) -> None:
         main = self.main
@@ -569,26 +609,52 @@ def le_bail_companion(
         )
         if not r.ok:
             return tr("Le Bail 並走: 失敗しました({message})", message=r.message)
-        lb = 100 * r.rwp
         rv = 100 * main.project.rfactors()["total"].rwp
-        diff = rv - lb
-        if diff > max(1.0, 0.2 * rv):
-            return tr(
-                "Le Bail(構造なし)の Rwp = {lb:.2f}%。Rietveld の {rv:.2f}% との差 {diff:.1f} ポイントは"
-                "プロファイルや背景では説明できない分です。構造モデル(占有率・選択配向・第二相)を"
-                "疑ってください",
-                lb=lb,
-                rv=rv,
-                diff=diff,
-            )
+        return companion_message(100 * r.rwp, rv, r.chi2)
+
+    return run
+
+
+#: Le Bail(構造なし)でもこれより合わなければ、構造ではなくピークの位置が合っていないとみなす。
+#: Rwp [%] と χ² の両方が超えたとき(計数の少ないデータは Rwp が大きくても χ² は 1 に近い)。
+#: 付属のサンプルは Rwp 3〜7%。CIF を取り違えると 68%(χ² 145)、中性子のデータを Cu Kα の
+#: まま読むと 39%(χ² 215)になる
+LE_BAIL_FAILED_RWP = 20.0
+LE_BAIL_FAILED_CHI2 = 4.0
+
+
+def companion_message(lb: float, rv: float, chi2_lb: float) -> str:
+    """Rietveld(Rwp = rv [%])と Le Bail(Rwp = lb [%]、χ² = chi2_lb)を比べた文。
+
+    以前は 2 通りだけで、Le Bail も合っていないとき(CIF の取り違え、線種や波長の間違い)にも
+    「差は小さく、残る残差はピーク形状や背景の限界です」と出ていた。構造を使わなくても
+    合わないのは、反射の位置が観測のピークに来ていないということなので、先にそれを言う。
+    """
+    if lb > LE_BAIL_FAILED_RWP and chi2_lb > LE_BAIL_FAILED_CHI2:
         return tr(
-            "Le Bail(構造なし)の Rwp = {lb:.2f}%。Rietveld の {rv:.2f}% との差は小さく、"
-            "残る残差はピーク形状や背景の限界です",
+            "Le Bail(構造なし)でも Rwp = {lb:.2f}% までしか下がりません(Rietveld は {rv:.2f}%)。"
+            "計算のピークの位置が観測と合っていないので、原子の位置を直しても良くなりません。"
+            "CIF の取り違え(別の相・空間群・格子定数)、装置の線種と波長、入れていない相を"
+            "確かめてください",
             lb=lb,
             rv=rv,
         )
-
-    return run
+    diff = rv - lb
+    if diff > max(1.0, 0.2 * rv):
+        return tr(
+            "Le Bail(構造なし)の Rwp = {lb:.2f}%。Rietveld の {rv:.2f}% との差 {diff:.1f} ポイントは"
+            "プロファイルや背景では説明できない分です。構造モデル(占有率・選択配向・第二相)を"
+            "疑ってください",
+            lb=lb,
+            rv=rv,
+            diff=diff,
+        )
+    return tr(
+        "Le Bail(構造なし)の Rwp = {lb:.2f}%。Rietveld の {rv:.2f}% との差は小さく、"
+        "残る残差はピーク形状や背景の限界です",
+        lb=lb,
+        rv=rv,
+    )
 
 
 def _phase_name(path: str) -> str:

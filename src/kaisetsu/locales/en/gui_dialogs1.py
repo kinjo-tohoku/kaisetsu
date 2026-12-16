@@ -93,6 +93,9 @@ T: dict[str, str] = {
     "1. 回折データ": "1. Diffraction data",
     "測定した粉末回折パターンのファイルを選びます(xy / xye / Rigaku .ras / PANalytical .xrdml / Bruker .raw / GSAS 形式など)。": "Choose the file of the measured powder diffraction pattern (xy / xye / Rigaku .ras / PANalytical .xrdml / Bruker .raw / GSAS format, etc.).",
     "読み込めません: {error}": "Cannot load: {error}",
+    "データファイルに波長 {lam:.5f} Å({kind})が書かれていたので、その値を入れてあります。": "The data file gives the wavelength {lam:.5f} Å ({kind}), so that value has been entered.",
+    "データファイルにターゲット {target} が書かれていたので、その波長を入れてあります。": "The data file gives the target {target}, so its wavelength has been entered.",
+    "このデータファイルには線種と波長が書かれていません。下の欄は既定の値のままです。放射光や中性子のデータ、Cu 以外の管球のデータは、プリセットを選び直すか波長を入れてください。": "This data file does not give the radiation or the wavelength. The fields below are still at their defaults. For synchrotron or neutron data, or a tube other than Cu, choose another preset or enter the wavelength.",
     "(BANK が {n} 個。読み込むバンクは「完了」のあとで選びます)": " ({n} banks; choose the bank to load after “Finish”)",
     "{n} 点、TOF = {x0:.1f}〜{x1:.1f} μs(飛行時間のデータ)、最大強度 {ymax:.0f}{banks}\nTOF のデータでは 3 ページ目の装置の設定は使いません。「完了」を押すと TOF 装置パラメータのダイアログが開くので、装置ファイル(.instprm / .zDiffractometer)を読み込んでください。": "{n} points, TOF = {x0:.1f}–{x1:.1f} μs (time-of-flight data), max. intensity {ymax:.0f}{banks}\nThe instrument settings on page 3 are not used for TOF data. Pressing “Finish” opens the TOF instrument parameter dialog; load the instrument file (.instprm / .zDiffractometer) there.",
     "(レンジ / BANK が {n} 個。読み込むものは「完了」のあとで選びます)": " ({n} ranges / banks; choose which to load after “Finish”)",
@@ -132,6 +135,7 @@ T: dict[str, str] = {
     "Le Bail 並走: 失敗しました({message})": "Companion Le Bail fit: failed ({message})",
     "Le Bail(構造なし)の Rwp = {lb:.2f}%。Rietveld の {rv:.2f}% との差 {diff:.1f} ポイントはプロファイルや背景では説明できない分です。構造モデル(占有率・選択配向・第二相)を疑ってください": "Le Bail (no structure) Rwp = {lb:.2f}%. The difference of {diff:.1f} points from the Rietveld {rv:.2f}% cannot be explained by the profile or background. Suspect the structure model (occupancy, preferred orientation, second phase)",
     "Le Bail(構造なし)の Rwp = {lb:.2f}%。Rietveld の {rv:.2f}% との差は小さく、残る残差はピーク形状や背景の限界です": "Le Bail (no structure) Rwp = {lb:.2f}%. The difference from the Rietveld {rv:.2f}% is small; the remaining residual reflects the limits of the peak shape and background",
+    "Le Bail(構造なし)でも Rwp = {lb:.2f}% までしか下がりません(Rietveld は {rv:.2f}%)。計算のピークの位置が観測と合っていないので、原子の位置を直しても良くなりません。CIF の取り違え(別の相・空間群・格子定数)、装置の線種と波長、入れていない相を確かめてください": "Even the Le Bail fit (no structure) only reaches Rwp = {lb:.2f}% (Rietveld: {rv:.2f}%). The calculated peak positions do not match the observed ones, so adjusting the atoms will not help. Check whether the CIF is the right one (phase, space group, lattice parameters), whether the radiation and wavelength of the instrument are right, and whether a phase is missing",
     # ---- gui/phase_dialog.py
     "相の設定: {phase}": "Phase settings: {phase}",
     "反射強度の扱い": "Reflection intensities",
