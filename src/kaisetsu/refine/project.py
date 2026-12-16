@@ -89,6 +89,9 @@ BoolArray = npt.NDArray[np.bool_]
 
 log = logging.getLogger(__name__)
 
+#: 対称性で決まる格子の角度(90°、120°)からこの幅 [°] の中のずれは、丸めとみなしてその角度に直す
+FIXED_ANGLE_TOL = 0.2
+
 _ADP_NAMES = ("u11", "u22", "u33", "u12", "u13", "u23")
 
 #: Le Bail の分配更新を最小二乗の前後に回す回数の上限と、止める条件(Σ|ΔF²| / ΣF²)
@@ -973,9 +976,29 @@ class Project:
         unique = "b"
         if system is CrystalSystem.MONOCLINIC:
             unique = st.spacegroup.monoclinic_unique_axis()
-        rhombo = system is CrystalSystem.TRIGONAL and abs(st.lattice.gamma - 120.0) > 1e-3
+        # 三方晶の軸の取り方は角度の形で決める(菱面体軸は α = β = γ、六方軸は 90°, 90°, 120°)。
+        # 以前は γ が 120° から 0.001° ずれると菱面体軸とみなしていて、γ = 119.99° と書かれた
+        # 六方軸の CIF で c が a に、β と γ が α に拘束された(レビュー 2026-12-16 の対応中に確認)
+        rhombo = system is CrystalSystem.TRIGONAL and abs(st.lattice.alpha - st.lattice.gamma) < 1.0
         lc = lattice_constraint(system, unique, rhombo)
         ph._cell = st.lattice.parameters.copy()
+        # 対称性で決まる角度(90°、六方軸の γ = 120°)が丸めて書かれていたら、その角度に直す。
+        # 固定の量なので、ずれたままだと精密化しても直らない
+        hexagonal_axes = system is CrystalSystem.HEXAGONAL or (
+            system is CrystalSystem.TRIGONAL and not rhombo
+        )
+        for k in lc.fixed:
+            ideal = 120.0 if (k == 5 and hexagonal_axes) else 90.0
+            if 0.0 < abs(float(ph._cell[k]) - ideal) < FIXED_ANGLE_TOL:
+                log.info(
+                    "%s の格子の角度 %s を %s° に直しました(%s)",
+                    pre,
+                    lattice_parameter_names()[k],
+                    ideal,
+                    float(ph._cell[k]),
+                )
+                ph.set_cell(k, ideal)
+        ph.sync()
         names = lattice_parameter_names()
         for k, nm in enumerate(names):
             unit = "Å" if k < 3 else "deg"
