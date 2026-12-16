@@ -24,7 +24,7 @@ You can also drive kaisetsu from Python scripts without the GUI (see `examples/r
 
 | Item | Format | Example |
 |---|---|---|
-| Powder diffraction data | Text with 2–3 columns (.xy/.xye/.txt/.csv: 2θ, intensity[, σ]; header lines are skipped; exports with a decimal comma such as `10,05(Tab)183,167` are also read), Rigaku .ras/.rasx/.asc (including intensity-only files), PANalytical .xrdml, Bruker .raw (RAW1.01 and others), GSAS formats (.gsa, .fxye, .raw, …; ISIS ALT as well), RIETAN-FP .int (GENERAL / IGOR / "points start step"), FullProf .dat (free format and the D1A/D2B format), Z-Rietveld .histogramIgor, pdCIF (CIFs from COD or Acta Cryst. E that contain powder data; the same CIF can also be used for the phase) | `data/public/fap/FAP.XRA` |
+| Powder diffraction data | Text with 2–3 columns (.xy/.xye/.txt/.csv: 2θ, intensity[, σ]; header lines are skipped; exports with a decimal comma such as `10,05(Tab)183,167` and quoted CSV written by Excel such as `10.00,"1,234"` are also read), Rigaku .ras/.rasx/.asc (including intensity-only files; when a file holds several scans the first one is loaded and the log says so), PANalytical .xrdml, Bruker .raw (RAW1.01 and others), GSAS formats (.gsa, .fxye, .raw, …; ISIS ALT as well), RIETAN-FP .int (GENERAL / IGOR / "points start step"), FullProf .dat (free format and the D1A/D2B format), Z-Rietveld .histogramIgor, pdCIF (CIFs from COD or Acta Cryst. E that contain powder data; the same CIF can also be used for the phase) | `data/public/fap/FAP.XRA` |
 | Crystal structure | CIF (lattice parameters, space group, atomic coordinates) | `data/public/fap/fluorapatite_COD9001232.cif` |
 | Instrument | Target (Cu, …) or wavelength, geometry (reflection or transmission), rough peak widths | choose a preset |
 
@@ -140,9 +140,11 @@ The next stage, "Try residual bumps as background", looks for broad bumps left i
 capillary or an amorphous component), adds Gaussian humps to the background, refines, and adopts them if Rwp
 improves by 0.5 points or more (the log gives the centre and width). If a hump shrinks to 10 times the peak
 width, it is fitting a peak misfit rather than a bump, and it is not adopted.
-The removal of Kα2 and the humps adopted by the standard recipe are undone together with the values by Ctrl+Z
-("Undo last refinement").
-For synchrotron data (λ < 1.2 Å) the asymmetry SH/L is refined as well. For phases whose scattering is
+The removal of Kα2, the humps and the common U_iso of light atoms adopted by the standard recipe are undone
+together with the values by Ctrl+Z ("Undo last refinement").
+For synchrotron data (λ < 1.2 Å) the asymmetry SH/L is refined as well (in the dialog of Refine →
+"Refine with standard recipe…" you can choose automatic / refine / fixed; choose "fixed" to keep a value calibrated with a
+standard). For phases whose scattering is
 dominated by heavy atoms (for example O in PbSO4), the "displacement parameters" stage uses one common U_iso for
 the light atoms (O, C, Li, …), because they cannot be determined individually (the log says so).
 If "Also run Le Bail (no structure)…" is ticked, the Rwp of a structure-free Le Bail fit (the lower limit
@@ -160,6 +162,9 @@ structure model (Rietveld)" in Data → "Phase settings…" and run the standard
 and peak widths start from the values found).
 The notes ("Note:") after the refinement also list peaks that the phases cannot explain and candidate bumps
 (Refine → "Inspect residuals (unindexed peaks, humps)…" turns them into excluded regions or humps).
+A residual peak at the Kα2 or Kβ position of a strong reflection is reported as "the Kα2 line position"
+rather than as an impurity candidate (add that line in Data → "Instrument and sample…", or check its
+intensity ratio).
 
 ## 4. The main window
 
@@ -196,8 +201,11 @@ The notes ("Note:") after the refinement also list peaks that the phases cannot 
    cannot save, load, change the instrument or background, edit the table or change excluded regions (stop it
    first).
 4. If you do not like the result, Ctrl+Z (Refine → "Undo last refinement") restores the values from before the
-   refinement (press again to go back to the refined values). "Reset all to initial values" returns to the values
-   at the time the data and CIF were loaded (or when the instrument or background was last set). "Reset shown
+   refinement (press again to go back to the refined values). After you change the instrument, the background,
+   the data range or the phase settings, or add data or a phase, Ctrl+Z is no longer available (it would also
+   undo those changes). "Reset all to initial values" returns to the values
+   at the time the data and CIF were loaded (or when the instrument or background was last set); it also removes
+   the constraints added by the standard recipe (the common U_iso of light atoms). "Reset shown
    values to initial" in the parameter table resets only the filtered parameters.
 
 The recommended order is: scale and background → lattice parameters and zero point (or sample height
@@ -259,7 +267,9 @@ there). Excluded regions are saved in the project file.
 
 ## 7. Saving and exporting
 
-- File → "Save project" saves everything (data, model, parameters, log) to a `.kaisetsu.json` file.
+- File → "Save project" saves everything (data, model, parameters, log, and the record behind the notes of
+  the last refinement) to a `.kaisetsu.json` file. Notes such as "not converged" are still shown after
+  reopening.
   When there are unsaved changes, the window title shows `*`, and on closing or opening another project you are
   asked whether to save ("Save" / "Don't save" / "Cancel"). Saving to a place that
   cannot be written (read-only, locked by OneDrive) gives an error; use "Save as…" with another place.
