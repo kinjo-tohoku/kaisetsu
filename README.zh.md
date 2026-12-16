@@ -2,7 +2,7 @@
 
 # kaisetsu
 
-**把每一步讲清楚的粉末衍射精修软件。**
+**带解说的精修**
 
 一边精修，一边说明正在调整什么、结果该怎么看的 Rietveld / PDF / MEM 分析工具。<br>
 （*kaisetsu* 源自日语“解说”。）
@@ -13,7 +13,8 @@
 [![CI](https://github.com/kinjo-tohoku/kaisetsu/actions/workflows/ci.yml/badge.svg)](https://github.com/kinjo-tohoku/kaisetsu/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**[下载 Windows 版](https://github.com/kinjo-tohoku/kaisetsu/releases/latest/download/kaisetsu-windows-setup.exe)** — 免费、无需管理员权限、MIT 许可证
+**[下载 Windows 版](https://github.com/kinjo-tohoku/kaisetsu/releases/latest/download/kaisetsu-windows-setup.exe)**<br>
+免费、无需管理员权限、MIT 许可证
 
 ![用“数据 → 首次精修（向导）”自动精修附带的氟磷灰石示例数据](docs/images/demo_zh.gif)
 

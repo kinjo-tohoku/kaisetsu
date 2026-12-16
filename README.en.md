@@ -2,7 +2,7 @@
 
 # kaisetsu
 
-**Powder diffraction refinement, explained as it runs.**
+**Refinement with explanations**
 
 A Rietveld, PDF, and MEM analysis program that tells you what it is changing and how to read the result.<br>
 (*kaisetsu* is Japanese for "explanation".)
@@ -13,7 +13,8 @@ A Rietveld, PDF, and MEM analysis program that tells you what it is changing and
 [![CI](https://github.com/kinjo-tohoku/kaisetsu/actions/workflows/ci.yml/badge.svg)](https://github.com/kinjo-tohoku/kaisetsu/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**[Download for Windows](https://github.com/kinjo-tohoku/kaisetsu/releases/latest/download/kaisetsu-windows-setup.exe)** — Free, no admin rights required, MIT licensed
+**[Download for Windows](https://github.com/kinjo-tohoku/kaisetsu/releases/latest/download/kaisetsu-windows-setup.exe)**<br>
+Free, no admin rights required, MIT licensed
 
 ![Automatic refinement of the bundled fluorapatite sample using Data → First refinement (wizard)](docs/images/demo_en.gif)
 

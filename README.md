@@ -2,7 +2,7 @@
 
 # kaisetsu
 
-**粉末回折の精密化を、解説つきで。**
+**解説付き精密化**
 
 いま何をしているか、結果をどう読むかを説明しながら進む、Rietveld / PDF / MEM 解析ソフトです。
 
@@ -12,7 +12,8 @@
 [![CI](https://github.com/kinjo-tohoku/kaisetsu/actions/workflows/ci.yml/badge.svg)](https://github.com/kinjo-tohoku/kaisetsu/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**[Windows 版をダウンロード](https://github.com/kinjo-tohoku/kaisetsu/releases/latest/download/kaisetsu-windows-setup.exe)** — 無料・管理者権限は不要・MIT ライセンス
+**[Windows 版をダウンロード](https://github.com/kinjo-tohoku/kaisetsu/releases/latest/download/kaisetsu-windows-setup.exe)**<br>
+無料・管理者権限は不要・MIT ライセンス
 
 ![付属のサンプルを「データ → はじめての精密化」で自動解析している画面](docs/images/demo_ja.gif)
 
