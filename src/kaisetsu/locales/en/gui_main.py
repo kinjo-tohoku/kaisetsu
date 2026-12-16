@@ -41,6 +41,7 @@ T: dict[str, str] = {
     "古い版で保存されたプロジェクト": "Project saved by an older version",
     "保存エラー": "Save error",
     "プロジェクトを保存できませんでした:\n{path}\n\n{error}\n\n別の場所に「名前を付けて保存」してください。": 'Could not save the project:\n{path}\n\n{error}\n\nPlease use "Save as" to save it in another location.',
+    "書き出せませんでした:\n{path}\n\n{error}\n\n同じ名前のファイルを Excel などで開いているときは、閉じてからやり直すか、別の名前で書き出してください。": "Could not write the file:\n{path}\n\n{error}\n\nIf a file with the same name is open in Excel or another program, close it and try again, or export under a different name.",
     "保存しました: {path}": "Saved: {path}",
     "名前を付けて保存": "Save as",
     "計算パターンを書き出す": "Export calculated pattern",
