@@ -239,6 +239,7 @@ kaisetsu-cli refine   sample.kaisetsu.json --csv out.csv --reflections refl.csv 
 kaisetsu-cli calc     sample.kaisetsu.json --unexplained peaks.csv   未归属峰列表（附 d 值）
 kaisetsu-cli refine   sample.kaisetsu.json --recipe current --cycles 20   只精修当前勾选的参数
 kaisetsu-cli search   sample.kaisetsu.json                 深度自动搜索（在标准流程之后尝试候选操作，只保留有效的）
+kaisetsu-cli scan     sample.kaisetsu.json Si:Si:uiso      固定数值并重新精修其余参数（该量的确定程度）
 kaisetsu-cli calc     sample.kaisetsu.json                 不精修，只输出 R 因子和诊断
 kaisetsu-cli lattice  map_*.xy --cif CeO2.cif --inst bl.json --csv cells.csv   Le Bail 晶胞参数（大量数据）
 kaisetsu-cli sequence start.kaisetsu.json T100.xy T200.xy T300.xy --csv seq.csv   系列数据的序列精修
@@ -269,6 +270,20 @@ kaisetsu-cli selftest                                     自检
 对于附带的 LaB6（实验室 X 射线），从标准流程的 Rwp 7.80% 出发，采用表面粗糙度及其角度依赖后为 3.86%（尝试 31 次；每次同时 8 个为 13 秒，依次尝试为 26 秒）。
 
 命令行为 `kaisetsu-cli search sample.kaisetsu.json`（`--budget 秒`、`--jobs 数`、`--initial current`）。
+
+## 7j. 固定数值检查确定程度
+
+表中的 esd 假定残差相互独立，并且极小值附近为抛物线。实际的粉末谱图中相邻点的残差是相关的，还有一些量（例如占有率和位移参数）只能以组合的形式确定，因此 esd 可能比数值实际可以变动的范围窄。“精修 → 固定数值检查确定程度”把选定的参数固定在若干个值上，重新精修其余参数，并画出残差增加了多少。
+
+1. 先完成精修，在表中选中要检查的参数后打开菜单（也可以在对话框中选择）。除了正在精修的量之外，也可以选择固定的量（例如占有率固定为 1 的位置）。
+2. 按“运行”。扫描宽度可以留空（从 esd 的 8 倍开始，如果到两端残差仍不增加则自动加宽）。
+3. 图的横轴为固定的值，纵轴为残差的增加（%）。绿色虚线以下为“相当于 1σ 的范围”，红色虚线以下为“残差增加不显著的范围（显著性水平 1%）”。蓝色带为数值 ± esd。
+
+图下方的文字给出相当于 1σ 的范围是 esd 的多少倍，以及其中多少来自残差的相关。如果某一侧显示“在扫描范围内不增加”，说明数据在这个方向上无法确定该量。如果残差最小的值与扫描前的值不同，说明固定的值不合适，或者精修停在了另一个谷中。
+
+对于附带的 LaB6（深度自动搜索之后），晶胞参数 a = 4.156807 ± 0.000017 Å 的相当于 1σ 的范围是 4.156768–4.156846 Å（esd 的 2.3 倍，与由残差相关预计的倍数相同），La 的 U_iso = 0.0126 ± 0.0017 Å² 的范围是 0.0105–0.0166 Å²。固定的择优取向 r 在 0.94–1.07 之间残差几乎不变。
+
+主窗口的项目不会改变。命令行为 `kaisetsu-cli scan sample.kaisetsu.json LaB6:La:uiso --csv scan.csv`。
 
 ## 8. 参数命名规则
 

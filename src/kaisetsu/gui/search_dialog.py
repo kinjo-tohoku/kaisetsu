@@ -262,7 +262,7 @@ class SearchDialog(QDialog):
         self.table.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.setColumnWidth(0, 40)
+        self.table.setColumnWidth(0, 56)
         self.table.setColumnWidth(1, 230)
         self.table.setColumnWidth(2, 120)
         self.table.setColumnWidth(3, 90)

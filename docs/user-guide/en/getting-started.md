@@ -498,6 +498,7 @@ kaisetsu-cli refine   sample.kaisetsu.json --csv out.csv --reflections refl.csv 
 kaisetsu-cli calc     sample.kaisetsu.json --unexplained peaks.csv   list of unexplained peaks (with d-spacings)
 kaisetsu-cli refine   sample.kaisetsu.json --recipe current --cycles 20   only the currently ticked parameters
 kaisetsu-cli search   sample.kaisetsu.json                 thorough automatic search (try candidates after the standard recipe, keep those that help)
+kaisetsu-cli scan     sample.kaisetsu.json Si:Si:uiso      fix a value and refine the rest again (how well the value is determined)
 kaisetsu-cli calc     sample.kaisetsu.json                 R factors and notes without refining
 kaisetsu-cli lattice  map_*.xy --cif CeO2.cif --inst bl.json --csv cells.csv   Le Bail lattice parameters (many data sets)
 kaisetsu-cli sequence start.kaisetsu.json T100.xy T200.xy T300.xy --csv seq.csv   sequential refinement of a series
@@ -562,6 +563,35 @@ adopting surface roughness and its angular dependence (31 trials; 13 s with 8 at
 
 From the command line: `kaisetsu-cli search sample.kaisetsu.json` (`--budget seconds`, `--jobs number`,
 `--initial current`).
+
+## 7j. How well is a value determined (fix and re-refine)
+
+The esd in the table assumes that the residuals are independent and that the minimum is parabolic. In a real
+powder pattern neighbouring residuals are correlated, and some quantities (an occupancy and a displacement
+parameter, for example) are determined only as a combination, so the esd can be narrower than the range over
+which the value can really move. **Refine → How well is a value determined (fix and re-refine)** fixes the
+chosen parameter at several values, refines the rest again and plots how much the residual increases.
+
+1. Refine first, select the parameter in the table and open the menu (you can also choose it in the dialog).
+   Fixed parameters can be chosen as well as refined ones (for example a site whose occupancy is fixed at 1).
+2. Press **Run**. The scan width can be left empty (it starts from 8 times the esd and is widened
+   automatically when the residual does not increase up to the ends).
+3. In the plot the horizontal axis is the fixed value and the vertical axis the increase of the residual (%).
+   Below the green dashed line is the "1σ-equivalent range"; below the red dashed line is the "range where the
+   increase of the residual is not significant (1% level)". The blue band is the value ± esd.
+
+The text below the plot says how many times the esd the 1σ-equivalent range is, and how much of that comes
+from the correlation between residuals. If one side says "no increase within the scanned range", the data do
+not determine the value in that direction. If the value with the smallest residual differs from the value
+before the scan, the fixed value does not fit, or the refinement had stopped in another valley.
+
+For the bundled LaB6 (after the thorough automatic search), the lattice parameter a = 4.156807 ± 0.000017 Å
+has a 1σ-equivalent range of 4.156768–4.156846 Å (2.3 times the esd, the factor expected from the correlation
+between residuals), and U_iso of La = 0.0126 ± 0.0017 Å² has 0.0105–0.0166 Å². For the preferred-orientation r,
+which is fixed, the residual hardly changes anywhere between 0.94 and 1.07.
+
+The project in the main window does not change. From the command line:
+`kaisetsu-cli scan sample.kaisetsu.json LaB6:La:uiso --csv scan.csv`.
 
 ## 8. Parameter naming
 
