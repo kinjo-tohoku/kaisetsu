@@ -499,6 +499,7 @@ kaisetsu-cli calc     sample.kaisetsu.json --unexplained peaks.csv   list of une
 kaisetsu-cli refine   sample.kaisetsu.json --recipe current --cycles 20   only the currently ticked parameters
 kaisetsu-cli search   sample.kaisetsu.json                 thorough automatic search (try candidates after the standard recipe, keep those that help)
 kaisetsu-cli scan     sample.kaisetsu.json Si:Si:uiso      fix a value and refine the rest again (how well the value is determined)
+kaisetsu-cli check    sample.kaisetsu.json                 re-refine from changed starting values and with changed corrections (reliability)
 kaisetsu-cli calc     sample.kaisetsu.json                 R factors and notes without refining
 kaisetsu-cli lattice  map_*.xy --cif CeO2.cif --inst bl.json --csv cells.csv   Le Bail lattice parameters (many data sets)
 kaisetsu-cli sequence start.kaisetsu.json T100.xy T200.xy T300.xy --csv seq.csv   sequential refinement of a series
@@ -592,6 +593,40 @@ which is fixed, the residual hardly changes anywhere between 0.94 and 1.07.
 
 The project in the main window does not change. From the command line:
 `kaisetsu-cli scan sample.kaisetsu.json LaB6:La:uiso --csv scan.csv`.
+
+## 7k. Check how reliable the result is (re-refine from changed starting values and with changed corrections)
+
+The esd is the width "near this minimum, assuming this model is right". **Refine → Check how reliable the
+result is** takes these two assumptions apart and checks each by refining again.
+
+- **Changed starting values**: every refined quantity is shifted at random, with 3 times its esd as the width,
+  and refined again (8 runs by default). If all runs return to the same residual and the values agree within
+  the esd, there is a single minimum. If some runs stop at a worse residual there is another minimum nearby;
+  if some reach a better residual, the current solution is not the best (then **Apply better solution to main
+  window** becomes available).
+- **Changed correction models**: the refinement is repeated with one correction in use (preferred orientation,
+  surface roughness, asymmetry, ...) dropped, and with one correction that is not in use added. Among the
+  models whose residual is not significantly different from (or is better than) the current model, it reports
+  how far the structural values (lattice parameters, coordinates, displacement parameters, occupancies,
+  weight fractions) move.
+
+Reading the result:
+
+- A value reported as depending on the choice of corrections moves by much more than its esd. When you report
+  it, state which corrections were used and treat the range as its uncertainty.
+- For a correction reported as improving the fit significantly when added, check with the thorough automatic
+  search (7i) whether to adopt it.
+- If dropping a correction makes the residual significantly worse and a value changes strongly, that value
+  rests on the correction. If the cause of the correction is unclear (is it really surface roughness?), the
+  value is uncertain to the same extent.
+
+For the bundled PbSO4 (laboratory X-ray) refined with the standard recipe, all 8 runs from changed starting
+values return to the same solution. Adding the asymmetry correction, however, improves the fit significantly
+and moves the lattice parameter a by 15 times its esd (0.0011 Å against 0.00007 Å). Adding surface roughness
+hardly changes the residual, yet U_iso of Pb moves by 28 times its esd.
+
+The project in the main window does not change. From the command line:
+`kaisetsu-cli check sample.kaisetsu.json --record check.txt`.
 
 ## 8. Parameter naming
 

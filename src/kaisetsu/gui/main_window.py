@@ -496,6 +496,15 @@ class MainWindow(QMainWindow):
                 "変わらない範囲(その量がデータで決まっている範囲)を esd と並べて示します"
             )
         )
+        self.act_check = self._add_action(
+            m_ref, tr("結果の確かさを調べる…"), self.open_stability_check
+        )
+        self.act_check.setToolTip(
+            tr(
+                "初期値を少しずらして解き直したときに同じ答えに戻るか、補正(選択配向、表面粗さなど)を"
+                "変えたときに構造の値がどれだけ動くかを調べます"
+            )
+        )
         self.act_width_penalty = self._add_action(
             m_ref, tr("ピーク幅が負にならないよう拘束する(罰則)"), self._toggle_width_penalty
         )
@@ -805,6 +814,7 @@ class MainWindow(QMainWindow):
         self.act_mem.setEnabled(bool(self.project.phases and self.project.histograms))
         self.act_search.setEnabled(bool(self.project.phases and self.project.histograms))
         self.act_profile.setEnabled(bool(self.project.phases and self.project.histograms))
+        self.act_check.setEnabled(bool(self.project.phases and self.project.histograms))
         self.act_undo.setEnabled(self._undo_values is not None or self._undo_project is not None)
 
     def _show_live_curves(self) -> None:
@@ -912,7 +922,7 @@ class MainWindow(QMainWindow):
             self.act_range, self.act_isotopes, self.act_phase, self.act_lattice, self.act_load_pdf,
             self.act_transform, self.act_wizard, self.act_sequence,
             self.act_calc, self.act_refine, self.act_recipe, self.act_pdf_recipe,
-            self.act_search, self.act_profile,
+            self.act_search, self.act_profile, self.act_check,
             self.act_fix_all, self.act_undo, self.act_reset, self.act_residual,
             self.act_summary, self.act_width_penalty, self.act_mem,
             self.btn_vary_shown, self.btn_fix_shown, self.btn_reset_shown,
@@ -1867,7 +1877,7 @@ class MainWindow(QMainWindow):
             self._swap_project(previous)
             self.log(
                 tr(
-                    "じっくり自動探索の結果を反映する前に戻しました。"
+                    "結果を反映する前のプロジェクトに戻しました。"
                     "もう一度「直前の精密化の前に戻す」を選ぶと、反映したあとに戻ります"
                 )
             )
@@ -2135,6 +2145,21 @@ class MainWindow(QMainWindow):
         dlg = ProfileScanDialog(self.project, self, name=name)
         dlg.exec()
 
+    def open_stability_check(self) -> None:
+        """結果の確かさの点検(初期値を変えた解き直し、補正モデルを変えた解き直し)。"""
+        if not (self.project.phases and self.project.histograms):
+            self._inform(
+                tr("結果の確かさを調べる"), tr("先に粉末データと相を読み込み、精密化をしてください")
+            )
+            return
+        if self._running:
+            self._inform(tr("結果の確かさを調べる"), tr("精密化の実行中は使えません(Esc で中止)"))
+            return
+        from kaisetsu.gui.stability_dialog import StabilityDialog
+
+        dlg = StabilityDialog(self.project, self, apply=self._adopt_better_solution)
+        dlg.exec()
+
     def open_residual_dialog(self) -> None:
         """残差の点検(未同定ピーク・こぶの候補)。"""
         if not (self.project.phases and self.project.histograms):
@@ -2241,23 +2266,39 @@ class MainWindow(QMainWindow):
         dlg.exec()
 
     def _adopt_search_result(self, project: Project, result: SearchResult | None = None) -> bool:
-        """じっくり自動探索の「結果をメインに反映」。実行中なら False(ダイアログが知らせる)。
+        """じっくり自動探索の「結果をメインに反映」。実行中なら False(ダイアログが知らせる)。"""
+        return self._adopt_refined(
+            project,
+            tr(
+                "じっくり自動探索の結果を反映しました"
+                "(「直前の精密化の前に戻す」で探索の前に戻せます)"
+            ),
+            "" if result is None else result.summary(),  # 採った手と理由をメインのログにも残す
+        )
 
-        同じプロジェクトを精密化した結果なので、開いているファイルの名前はそのままにして、
-        未保存の印を付ける。Ctrl+Z で探索の前のプロジェクトに丸ごと戻せる。
+    def _adopt_better_solution(self, project: Project) -> bool:
+        """結果の確かさの点検の「より良い解をメインに反映」。"""
+        return self._adopt_refined(
+            project,
+            tr(
+                "初期値を変えた解き直しで見つかった、より良い解を反映しました"
+                "(「直前の精密化の前に戻す」で元に戻せます)"
+            ),
+        )
+
+    def _adopt_refined(self, project: Project, message: str, details: str = "") -> bool:
+        """同じプロジェクトを別のところで精密化した結果を取り込む。実行中なら False。
+
+        開いているファイルの名前はそのままにして、未保存の印を付ける。Ctrl+Z で取り込む前の
+        プロジェクトに丸ごと戻せる。
         """
         if self._running:
             return False
         self._undo_values = None
         self._undo_project = self.project
-        self.log(
-            tr(
-                "じっくり自動探索の結果を反映しました"
-                "(「直前の精密化の前に戻す」で探索の前に戻せます)"
-            )
-        )
-        if result is not None:
-            self.log(result.summary())  # 採った手と理由をメインのログにも残す
+        self.log(message)
+        if details:
+            self.log(details)
         self._swap_project(project)
         return True
 

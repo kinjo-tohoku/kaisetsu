@@ -321,4 +321,12 @@ T: dict[str, str] = {
     "点の数(既定 11)": "Number of points (default 11)",
     "同時に精密化するプロセスの数(既定は計算機に合わせて決める。1 なら順に)": "Number of processes refining at the same time (default: chosen for this computer; 1 runs them one by one)",
     "値ごとの残差の表を書き出す CSV": "CSV file for the table of residuals at each value",
+    # ---- 結果の確かさの点検(reliability、stability_dialog、cli check)
+    "点検の記録: {path}": "Check record: {path}",
+    "結果の確かさを調べる: 初期値を変えた解き直しと、補正モデルを変えた解き直しで、値がどれだけ動くかを出す": "Check how reliable the result is: re-refine from changed starting values and with changed correction models, and report how far the values move",
+    "初期値を変えて解き直す回数(既定 8、0 ならしない)": "Number of re-refinements from changed starting values (default 8; 0 skips them)",
+    "初期値をずらす幅(esd の何倍か。既定 3)": "Size of the shift of the starting values (in units of the esd; default 3)",
+    "乱数の種(同じ種なら同じ結果。既定 0)": "Random seed (the same seed gives the same result; default 0)",
+    "補正モデルを変えた解き直しをしない": "Do not re-refine with changed correction models",
+    "点検の記録(解き直しの全部と値の動き)を書き出すテキストファイル": "Text file for the check record (every re-refinement and the movement of the values)",
 }
