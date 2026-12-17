@@ -26,6 +26,7 @@ uv sync                       # 依存のインストール(GUI の PySide6 / py
 uv run kaisetsu-gui           # GUI(または uv run python -m kaisetsu.gui)
 uv run kaisetsu-gui --lang en # 英語の表示(zh で中国語。表示 → 言語 でも選べる)
 uv run pytest                 # テスト(GSAS-II 参照値があれば突き合わせも実行)
+uv run python tools/pytest_shards.py   # 同じテストを 4 組に分けて同時に走らせる(CI と同じ)
 uv run ruff check . ; uv run ruff format --check . ; uv run mypy
 uv run python validation/gsas2/run_gsas2.py   # GSAS-II で参照値を再生成(gsas2main が必要)
 uv run python validation/fullprof/magnetic_reference.py   # FullProf で磁気 F² の参照値を再生成

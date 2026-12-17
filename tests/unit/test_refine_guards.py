@@ -102,6 +102,7 @@ def test_n_fit_points_counts_masked_points(data_dir: Path) -> None:
     assert proj.n_fit_points() == int(np.count_nonzero(h.mask())) < len(h.data)
 
 
+@pytest.mark.slow  # 実測の TOF データ(POWGEN)で精密化するので 1 分以上かかる
 def test_width_guard_fixes_tof_sigma_terms(data_dir: Path) -> None:
     """TOF で σ² が負になったら、動いている sig0, sig2(無ければ sig1)を段階前の値に固定する。"""
     from kaisetsu.refine.recipe import Recipe, Step
