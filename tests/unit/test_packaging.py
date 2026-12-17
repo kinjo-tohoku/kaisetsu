@@ -182,7 +182,8 @@ def test_build_scripts_sync_without_dev_groups() -> None:
     release = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert sync in release
     assert "--draft" in release and "--draft=false" in release
-    assert 'pytest -q -m "not slow"' in release
+    # Release の前に速いテストを走らせる(組に分けて同時に。tools/pytest_shards.py)
+    assert 'tools/pytest_shards.py -- -q -m "not slow"' in release
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert sync in ci
 

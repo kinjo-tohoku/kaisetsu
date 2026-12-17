@@ -56,18 +56,19 @@ jobs:
           uv run ruff format --check .
           uv run mypy
 
+      # テストは組に分けて同時に走らせる(tools/pytest_shards.py。組の数は CPU の数、最大 4)
       - name: pytest(高速)
         if: ${{ !matrix.full }}
-        run: uv run pytest -m "not slow" -q
+        run: uv run python tools/pytest_shards.py -- -m "not slow" -q
 
       - name: pytest(全部)
         if: ${{ matrix.full }}
-        run: uv run pytest -q
+        run: uv run python tools/pytest_shards.py -- -q
 
+  # テストと同時に走らせる(以前はテストのあとに走らせていて、その分だけ全体が長かった)
   build-check:
     name: Windows 配布物のビルド確認
     runs-on: windows-latest
-    needs: test
     env:
       PYTHONUTF8: "1"
     steps:
