@@ -21,15 +21,18 @@ from kaisetsu.refine.search.engine import (
 )
 from kaisetsu.refine.search.moves import Move, apply_move, propose
 from kaisetsu.refine.search.parallel import default_jobs
+from kaisetsu.refine.search.reliability import CheckCancelled, StabilityResult, stability_check
 
 __all__ = [
     "Assessment",
+    "CheckCancelled",
     "Issue",
     "Move",
     "SearchCancelled",
     "SearchConditions",
     "SearchResult",
     "SearchStep",
+    "StabilityResult",
     "Verdict",
     "apply_move",
     "assess",
@@ -37,4 +40,5 @@ __all__ = [
     "default_jobs",
     "judge",
     "propose",
+    "stability_check",
 ]

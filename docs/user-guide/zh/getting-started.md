@@ -240,6 +240,7 @@ kaisetsu-cli calc     sample.kaisetsu.json --unexplained peaks.csv   未归属�
 kaisetsu-cli refine   sample.kaisetsu.json --recipe current --cycles 20   只精修当前勾选的参数
 kaisetsu-cli search   sample.kaisetsu.json                 深度自动搜索（在标准流程之后尝试候选操作，只保留有效的）
 kaisetsu-cli scan     sample.kaisetsu.json Si:Si:uiso      固定数值并重新精修其余参数（该量的确定程度）
+kaisetsu-cli check    sample.kaisetsu.json                 改变初始值和修正模型重新精修（结果的可靠程度）
 kaisetsu-cli calc     sample.kaisetsu.json                 不精修，只输出 R 因子和诊断
 kaisetsu-cli lattice  map_*.xy --cif CeO2.cif --inst bl.json --csv cells.csv   Le Bail 晶胞参数（大量数据）
 kaisetsu-cli sequence start.kaisetsu.json T100.xy T200.xy T300.xy --csv seq.csv   系列数据的序列精修
@@ -284,6 +285,23 @@ kaisetsu-cli selftest                                     自检
 对于附带的 LaB6（深度自动搜索之后），晶胞参数 a = 4.156807 ± 0.000017 Å 的相当于 1σ 的范围是 4.156768–4.156846 Å（esd 的 2.3 倍，与由残差相关预计的倍数相同），La 的 U_iso = 0.0126 ± 0.0017 Å² 的范围是 0.0105–0.0166 Å²。固定的择优取向 r 在 0.94–1.07 之间残差几乎不变。
 
 主窗口的项目不会改变。命令行为 `kaisetsu-cli scan sample.kaisetsu.json LaB6:La:uiso --csv scan.csv`。
+
+## 7k. 检查结果的可靠程度（改变初始值和修正模型重新精修）
+
+esd 是“在这个极小值附近、并且这个模型正确时”的宽度。“精修 → 检查结果的可靠程度”把这两个前提分开，分别通过重新精修来检查。
+
+- **改变初始值重新精修**：把所有正在精修的量按 esd 的 3 倍为宽度随机偏移后重新精修（默认 8 次）。如果全部回到相同的残差，并且数值在 esd 范围内一致，说明极小值只有一个。如果有的次数停在更差的残差，说明附近存在另一个极小值；如果有的次数得到更好的残差，说明当前的解不是最优的（此时可以使用“将更好的解应用到主窗口”）。
+- **改变修正模型重新精修**：分别去掉一个正在使用的修正（择优取向、表面粗糙度、不对称性等），以及加上一个没有使用的修正，重新精修。在残差与当前模型无显著差异（或更好）的模型之间，给出结构参数（晶胞参数、坐标、位移参数、占有率、重量分数）变动多少。
+
+结果的解读：
+
+- 显示“依赖于修正的选择”的值，其变动远大于 esd。报告时请同时写明使用了哪些修正，并把变动的范围视为误差。
+- 显示“加上……后显著改善”的修正，请用深度自动搜索（7i）确认是否采用。
+- 如果去掉某个修正使残差显著变差，并且某个值随之大幅改变，说明该值依赖于这个修正。如果修正的原因并不明确（是否真的是表面粗糙度等），该值也同样不确定。
+
+对于附带的 PbSO4（实验室 X 射线）按标准流程精修后的状态，改变初始值的 8 次全部回到相同的解。但是加上不对称性修正后显著改善，晶胞参数 a 变动了 esd（0.00007 Å）的 15 倍（0.0011 Å）。加上表面粗糙度后残差几乎不变，Pb 的 U_iso 却变动了 esd 的 28 倍。
+
+主窗口的项目不会改变。命令行为 `kaisetsu-cli check sample.kaisetsu.json --record check.txt`。
 
 ## 8. 参数命名规则
 

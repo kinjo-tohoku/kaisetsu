@@ -46,6 +46,7 @@ from kaisetsu.gui.range_dialog import RangeDialog
 from kaisetsu.gui.residual_dialog import ResidualDialog
 from kaisetsu.gui.search_dialog import SearchDialog
 from kaisetsu.gui.sequence_dialog import SequenceDialog
+from kaisetsu.gui.stability_dialog import StabilityDialog
 from kaisetsu.gui.tof_dialog import TOFInstrumentDialog
 from kaisetsu.gui.wizard import StartWizard
 from kaisetsu.i18n import LANGUAGE_NAMES, current_language, set_language
@@ -165,6 +166,7 @@ def test_no_japanese_left_on_screen(
         SequenceDialog(win.project),
         SearchDialog(win.project, apply=lambda _p, _r: True),
         ProfileScanDialog(win.project),
+        StabilityDialog(win.project, apply=lambda _p: True),
         IsotopeDialog(["B", "La"], {}, win),
         RangeDialog(h, win),
         ResidualDialog(win.project),

@@ -69,7 +69,7 @@ class Move:
 
     kind: str
     """po, drop_po, extinction, asymmetry, roughness, roughness_b, absorption, polarization, hump,
-    background, fix, combo"""
+    background, fix, combo, drop(補正をやめて初期値に固定。結果の確かさの点検用)"""
     args: tuple[Any, ...] = ()
     title: str = ""
     """ログに出す名前(作ったときの表示の言語。key には使わない)"""
@@ -285,6 +285,71 @@ def _fix_moves(
     return out
 
 
+def _drop_variants(project: Project, free: set[str]) -> list[Move]:
+    """いま動かしている補正を 1 つずつやめる手(補正の変数を初期値に戻して固定する)。"""
+    out: list[Move] = []
+
+    def add(title: str, names: list[str]) -> None:
+        used = [n for n in names if n in free]
+        values: list[float] = []
+        for n in used:
+            p = project.params[n]
+            v = p.initial if p.initial is not None else p.neutral_value
+            if v is None:
+                return
+            values.append(float(v))
+        if used:
+            out.append(
+                Move(
+                    "drop",
+                    (tuple(used), tuple(values)),
+                    tr("{title} を使わない", title=title),
+                    tr("この補正が無いと、ほかの値がどれだけ変わるかを見る"),
+                )
+            )
+
+    for i, h in enumerate(project.histograms):
+        if f"h{i}:inst:sh_l" in free:
+            add(tr("非対称(軸発散 SH/L、h{hist})", hist=i), [f"h{i}:inst:sh_l"])
+        rough, rough_b = f"h{i}:sample:rough_a", f"h{i}:sample:rough_b"
+        if rough in free:
+            add(tr("表面粗さ(h{hist})", hist=i), [rough, rough_b])
+        if rough_b in free:
+            add(tr("表面粗さの角度依存 b(h{hist})", hist=i), [rough_b])
+        if f"h{i}:sample:mu_r" in free:
+            add(tr("吸収 μR(h{hist})", hist=i), [f"h{i}:sample:mu_r"])
+        if f"h{i}:inst:pol" in free:
+            add(tr("偏光(h{hist})", hist=i), [f"h{i}:inst:pol"])
+        for pname, pc in h.contributions.items():
+            if f"h{i}:{pname}:md_r" in free:
+                hkl = "".join(str(v) for v in pc.march_dollase_axis)
+                add(
+                    tr("選択配向 ({hkl})(h{hist} の {phase})", hkl=hkl, hist=i, phase=pname),
+                    [f"h{i}:{pname}:md_r"],
+                )
+            if f"h{i}:{pname}:ext" in free:
+                add(
+                    tr("消衰(Sabine、h{hist} の {phase})", hist=i, phase=pname),
+                    [f"h{i}:{pname}:ext"],
+                )
+    return out
+
+
+def correction_variants(project: Project, a: Assessment) -> list[Move]:
+    """補正モデルを変えた比べ方に使う手: 使っている補正をやめる手と、使っていない補正を足す手。
+
+    `propose` と違って、問題(負の U など)の有無によらず、当てはまる補正を全部出す。結果の確かさの
+    点検(`reliability.stability_check`)が、補正の選び方で構造の値がどれだけ変わるかを見るのに使う。
+    """
+    free = _free_names(project)
+    return (
+        _drop_variants(project, free)
+        + _instrument_moves(project, free, True)
+        + _po_moves(project, free)
+        + _background_moves(project, a)
+    )
+
+
 def propose(project: Project, a: Assessment) -> list[Move]:
     """今の状態と問題の一覧から、試す手の候補を出す(順番は試す順)。"""
     free = _free_names(project)
@@ -322,6 +387,13 @@ def apply_move(project: Project, move: Move) -> None:
         project.params[name].value = 1.0
         project.params.apply_all()
         project.fix(name)
+        return
+    if k == "drop":
+        names, values = args
+        for name, value in zip(names, values, strict=True):
+            project.params[name].value = float(value)
+        project.params.apply_all()
+        project.fix(*names)
         return
     if k == "extinction":
         i, pname = args

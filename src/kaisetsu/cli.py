@@ -9,6 +9,8 @@ GUI で作ったプロジェクトファイル(*.kaisetsu.json)を端末から�
                                                       じっくり自動探索
     kaisetsu scan     PROJECT NAME [--span 幅] [--points 数] [--jobs 数] [--csv ...]
                                                       値を固定して残りを精密化し直す(決まり具合)
+    kaisetsu check    PROJECT [--starts 回数] [--no-models] [--jobs 数] [--record ...]
+                                                      初期値・補正モデルを変えて解き直す(結果の確かさ)
     kaisetsu calc     PROJECT [--csv ...]            精密化せずに計算と R 因子だけ
     kaisetsu lattice  DATA... --cif CIF [--inst TEMPLATE | --preset NAME] [--csv ...]
     kaisetsu sequence PROJECT DATA... [--csv ...]    連続データ(温度・時間系列)の逐次精密化
@@ -342,6 +344,31 @@ def cmd_scan(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_check(args: argparse.Namespace) -> int:
+    from kaisetsu.io.project import load_project
+    from kaisetsu.refine.search import default_jobs, stability_check
+
+    project = load_project(Path(args.project))
+    try:
+        res = stability_check(
+            project,
+            starts=args.starts,
+            scale=args.scale,
+            seed=args.seed,
+            models=not args.no_models,
+            jobs=args.jobs if args.jobs > 0 else default_jobs(),
+            progress=None if args.quiet else (lambda s: print(s, flush=True)),
+        )
+    except ValueError as exc:
+        print(exc)
+        return 2
+    print(res.summary())
+    if args.record:
+        Path(args.record).write_text(res.record(), encoding="utf-8")
+        print(tr("点検の記録: {path}", path=args.record))
+    return 0
+
+
 def cmd_calc(args: argparse.Namespace) -> int:
     from kaisetsu.io.project import load_project
 
@@ -629,6 +656,36 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--csv", help=tr("値ごとの残差の表を書き出す CSV"))
     p.add_argument("-q", "--quiet", action="store_true", help=tr("経過を出さない"))
     p.set_defaults(func=cmd_scan)
+
+    p = sub.add_parser(
+        "check",
+        help=tr(
+            "結果の確かさを調べる: 初期値を変えた解き直しと、補正モデルを変えた解き直しで、"
+            "値がどれだけ動くかを出す"
+        ),
+    )
+    p.add_argument("project", help=tr("プロジェクトファイル(*.kaisetsu.json)"))
+    p.add_argument(
+        "--starts", type=int, default=8, help=tr("初期値を変えて解き直す回数(既定 8、0 ならしない)")
+    )
+    p.add_argument(
+        "--scale", type=float, default=3.0, help=tr("初期値をずらす幅(esd の何倍か。既定 3)")
+    )
+    p.add_argument("--seed", type=int, default=0, help=tr("乱数の種(同じ種なら同じ結果。既定 0)"))
+    p.add_argument(
+        "--no-models", action="store_true", help=tr("補正モデルを変えた解き直しをしない")
+    )
+    p.add_argument(
+        "--jobs",
+        type=int,
+        default=0,
+        help=tr("同時に精密化するプロセスの数(既定は計算機に合わせて決める。1 なら順に)"),
+    )
+    p.add_argument(
+        "--record", help=tr("点検の記録(解き直しの全部と値の動き)を書き出すテキストファイル")
+    )
+    p.add_argument("-q", "--quiet", action="store_true", help=tr("経過を出さない"))
+    p.set_defaults(func=cmd_check)
 
     p = sub.add_parser("calc", help=tr("精密化せずにパターンを計算して R 因子と診断を出す"))
     p.add_argument("project", help=tr("プロジェクトファイル(*.kaisetsu.json)"))
