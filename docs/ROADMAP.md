@@ -237,7 +237,9 @@ Python: `requires-python >= 3.12`。ローカル開発は 3.14(全依存が解�
   軸が直交する 4 ケースで GSAS-II の磁気 F² と丸めの範囲で一致。斜交軸は GSAS-II 5.7.4 の値が手計算と
   合わないので、手計算のテストと FullProf.2k 8.50 との比較で確かめた(単斜・六方を含む 10 ケースで
   相対 10⁻⁶、表の 97 イオンの係数も同じ。`validation/fullprof/`)。実測データは FullProf の例題の
-  CuF2(1 K、磁気の単位胞 2a × b × 2c)で、モーメントが FullProf 0.757(10) μB に対して 0.758(13) μB。
+  CuF2(1 K、磁気の単位胞 2a × b × 2c)で、モーメントが FullProf 0.757(10) μB に対して 0.758(13) μB、
+  Ho2BaNiO5(1.4 K、希土類 + 3d)で Ho が 9.005(58) に対して 9.019(42) μB(データは D1B 形式で、
+  `tools/d1b_to_xye.py` で直す)。
   記録: `docs/validation/magnetic_structure.md`。
   磁気形状因子の係数の表(Brown、97 イオン)は `scattering/tables/brown_magnetic.py`
   (`tools/gen_magnetic_form_factors.py` で periodictable から生成。GSAS-II が使った値と 1.4 × 10⁻³ 以内)。

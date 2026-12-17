@@ -30,6 +30,7 @@ uv run ruff check . ; uv run ruff format --check . ; uv run mypy
 uv run python validation/gsas2/run_gsas2.py   # GSAS-II で参照値を再生成(gsas2main が必要)
 uv run python validation/fullprof/magnetic_reference.py   # FullProf で磁気 F² の参照値を再生成
                               # (FullProf Suite が必要。場所は KAISETSU_FULLPROF_DIR)
+uv run python tools/d1b_to_xye.py in.dat out.xye   # ILL の D1B / D20 の古い形式を 3 列のテキストに直す
 ./packaging/build_windows.ps1 # PyInstaller + Inno Setup でインストーラと zip を作る(dist/)
 ```
 

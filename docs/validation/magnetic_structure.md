@@ -11,15 +11,19 @@
   `validation/reference/magnetic_structure_factors.json`、
   `uv run python validation/fullprof/magnetic_reference.py` →
   `validation/reference/magnetic_fullprof.json`、
-  `uv run python validation/fullprof/cuf2_refinement.py` → `validation/reference/cuf2_fullprof.json`
+  `uv run python validation/fullprof/cuf2_refinement.py` → `validation/reference/cuf2_fullprof.json`、
+  `uv run python validation/fullprof/ho2banio5_refinement.py` →
+  `validation/reference/ho2banio5_fullprof.json`
 - テスト: `tests/validation/test_gsas2_magnetic.py`、`tests/validation/test_fullprof_magnetic.py`、
-  `tests/validation/test_fullprof_cuf2.py`、`tests/unit/test_magnetic.py`、
+  `tests/validation/test_fullprof_cuf2.py`、`tests/validation/test_fullprof_ho2banio5.py`、
+  `tests/unit/test_magnetic.py`、
   `tests/integration/test_magnetic_recipe.py`、`tests/gui/test_magnetic_gui.py`
 
 要点: 磁気 F² は、FullProf と斜交軸(単斜・六方)を含む全ケースで 10⁻⁶ の相対精度で一致した(4 節)。
 GSAS-II 5.7.4 とは軸が直交するケースで一致し、斜交軸では GSAS-II だけが手計算・FullProf・kaisetsu と
-違う値を出した(3 節)。実測データ(CuF2、1 K)のモーメントは FullProf 0.757(10) μB に対して
-0.758(13) μB(5 節)。
+違う値を出した(3 節)。実測データのモーメントは、CuF2(1 K)で FullProf 0.757(10) μB に対して
+0.758(13) μB、Ho2BaNiO5(1.4 K)で Ho が 9.005(58) に対して 9.019(42) μB、Ni が 1.442(79) に
+対して 1.495(57) μB(5 節)。
 
 ## 1. 何を計算するか
 
@@ -143,7 +147,9 @@ FullProf Suite の mCIF_to_PCR(magCIF から PCR を作る道具)は、試した
 出したものを含む)で異常終了したので使っていない。FullProf が書き出す magCIF(磁気の単位胞に磁気原子を
 全部並べた P1 のもの)は kaisetsu で読める。
 
-## 5. 実測データ: CuF2(1 K、D1A)
+## 5. 実測データ
+
+### 5.1 CuF2(1 K、D1A)
 
 FullProf Suite の例題 cuf1k(CuF2、1 K、中性子の D1A、λ = 1.9845 Å)を、FullProf と kaisetsu で
 精密化して比べた(`validation/fullprof/cuf2_refinement.py`。データは FullProf Suite のものなので
@@ -177,6 +183,56 @@ kaisetsu は丸めた出発値(格子定数 3 桁、F の座標 2 桁、モー�
 モデルで 0 の a、c の向きの成分まで動かし、感度が無いために esd が ± 32 μB になった(モーメントの
 大きさの esd も 0.020 に膨らんだ)。磁気強度はモーメントの 2 次式で、0 の成分は動かし始めても強度が
 変わらない。標準の手順は、モデルで 0 の成分を動かさず、その理由をログに出すようにした。
+
+### 5.2 Ho2BaNiO5(1.4 K、D1B)
+
+希土類(Ho3+)と 3d(Ni2+)の両方が磁気秩序する例。FullProf Suite の例題 hobk3(λ = 2.524 Å、
+2θ 10〜90°、刻み 0.2° の 400 点。分解能の低いデータ)を FullProf と kaisetsu で精密化して比べた
+(`validation/fullprof/ho2banio5_refinement.py`)。データは古い ILL の D1B 形式(FullProf の
+INSTRM = 3)で、`tools/d1b_to_xye.py` で 2θ・強度・標準偏差に直した。変換した強度は FullProf が
+読んだ値と 400 点とも同じで、標準偏差 √y から計算した R_exp(0.81%)も FullProf と同じになる。
+
+伝播ベクトルは (1/2, 0, 1/2)、モーメントは ac 面内。FullProf は核の単位胞(I 格子)と伝播ベクトルで
+書き、kaisetsu は磁気の単位胞 2a × b × 2c と磁気空間群の操作 32 個で書いた。時間反転の割り当ては
+伝播ベクトルの規則から決めた: 核の格子の並進 T でモーメントに cos(2π k·T) が掛かるので、a・c・
+体心の並進は反並進になり、モーメント (mx, 0, mz) を保つために b 軸の 2 回軸と b に垂直な鏡映は
+時間反転を伴う(磁気点群 2′/m′)。
+
+まず、FullProf の精密化の結果の値を kaisetsu のモデルに入れて、反射ごとの強度を比べた。FullProf の
+計算強度 /(多重度 × ローレンツ因子 × kaisetsu の F²)は、強い反射 68 本(核 32 本、磁気 36 本。
+測定範囲の端にかかる 2 本を除く)で同じ定数になった(ずれは核で 0.02% 以内、磁気で 0.15% 以内)。
+核と磁気で同じ定数なので、モーメントの大きさの絶対値の扱いも同じ。
+
+精密化は、kaisetsu は丸めた出発値(Ho 8 μB、Ni 1 μB)から標準の手順を 1 回(U_iso は FullProf の
+全体の温度因子の値に固定)。
+
+| | FullProf | kaisetsu |
+|---|---|---|
+| Ho のモーメント、a の向き [μB] | 0.126 ± 0.060 | 0.145 ± 0.047 |
+| Ho のモーメント、c の向き [μB] | 9.004 ± 0.057 | 9.018 ± 0.042 |
+| Ho のモーメントの大きさ [μB] | 9.005 ± 0.058 | 9.019 ± 0.042 |
+| Ni のモーメント、a の向き [μB] | 0.618 ± 0.149 | 0.697 ± 0.096 |
+| Ni のモーメント、c の向き [μB] | −1.303 ± 0.048 | −1.323 ± 0.040 |
+| Ni のモーメントの大きさ [μB] | 1.442 ± 0.079 | 1.495 ± 0.057 |
+| Ho の z | 0.20271 ± 0.00049 | 0.20272 ± 0.00038 |
+| O1 の y | 0.24275 ± 0.00223 | 0.24218 ± 0.00154 |
+| O1 の z | 0.14917 ± 0.00075 | 0.14892 ± 0.00071 |
+| a [Å] | 3.75518 | 3.75547 |
+| b [Å] | 5.73270 | 5.73361 |
+| c [Å] | 11.27371 | 11.27443 |
+| β [°] | 90(固定) | 89.949 |
+| Rwp [%](背景を引かない) | 5.13 | 4.08 |
+
+モーメントも座標も、両方の標準不確かさを合わせた 1σ 以内で一致した。kaisetsu は β を動かしている
+(磁気空間群が単斜なので対称性では固定されない)。
+
+この例で分かったこと:
+
+- FullProf の例題の PCR の O1 と O1p は、2 回軸で結ばれる同じ位置を半分ずつの重みで 2 回書いた
+  もの。別々のサイトとして入れると酸素が 2 倍になり、核の反射の強度が合わなくなる(最初にこの
+  間違いをして、反射ごとの比較で気づいた)。
+- FullProf が書き出す P1 の magCIF は、この例(I 格子 + 伝播ベクトル)では半分の Ho が存在しない
+  位置にモーメント 0 で並んでいて、使えなかった(CuF2 の例では正しかった)。
 
 ## 6. そのほかに確かめたこと
 
@@ -233,12 +289,13 @@ f⁵ のイオン(Sm3+、Pu3+)は g = 2/7 でスピンと軌道のモーメン�
 
 ## 8. 範囲
 
-- 実測の磁気回折データで確かめたのは CuF2(1 K、D1A)の 1 例だけ(5 節)。
+- 実測の磁気回折データで確かめたのは CuF2 と Ho2BaNiO5 の 2 例(5 節)。どちらも伝播ベクトル
+  (1/2, 0, 1/2) の反強磁性で、磁気の単位胞に書き直して扱った。
 - 扱うのは、磁気の単位胞と磁気空間群の操作で書ける整合な磁気構造(magCIF)。伝播ベクトルを使う
   書き方(核の単位胞 + k)と非整合の磁気構造は扱わない。伝播ベクトルが 0 でない構造は、CuF2 の例の
   ように磁気の単位胞に書き直せば扱える。
 - 灰色群(常磁性)は磁気構造として読まない。
-- 反並進を含む群(IV 型)は、反体心の例の手計算と、CuF2(磁気の単位胞 2a × b × 2c)の実測データで
-  確かめた。GSAS-II とは比べていない。
+- 反並進を含む群(IV 型)は、反体心の例の手計算と、CuF2・Ho2BaNiO5(磁気の単位胞 2a × b × 2c)の
+  実測データで確かめた。GSAS-II とは比べていない。
 - 粉末のデータでは決まらないモーメントの向き(一軸性の結晶で主軸のまわりの向きなど)を、自動で
   見分けて固定することはしていない(決まらない組み合わせは、結果の注意に出る)。

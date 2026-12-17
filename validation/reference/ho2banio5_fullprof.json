@@ -1,0 +1,1099 @@
+{
+ "source": "FullProf Suite の例題 hobk3(Ho2BaNiO5、1.4 K、D1B)を fp2k で精密化した結果",
+ "fullprof_version": "Version 8.50 - Jun2026-ILL JRC",
+ "wavelength": 2.524,
+ "nuclear_cell": [
+  3.75518,
+  5.7327,
+  11.27371,
+  90.0,
+  90.0,
+  90.0
+ ],
+ "nuclear_cell_esd": [
+  0.00033,
+  0.00055,
+  0.00129,
+  0.0,
+  0.0,
+  0.0
+ ],
+ "overall_b": 0.44445,
+ "atoms": {
+  "BA": [
+   0.5,
+   0.5,
+   0.0
+  ],
+  "HO": [
+   0.5,
+   0.0,
+   0.20271
+  ],
+  "NI": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "O1": [
+   0.0,
+   0.24275,
+   0.14917
+  ],
+  "O1p": [
+   0.0,
+   0.24275,
+   -0.14917
+  ],
+  "O2": [
+   0.5,
+   0.0,
+   0.0
+  ]
+ },
+ "atoms_esd": {
+  "BA": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "HO": [
+   0.0,
+   0.0,
+   0.0004900000000000001
+  ],
+  "NI": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "O1": [
+   0.0,
+   0.00223,
+   0.00075
+  ],
+  "O1p": [
+   0.0,
+   0.00223,
+   0.00075
+  ],
+  "O2": [
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ "moments": {
+  "HO": [
+   0.126,
+   0.0,
+   9.004,
+   9.0053
+  ],
+  "NI": [
+   0.618,
+   0.0,
+   -1.303,
+   1.4421
+  ]
+ },
+ "moments_esd": {
+  "HO": [
+   0.06,
+   0.0,
+   0.057,
+   0.057600000000000005
+  ],
+  "NI": [
+   0.149,
+   0.0,
+   0.048,
+   0.07880000000000001
+  ]
+ },
+ "rp": 3.77,
+ "rwp": 5.13,
+ "rexp": 0.77,
+ "chi2": 43.9,
+ "reflections": [
+  {
+   "index": [
+    0.5,
+    0.0,
+    0.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 20.403,
+   "i_calc": 69870.6
+  },
+  {
+   "index": [
+    0.0,
+    0.0,
+    2.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 25.874,
+   "i_calc": 43.7
+  },
+  {
+   "index": [
+    -0.5,
+    0.0,
+    1.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 27.484,
+   "i_calc": 39301.3
+  },
+  {
+   "index": [
+    0.0,
+    -1.0,
+    1.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 28.596,
+   "i_calc": 10509.0
+  },
+  {
+   "index": [
+    0.0,
+    1.0,
+    1.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 28.596,
+   "i_calc": 10509.0
+  },
+  {
+   "index": [
+    0.5,
+    1.0,
+    -0.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 32.824,
+   "i_calc": 17506.2
+  },
+  {
+   "index": [
+    0.5,
+    -1.0,
+    -0.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 32.824,
+   "i_calc": 17506.2
+  },
+  {
+   "index": [
+    0.5,
+    -1.0,
+    1.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 37.794,
+   "i_calc": 36327.4
+  },
+  {
+   "index": [
+    0.5,
+    1.0,
+    1.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 37.794,
+   "i_calc": 36327.4
+  },
+  {
+   "index": [
+    0.5,
+    0.0,
+    2.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 38.104,
+   "i_calc": 78.7
+  },
+  {
+   "index": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 41.492,
+   "i_calc": 1410.9
+  },
+  {
+   "index": [
+    1.0,
+    0.0,
+    1.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 41.492,
+   "i_calc": 1410.9
+  },
+  {
+   "index": [
+    -0.5,
+    -1.0,
+    2.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 46.372,
+   "i_calc": 141.8
+  },
+  {
+   "index": [
+    -0.5,
+    1.0,
+    2.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 46.372,
+   "i_calc": 141.8
+  },
+  {
+   "index": [
+    0.0,
+    -1.0,
+    3.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 47.35,
+   "i_calc": 91.6
+  },
+  {
+   "index": [
+    0.0,
+    1.0,
+    3.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 47.35,
+   "i_calc": 91.6
+  },
+  {
+   "index": [
+    1.0,
+    -1.0,
+    0.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 47.375,
+   "i_calc": 451.4
+  },
+  {
+   "index": [
+    1.0,
+    1.0,
+    0.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 47.375,
+   "i_calc": 451.4
+  },
+  {
+   "index": [
+    -0.5,
+    0.0,
+    3.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 50.467,
+   "i_calc": 3992.0
+  },
+  {
+   "index": [
+    0.0,
+    2.0,
+    0.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 52.244,
+   "i_calc": 2597.5
+  },
+  {
+   "index": [
+    0.0,
+    0.0,
+    4.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 53.201,
+   "i_calc": 831.9
+  },
+  {
+   "index": [
+    -1.0,
+    -1.0,
+    2.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 54.764,
+   "i_calc": 6146.3
+  },
+  {
+   "index": [
+    -1.0,
+    1.0,
+    2.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 54.764,
+   "i_calc": 6146.3
+  },
+  {
+   "index": [
+    1.0,
+    -1.0,
+    2.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 54.764,
+   "i_calc": 6146.3
+  },
+  {
+   "index": [
+    1.0,
+    1.0,
+    2.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 54.764,
+   "i_calc": 6146.3
+  },
+  {
+   "index": [
+    0.5,
+    2.0,
+    0.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 56.663,
+   "i_calc": 8731.5
+  },
+  {
+   "index": [
+    0.5,
+    -2.0,
+    0.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 56.663,
+   "i_calc": 8731.5
+  },
+  {
+   "index": [
+    -1.0,
+    0.0,
+    3.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 56.732,
+   "i_calc": 1159.8
+  },
+  {
+   "index": [
+    1.0,
+    0.0,
+    3.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 56.732,
+   "i_calc": 1159.8
+  },
+  {
+   "index": [
+    0.5,
+    -1.0,
+    3.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 57.344,
+   "i_calc": 5015.6
+  },
+  {
+   "index": [
+    0.5,
+    1.0,
+    3.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 57.344,
+   "i_calc": 5015.6
+  },
+  {
+   "index": [
+    0.0,
+    -2.0,
+    2.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 59.199,
+   "i_calc": 2343.1
+  },
+  {
+   "index": [
+    0.0,
+    2.0,
+    2.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 59.199,
+   "i_calc": 2343.1
+  },
+  {
+   "index": [
+    -0.5,
+    -2.0,
+    1.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 60.037,
+   "i_calc": 12610.4
+  },
+  {
+   "index": [
+    -0.5,
+    2.0,
+    1.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 60.037,
+   "i_calc": 12610.4
+  },
+  {
+   "index": [
+    1.5,
+    0.0,
+    -0.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 60.955,
+   "i_calc": 7388.8
+  },
+  {
+   "index": [
+    0.5,
+    0.0,
+    4.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 64.149,
+   "i_calc": 197.7
+  },
+  {
+   "index": [
+    1.5,
+    0.0,
+    1.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 64.191,
+   "i_calc": 10632.5
+  },
+  {
+   "index": [
+    0.5,
+    -2.0,
+    2.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 66.472,
+   "i_calc": 17.0
+  },
+  {
+   "index": [
+    0.5,
+    2.0,
+    2.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 66.472,
+   "i_calc": 17.0
+  },
+  {
+   "index": [
+    1.5,
+    -1.0,
+    0.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 67.134,
+   "i_calc": 3989.6
+  },
+  {
+   "index": [
+    1.5,
+    1.0,
+    0.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 67.134,
+   "i_calc": 3989.6
+  },
+  {
+   "index": [
+    -1.0,
+    -2.0,
+    1.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 68.816,
+   "i_calc": 3054.7
+  },
+  {
+   "index": [
+    -1.0,
+    2.0,
+    1.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 68.816,
+   "i_calc": 3054.7
+  },
+  {
+   "index": [
+    1.0,
+    -2.0,
+    1.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 68.816,
+   "i_calc": 3054.7
+  },
+  {
+   "index": [
+    1.0,
+    2.0,
+    1.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 68.816,
+   "i_calc": 3054.7
+  },
+  {
+   "index": [
+    -0.5,
+    -1.0,
+    4.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 70.178,
+   "i_calc": 953.3
+  },
+  {
+   "index": [
+    -0.5,
+    1.0,
+    4.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 70.178,
+   "i_calc": 953.3
+  },
+  {
+   "index": [
+    -1.5,
+    -1.0,
+    1.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 70.218,
+   "i_calc": 11853.9
+  },
+  {
+   "index": [
+    -1.5,
+    1.0,
+    1.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 70.218,
+   "i_calc": 11853.9
+  },
+  {
+   "index": [
+    -1.5,
+    0.0,
+    2.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 70.42,
+   "i_calc": 0.0
+  },
+  {
+   "index": [
+    0.0,
+    -1.0,
+    5.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 73.947,
+   "i_calc": 5607.5
+  },
+  {
+   "index": [
+    0.0,
+    1.0,
+    5.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 73.947,
+   "i_calc": 5607.5
+  },
+  {
+   "index": [
+    -1.0,
+    -1.0,
+    4.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 73.966,
+   "i_calc": 57.2
+  },
+  {
+   "index": [
+    -1.0,
+    1.0,
+    4.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 73.966,
+   "i_calc": 57.2
+  },
+  {
+   "index": [
+    1.0,
+    -1.0,
+    4.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 73.966,
+   "i_calc": 57.2
+  },
+  {
+   "index": [
+    1.0,
+    1.0,
+    4.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 73.966,
+   "i_calc": 57.2
+  },
+  {
+   "index": [
+    -0.5,
+    -2.0,
+    3.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 75.592,
+   "i_calc": 6911.2
+  },
+  {
+   "index": [
+    -0.5,
+    2.0,
+    3.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 75.592,
+   "i_calc": 6911.2
+  },
+  {
+   "index": [
+    1.5,
+    -1.0,
+    2.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 76.22,
+   "i_calc": 112.5
+  },
+  {
+   "index": [
+    1.5,
+    1.0,
+    2.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 76.22,
+   "i_calc": 112.5
+  },
+  {
+   "index": [
+    0.0,
+    -2.0,
+    4.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 77.801,
+   "i_calc": 15381.8
+  },
+  {
+   "index": [
+    0.0,
+    2.0,
+    4.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 77.801,
+   "i_calc": 15381.8
+  },
+  {
+   "index": [
+    -0.5,
+    0.0,
+    5.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 79.315,
+   "i_calc": 383.1
+  },
+  {
+   "index": [
+    1.5,
+    0.0,
+    3.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 79.353,
+   "i_calc": 6792.1
+  },
+  {
+   "index": [
+    -1.0,
+    -2.0,
+    3.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 80.743,
+   "i_calc": 7881.2
+  },
+  {
+   "index": [
+    -1.0,
+    2.0,
+    3.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 80.743,
+   "i_calc": 7881.2
+  },
+  {
+   "index": [
+    1.0,
+    -2.0,
+    3.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 80.743,
+   "i_calc": 7881.2
+  },
+  {
+   "index": [
+    1.0,
+    2.0,
+    3.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 80.743,
+   "i_calc": 7881.2
+  },
+  {
+   "index": [
+    -1.0,
+    0.0,
+    5.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 81.514,
+   "i_calc": 2009.6
+  },
+  {
+   "index": [
+    1.0,
+    0.0,
+    5.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 81.514,
+   "i_calc": 2009.6
+  },
+  {
+   "index": [
+    0.0,
+    -3.0,
+    1.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 84.11,
+   "i_calc": 1267.9
+  },
+  {
+   "index": [
+    0.0,
+    3.0,
+    1.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 84.11,
+   "i_calc": 1267.9
+  },
+  {
+   "index": [
+    1.5,
+    2.0,
+    -0.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 84.388,
+   "i_calc": 3782.4
+  },
+  {
+   "index": [
+    1.5,
+    -2.0,
+    -0.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 84.388,
+   "i_calc": 3782.4
+  },
+  {
+   "index": [
+    0.0,
+    0.0,
+    6.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 84.389,
+   "i_calc": 12111.0
+  },
+  {
+   "index": [
+    2.0,
+    0.0,
+    0.0
+   ],
+   "magnetic": false,
+   "multiplicity": 2,
+   "two_theta": 84.465,
+   "i_calc": 24004.7
+  },
+  {
+   "index": [
+    0.5,
+    -1.0,
+    5.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 84.924,
+   "i_calc": 823.1
+  },
+  {
+   "index": [
+    0.5,
+    1.0,
+    5.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 84.924,
+   "i_calc": 823.1
+  },
+  {
+   "index": [
+    -1.5,
+    -1.0,
+    3.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 84.961,
+   "i_calc": 5214.0
+  },
+  {
+   "index": [
+    -1.5,
+    1.0,
+    3.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 84.961,
+   "i_calc": 5214.0
+  },
+  {
+   "index": [
+    0.5,
+    3.0,
+    -0.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 86.276,
+   "i_calc": 2522.6
+  },
+  {
+   "index": [
+    0.5,
+    -3.0,
+    -0.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 86.276,
+   "i_calc": 2522.6
+  },
+  {
+   "index": [
+    0.5,
+    -2.0,
+    4.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 87.23,
+   "i_calc": 834.1
+  },
+  {
+   "index": [
+    0.5,
+    2.0,
+    4.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 87.23,
+   "i_calc": 834.1
+  },
+  {
+   "index": [
+    1.5,
+    -2.0,
+    1.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 87.267,
+   "i_calc": 6194.1
+  },
+  {
+   "index": [
+    1.5,
+    2.0,
+    1.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 87.267,
+   "i_calc": 6194.1
+  },
+  {
+   "index": [
+    0.5,
+    -3.0,
+    1.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 89.15,
+   "i_calc": 7256.3
+  },
+  {
+   "index": [
+    0.5,
+    3.0,
+    1.5
+   ],
+   "magnetic": true,
+   "multiplicity": 2,
+   "two_theta": 89.15,
+   "i_calc": 7256.3
+  }
+ ]
+}
