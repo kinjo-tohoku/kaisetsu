@@ -135,6 +135,7 @@ CIF 的获取途径：COD（crystallography.net，免费）、ICSD（如果所�
 
 - “文件 → 保存项目”会把全部信息（数据、模型、参数、日志，以及上一次精修的提示所依据的记录）保存到 `.kaisetsu.json` 文件；重新打开后，“未收敛”等提示仍会显示。有未保存的更改时，窗口标题中会显示 `*`，关闭窗口或打开其他项目时会询问是否保存（“保存”/“不保存”/“取消”）。保存到无法写入的位置（只读、被 OneDrive 锁定）时会报错，请用“另存为…”保存到其他位置。
 - “将计算图谱导出为 CSV…”“将反射列表导出为 CSV…”和“将物相导出为 CIF（可用 VESTA 打开）…”可以把结果交给其他软件（Excel、VESTA 等）。显示 PDF 时，导出计算图谱会写出 G(r)。CSV 文件是带 BOM 的 UTF-8，可以直接用 Excel 打开。如果之前导出的 CSV 仍在 Excel 中打开，又用同一文件名导出，会提示无法写入；请先在 Excel 中关闭后重试，或换一个文件名导出。
+- “将结果导出为 pdCIF（结构、数据、计算值；用于投稿）…”用于论文投稿，或在其他软件中重现图。一个 CIF 中包含精修后的结构（晶胞参数、坐标、占有率、位移参数，带标准不确定度）、每个点的观测强度、权重、背景和计算强度、拟合范围和排除区域、各物相的重量分数、每个衍射峰的 hkl 和 F²，以及精修参数和约束的列表。可以由逐点的表重新计算 Rwp（未参与拟合的点权重为 0）。其中不包含化学式、Z 以及样品和测量的信息，投稿前请用 checkCIF 检查并补充。标准不确定度不包含残差的相关和对修正模型的依赖（可用 7j、7k 检查）。
 - “将图保存为图片（PNG/SVG）…”保存当前显示的图。SVG 可以在 Illustrator 或 Inkscape 中编辑。
 - 在“视图”菜单中可以显示或隐藏“结构”面板（物相的 3D 显示；拖动旋转，滚轮缩放）和“χ² 变化”面板（每次迭代的 χ²，各阶段之间以竖线分隔）。
 
@@ -236,6 +237,7 @@ Rietveld 精修之后，选择“精修 → MEM 电子密度 / 核密度…”�
 ```
 kaisetsu-cli refine   sample.kaisetsu.json                 按标准流程精修，保存为 sample_refined.kaisetsu.json
 kaisetsu-cli refine   sample.kaisetsu.json --csv out.csv --reflections refl.csv --cif out.cif
+kaisetsu-cli calc     sample.kaisetsu.json --pdcif result.cif       把结构、数据和计算值写成 pdCIF（投稿、重现图）
 kaisetsu-cli calc     sample.kaisetsu.json --unexplained peaks.csv   未归属峰列表（附 d 值）
 kaisetsu-cli refine   sample.kaisetsu.json --recipe current --cycles 20   只精修当前勾选的参数
 kaisetsu-cli search   sample.kaisetsu.json                 深度自动搜索（在标准流程之后尝试候选操作，只保留有效的）

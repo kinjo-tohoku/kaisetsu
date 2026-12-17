@@ -378,6 +378,15 @@ class MainWindow(QMainWindow):
         self.act_export_cif = self._add_action(
             m_file, tr("相を CIF に書き出す(VESTA で開けます)…"), self.export_cif
         )
+        self.act_export_pdcif = self._add_action(
+            m_file, tr("結果を pdCIF に書き出す(構造・データ・計算値。投稿用)…"), self.export_pdcif
+        )
+        self.act_export_pdcif.setToolTip(
+            tr(
+                "精密化した構造(標準不確かさ付き)、観測と計算のパターン、重み、除外領域、精密化の"
+                "条件と拘束を 1 つの CIF に書き出します。別のソフトで図と R 因子を再現できます"
+            )
+        )
         self._add_action(m_file, tr("図を画像で保存 (PNG/SVG)…"), self.export_plot_image)
         m_file.addSeparator()
         self._add_action(m_file, tr("終了(&X)"), self.close, QKeySequence.StandardKey.Quit)
@@ -918,6 +927,7 @@ class MainWindow(QMainWindow):
         blocked = (
             self.act_new, self.act_open, self.act_save, self.act_save_as,
             self.act_export_pattern, self.act_export_reflections, self.act_export_cif,
+            self.act_export_pdcif,
             self.act_load, self.act_add_phase, self.act_instrument, self.act_background,
             self.act_range, self.act_isotopes, self.act_phase, self.act_lattice, self.act_load_pdf,
             self.act_transform, self.act_wizard, self.act_sequence,
@@ -1149,6 +1159,22 @@ class MainWindow(QMainWindow):
         ph.sync()
         if self._write_export(title, path, lambda: write_structure(ph.structure, path)):
             self.log(tr("CIF を書き出しました: {path}", path=path))
+
+    def export_pdcif(self) -> None:
+        """結果を pdCIF(構造・パターン・計算値・精密化の条件)に書き出す。"""
+        title = tr("pdCIF に書き出す")
+        if not (self.project.phases and self.project.histograms):
+            QMessageBox.information(
+                self, title, tr("先に粉末データと相を読み込み、精密化をしてください")
+            )
+            return
+        path, _ = QFileDialog.getSaveFileName(self, title, self._last_dir(), _cif_filter())
+        if not path:
+            return
+        from kaisetsu.io.pdcif_export import write_pdcif
+
+        if self._write_export(title, path, lambda: write_pdcif(self.project, path)):
+            self.log(tr("pdCIF を書き出しました: {path}", path=path))
 
     def _write_export(self, title: str, path: str, write: Callable[[], object]) -> bool:
         """書き出す。書けなければ理由と対処を出して False(以前は例外の名前だけのエラーになった)。

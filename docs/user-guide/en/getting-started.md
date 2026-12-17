@@ -279,6 +279,15 @@ there). Excluded regions are saved in the project file.
   export writes G(r). The CSV files are UTF-8 with a BOM, so they open directly in Excel. If a CSV exported
   earlier is still open in Excel and you export under the same name, a message says the file cannot be
   written: close it in Excel and try again, or export under a different name.
+- "Export result as pdCIF (structure, data, calculated pattern; for publication)…" is for submitting a paper
+  or reproducing the plot in other software. One CIF holds the refined structure (lattice parameters,
+  coordinates, occupancies and displacement parameters with standard uncertainties), the observed intensity,
+  weight, background and calculated intensity of every point, the fitted range and the excluded regions, the
+  weight fractions of the phases, hkl and F² of every reflection, and the list of refined parameters and
+  constraints. Rwp can be recomputed from the point table (points that were not fitted have weight 0). The
+  chemical formula, Z and the information about the sample and the measurement are not included, so run
+  checkCIF and add them before submitting. The standard uncertainties do not include the correlation between
+  residuals or the dependence on the correction model (see 7j and 7k).
 - "Save plot as image (PNG/SVG)…" saves the current plot. SVG can be edited in Illustrator or Inkscape.
 - From the "View" menu you can show or hide the "Structure" panel (3D view of the phase; drag to rotate, wheel
   to zoom) and the "χ² history" panel (χ² at each iteration, with vertical lines between stages).
@@ -495,6 +504,7 @@ data sets overnight or to keep the analysis procedure in a script.
 ```
 kaisetsu-cli refine   sample.kaisetsu.json                 refine with the standard recipe, save as sample_refined.kaisetsu.json
 kaisetsu-cli refine   sample.kaisetsu.json --csv out.csv --reflections refl.csv --cif out.cif
+kaisetsu-cli calc     sample.kaisetsu.json --pdcif result.cif       structure, data and calculated pattern as pdCIF
 kaisetsu-cli calc     sample.kaisetsu.json --unexplained peaks.csv   list of unexplained peaks (with d-spacings)
 kaisetsu-cli refine   sample.kaisetsu.json --recipe current --cycles 20   only the currently ticked parameters
 kaisetsu-cli search   sample.kaisetsu.json                 thorough automatic search (try candidates after the standard recipe, keep those that help)

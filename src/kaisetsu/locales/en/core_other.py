@@ -329,4 +329,9 @@ T: dict[str, str] = {
     "乱数の種(同じ種なら同じ結果。既定 0)": "Random seed (the same seed gives the same result; default 0)",
     "補正モデルを変えた解き直しをしない": "Do not re-refine with changed correction models",
     "点検の記録(解き直しの全部と値の動き)を書き出すテキストファイル": "Text file for the check record (every re-refinement and the movement of the values)",
+    # ---- pdCIF の書き出し
+    "pdCIF: {path}": "pdCIF: {path}",
+    "粉末パターンが無いので、pdCIF は書き出しません": "There is no powder pattern, so the pdCIF is not written",
+    "結果を pdCIF に書く(構造と標準不確かさ、観測・計算のパターン、重み、精密化の条件。投稿や図の再現用)": "Write the result as pdCIF (structure with standard uncertainties, observed and calculated patterns, weights, refinement conditions; for publication or reproducing the plot)",
+    "pdCIF には粉末回折のヒストグラムと相が要ります": "A pdCIF needs a powder diffraction histogram and a phase",
 }
