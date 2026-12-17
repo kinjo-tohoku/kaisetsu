@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import numpy.typing as npt
 
+from kaisetsu.reflections.modulated import satellite_suffix
+
 if TYPE_CHECKING:
     from kaisetsu.refine.project import Project
 
@@ -73,9 +75,10 @@ def reflection_groups(
         for k in range(len(tbl.hkl)):
             if len(tbl.contributions[k]) == 0:
                 continue
-            refl.append(
-                (float(tbl.two_theta[k]), float(tbl.fwhm[k]), prefix + hkl_label(tbl.hkl[k]), t, k)
-            )
+            label = prefix + hkl_label(tbl.hkl[k])
+            if tbl.satellite is not None:
+                label += satellite_suffix(int(tbl.satellite[k])).replace(" ", "")
+            refl.append((float(tbl.two_theta[k]), float(tbl.fwhm[k]), label, t, k))
     refl.sort(key=lambda r: r[0])
     groups: list[tuple[str, float]] = []
     members: list[list[str]] = []

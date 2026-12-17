@@ -39,8 +39,8 @@ from kaisetsu.profile.fcj_batch import fcj_profile_batch
 from kaisetsu.profile.pseudo_voigt import tch_fwhm_eta
 from kaisetsu.profile.stephens import stephens_fwhm
 from kaisetsu.profile.texture import symmetrized_harmonics, texture_factor
-from kaisetsu.reflections.hkl import ReflectionList, generate_reflections
-from kaisetsu.reflections.structure_factor import powder_structure_factor_squared
+from kaisetsu.reflections.hkl import ReflectionList
+from kaisetsu.reflections.modulated import phase_powder_f2, phase_reflections
 from kaisetsu.scattering.xray import TableName
 
 FloatArray = npt.NDArray[np.float64]
@@ -229,6 +229,8 @@ class PeakTable:
     window_start: IntArray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
     window_stop: IntArray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
     contributions: list[FloatArray] = field(default_factory=list)
+    #: 変調構造の衛星反射の次数 m(散乱ベクトルは hkl + m q)。変調構造でなければ None
+    satellite: IntArray | None = None
 
     def windows(self) -> list[tuple[int, int]]:
         return [(int(a), int(b)) for a, b in zip(self.window_start, self.window_stop, strict=True)]
@@ -339,8 +341,10 @@ def calculate_pattern(
 
     for ph in phases:
         st = ph.structure
-        refl: ReflectionList = generate_reflections(
-            st.lattice, st.spacegroup, dmin, dmax, magnetic=rad.is_neutron and st.is_magnetic
+        # 変調構造なら衛星反射つきの一覧(位置は H + m q の d から。配向・異方的な広がりの
+        # 向きは主反射 H で代用する)
+        refl: ReflectionList = phase_reflections(
+            st, dmin, dmax, magnetic=rad.is_neutron and st.is_magnetic
         )
         yp = np.zeros_like(xa)
         if len(refl) == 0:
@@ -353,9 +357,10 @@ def calculate_pattern(
             )
         else:
             # Friedel 対の平均(非中心対称 + 異常分散で代表 1 本の |F|² と差が出る)
-            f2 = powder_structure_factor_squared(
+            f2 = phase_powder_f2(
                 st,
                 refl.hkl,
+                refl.satellite,
                 rad,
                 xray_table=xray_table,
                 anomalous=anomalous,
@@ -468,6 +473,7 @@ def calculate_pattern(
                     fwhm=fwhm,
                     fwhm_gauss=fg,
                     fwhm_lorentz=fl,
+                    satellite=refl.satellite,
                 )
         if table is not None:
             table.intensity_total = inten_total

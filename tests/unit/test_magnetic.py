@@ -665,7 +665,12 @@ def test_standard_recipe_refines_moments_only_when_there_are_any() -> None:
     assert "磁気モーメント" in names and names.index("磁気モーメント") < names.index("原子座標")
     recipe = standard_recipe("*", "h*")
     step = next(s for s in recipe.steps if s.name == "磁気モーメント")
-    assert step.optional and step.patterns == ("*:*:mx", "*:*:my", "*:*:mz")
+    assert step.optional and step.patterns == (
+        "*:*:mx",
+        "*:*:my",
+        "*:*:mz",
+        "*:*:m[xyz][cs][0-9]*",
+    )
     # 磁気構造の相が中性子のデータに入っているときだけ、段階として通る
     magnetic = _neutron_project(_afm((2.0, 0.0, 0.0), ion=TEST_ION))
     assert step in recipe.steps_for(magnetic)

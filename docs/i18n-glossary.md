@@ -64,6 +64,14 @@ kaisetsu の表示文字列(`kaisetsu.i18n.tr`)と利用者ガイドの訳語は
 | 時間反転 | time reversal | 时间反演 |
 | 磁気形状因子 | magnetic form factor | 磁形状因子 |
 | ランデの g 因子 | Landé g factor | 朗德 g 因子 |
+| 変調構造 / 非整合 / 整合 | modulated structure / incommensurate / commensurate | 调制结构 / 非公度 / 公度 |
+| 変調ベクトル | modulation vector | 调制矢量 |
+| 基本構造 | basic structure | 基本结构 |
+| 衛星反射 / 主反射 / 次数 | satellite reflection / main reflection / order | 卫星反射 / 主反射 / 级数 |
+| 高調波 | harmonic | 谐波 |
+| 超空間群 | superspace group | 超空间群 |
+| スピン密度波 / 電荷密度波 | spin density wave / charge density wave | 自旋密度波 / 电荷密度波 |
+| らせん / サイクロイド | helix / cycloid | 螺旋 / 摆线 |
 | 装置 / 試料 | instrument / sample | 仪器 / 样品 |
 | 放射線 / 波長 | radiation / wavelength | 辐射 / 波长 |
 | 実験室 X 線 / 放射光 / 中性子 | laboratory X-ray / synchrotron / neutron | 实验室 X 射线 / 同步辐射 / 中子 |

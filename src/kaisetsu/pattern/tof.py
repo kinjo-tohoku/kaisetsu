@@ -58,8 +58,7 @@ from kaisetsu.profile.corrections import cylinder_absorption_array
 from kaisetsu.profile.pseudo_voigt import SQRT8LN2, tch_fwhm_array
 from kaisetsu.profile.tof_batch import tof_profile_batch
 from kaisetsu.profile.tof_profile import tof_peak_fwhm
-from kaisetsu.reflections.hkl import generate_reflections
-from kaisetsu.reflections.structure_factor import powder_structure_factor_squared
+from kaisetsu.reflections.modulated import phase_powder_f2, phase_reflections
 from kaisetsu.scattering.radiation import Radiation
 
 FloatArray = npt.NDArray[np.float64]
@@ -402,9 +401,7 @@ def calculate_pattern_tof(
     n_window = 0
     for ph in phases:
         st = ph.structure
-        refl = generate_reflections(
-            st.lattice, st.spacegroup, dmin, dmax, magnetic=rad.is_neutron and st.is_magnetic
-        )
+        refl = phase_reflections(st, dmin, dmax, magnetic=rad.is_neutron and st.is_magnetic)
         yp = np.zeros_like(xa)
         if len(refl) == 0:
             y_phases.append(yp)
@@ -415,8 +412,8 @@ def calculate_pattern_tof(
                 [ph.f2_table.get((int(h), int(k), int(l)), ph.f2_default) for h, k, l in refl.hkl]
             )
         else:
-            f2 = powder_structure_factor_squared(
-                st, refl.hkl, rad, anomalous=anomalous, override=scattering_override
+            f2 = phase_powder_f2(
+                st, refl.hkl, refl.satellite, rad, anomalous=anomalous, override=scattering_override
             )
         d = refl.d
         pos = instrument.position(d)
@@ -498,6 +495,7 @@ def calculate_pattern_tof(
                 fwhm_gauss=np.sqrt(sig2) * 2.3548200450309493,
                 fwhm_lorentz=gam,
                 intensity_total=inten.copy(),
+                satellite=refl.satellite,
                 window_start=w_start,
                 window_stop=w_stop,
                 contributions=contrib,

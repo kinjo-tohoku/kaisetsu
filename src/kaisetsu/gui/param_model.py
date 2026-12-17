@@ -249,16 +249,19 @@ class ParameterFilter(QSortFilterProxyModel):
     def __init__(self, parent: Any = None) -> None:
         super().__init__(parent)
         self._pattern = "*"
+        self._patterns: tuple[str, ...] = ("*",)
         self._only_free = False
         self._scope = "all"
         self._phase_names: frozenset[str] = frozenset()
         self._show_advanced = False
 
     def set_pattern(self, pattern: str) -> None:
-        pattern = pattern.strip() or "*"
-        if "*" not in pattern and "?" not in pattern:
-            pattern = f"*{pattern}*"
-        self._pattern = pattern
+        # 「|」で区切ると、どれかに合うものを出す(例: 変調のパラメータ = q と Fourier 係数)
+        parts = [part.strip() for part in pattern.split("|") if part.strip()] or ["*"]
+        self._patterns = tuple(
+            part if ("*" in part or "?" in part) else f"*{part}*" for part in parts
+        )
+        self._pattern = "|".join(self._patterns)
         self._refilter()
 
     def set_only_free(self, flag: bool) -> None:
@@ -300,7 +303,7 @@ class ParameterFilter(QSortFilterProxyModel):
             is_phase = p.name.split(":", 1)[0] in self._phase_names
             if is_phase != (self._scope == "phase"):
                 return False
-        return fnmatch.fnmatchcase(p.name, self._pattern)
+        return any(fnmatch.fnmatchcase(p.name, pat) for pat in self._patterns)
 
     def _refilter(self) -> None:
         """Qt 6.10 以降の API があればそれを使う(invalidateFilter は非推奨)。"""

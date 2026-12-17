@@ -43,6 +43,7 @@ import numpy as np
 import numpy.typing as npt
 
 from kaisetsu.crystal.lattice import CrystalSystem, Lattice
+from kaisetsu.crystal.modulation import wave_constraint_projector
 from kaisetsu.crystal.structure import Structure
 from kaisetsu.i18n import tr
 from kaisetsu.pattern.calculator import PatternResult, PhaseContribution, calculate_pattern
@@ -63,6 +64,7 @@ from kaisetsu.profile.texture import basis_size, coefficient_names, texture_inde
 from kaisetsu.refine.constraints import (
     SymmetryConstraint,
     adp_constraint,
+    constraint_from_projector,
     lattice_constraint,
     lattice_parameter_names,
     moment_constraint,
@@ -232,6 +234,14 @@ def _mirror_parameter(ps: ParameterSet, master: str, dependent: str) -> None:
     else:
         ps.tie(dependent, [master], [1.0], 0.0)
     d.apply()
+
+
+def _pdf_refuses_modulation(phase: str) -> str:
+    return tr(
+        "変調構造の相 {phase} は PDF のデータと一緒には使えません"
+        "(PDF の計算は基本構造だけを見るので、変調が入りません)",
+        phase=phase,
+    )
 
 
 def _item_setter(arr: Any, k: int) -> Callable[[float], None]:
@@ -519,6 +529,8 @@ class ReflectionReport:
     r_bragg: float
     r_f: float
     observed: BoolArray = field(default_factory=lambda: np.zeros(0, dtype=bool))
+    #: 変調構造の衛星反射の次数 m(散乱ベクトルは hkl + m q)。変調構造でなければ None
+    satellite: npt.NDArray[np.int64] | None = None
 
     def rfactor_text(self) -> str:
         """「R_B = …%  R_F = …%」。値が無い(Le Bail / Pawley の相の R_F など)ときは「—」と書く。"""
@@ -575,6 +587,8 @@ class Project:
                     name=name,
                 )
             )
+        if structure.modulation is not None and self.pdf_datasets:
+            raise ValueError(_pdf_refuses_modulation(name))
         entry = PhaseEntry(name=name, structure=structure, le_bail=le_bail)
         entry._cell = structure.lattice.parameters.copy()
         self.phases[name] = entry
@@ -708,6 +722,9 @@ class Project:
         if radiation not in ("xray", "neutron"):
             raise ValueError(tr("radiation は xray か neutron です"))
         names = list(phases) if phases is not None else list(self.phases)
+        for n in names:
+            if n in self.phases and self.phases[n].structure.modulation is not None:
+                raise ValueError(_pdf_refuses_modulation(n))
         for n in names:
             if n not in self.phases:
                 raise KeyError(tr("相 {name!r} はプロジェクトにありません", name=n))
@@ -889,6 +906,86 @@ class Project:
             pc.sh_order = 0
             pc.sh_coefficients = None
         self.build_parameters()
+
+    def _modulation_summary(self, ph: PhaseEntry) -> list[str]:
+        """変調構造の相の要約の行: 変調ベクトルと、サイトごとの変調の振幅。"""
+        st = ph.structure
+        mod = st.modulation
+        if mod is None:
+            return []
+
+        def with_esd(name: str, digits: int) -> str:
+            p = self.params[name] if name in self.params else None
+            if p is None:
+                return "?"
+            text = f"{p.value:.{digits}f}"
+            return text if p.esd is None else f"{text} ± {p.esd:.{digits}f}"
+
+        def components(site: str, tags: str, digits: int, scale: FloatArray) -> str:
+            """Fourier 係数の 3 成分(パラメータ名の末尾 tags、例 'c1')を ± つきで並べる。"""
+            out = []
+            for axis, factor in zip("xyz", scale, strict=True):
+                name = f"{pre}:{site}:{tags[:-2]}{axis}{tags[-2:]}"
+                p = self.params[name] if name in self.params else None
+                if p is None:
+                    out.append("?")
+                    continue
+                text = f"{p.value * factor + 0.0:.{digits}f}"
+                if text.startswith("-") and float(text) == 0.0:
+                    text = text[1:]
+                if p.esd is not None and p.esd > 0:
+                    text += f" ± {p.esd * factor:.{digits}f}"
+                out.append(text)
+            return ", ".join(out)
+
+        pre = ph.name
+        lines = [
+            "  "
+            + tr(
+                "変調ベクトル q = ({qx}, {qy}, {qz})(逆格子の単位。周期 {period:.2f} Å、"
+                "衛星反射は {order} 次まで)",
+                qx=with_esd(f"{pre}:mod:qx", 5),
+                qy=with_esd(f"{pre}:mod:qy", 5),
+                qz=with_esd(f"{pre}:mod:qz", 5),
+                period=float(st.lattice.d_spacing(mod.q)),
+                order=mod.max_order,
+            )
+        ]
+        lat = st.lattice
+        lengths = np.array([lat.a, lat.b, lat.c])
+        for site in st.sites:
+            if site.displacement_cos is not None and site.displacement_sin is not None:
+                for n in range(1, len(site.displacement_cos) + 1):
+                    lines.append(
+                        "  "
+                        + tr(
+                            "{site} の位置の変調(第 {n} 高調波): 余弦 {cos} Å、正弦 {sin} Å"
+                            "(a, b, c の向きの成分)",
+                            site=site.label,
+                            n=n,
+                            cos=components(site.label, f"c{n}", 4, lengths),
+                            sin=components(site.label, f"s{n}", 4, lengths),
+                        )
+                    )
+            if site.moment_cos is not None and site.moment_sin is not None:
+                unit = lat.orthogonalization_matrix / lengths[None, :]
+                for n, (c, s) in enumerate(
+                    zip(site.moment_cos, site.moment_sin, strict=True), start=1
+                ):
+                    lines.append(
+                        "  "
+                        + tr(
+                            "{site} のモーメントの変調(第 {n} 高調波): 余弦 {cos} μB"
+                            "(大きさ {csize:.3f})、正弦 {sin} μB(大きさ {ssize:.3f})",
+                            site=site.label,
+                            n=n,
+                            cos=components(site.label, f"mc{n}", 3, np.ones(3)),
+                            sin=components(site.label, f"ms{n}", 3, np.ones(3)),
+                            csize=float(np.linalg.norm(unit @ c)),
+                            ssize=float(np.linalg.norm(unit @ s)),
+                        )
+                    )
+        return lines
 
     def moment_magnitudes(self, phase: str) -> dict[str, tuple[float, float | None]]:
         """相の磁性サイトごとの磁気モーメントの大きさ [μB] と標準不確かさ(サイト名 → (|m|, σ))。
@@ -1155,6 +1252,9 @@ class Project:
                 mc = moment_constraint(
                     st.spacegroup, site.position, site.moment, lattice=st.lattice
                 )
+                if st.modulation is not None and st.modulation.time_reversal_shift:
+                    # 時間反転と x4 の半周期の並進の組がある群: 平均のモーメントは 0
+                    mc = SymmetryConstraint((), {}, (0, 1, 2), np.zeros(3))
                 site.moment[:] = mc.symmetrized
                 ph.moment_constraints[site.label] = mc
                 for k, nm in enumerate(_MOMENT_NAMES):
@@ -1182,6 +1282,8 @@ class Project:
                         rel.coeffs,
                         rel.offset,
                     )
+        if st.modulation is not None:
+            self._build_modulation_params(ps, ph)
         # 混合サイト(同じ座標に複数の散乱種): 座標と変位パラメータは先頭の種と同じ値に保ち、
         # 占有率は和を保つ(最後の種を他に従属させる)
         for group in _shared_position_groups(st.sites):
@@ -2376,6 +2478,14 @@ class Project:
     ) -> None:
         """f2_tables の初期値(構造から、または一様)を作る。"""
         ph = self.phases[phase]
+        if ph.structure.modulation is not None:
+            raise ValueError(
+                tr(
+                    "変調構造の相 {phase} では Le Bail / Pawley を使えません"
+                    "(衛星反射の強度を主反射と別に持つ表がありません)",
+                    phase=phase,
+                )
+            )
         hists = range(len(self.histograms)) if hist is None else [hist]
         for i in hists:
             h = self.histograms[i]
@@ -2605,6 +2715,7 @@ class Project:
                 float("nan") if extracted else structure_rfactor(f2_obs[observed], tbl.f2[observed])
             ),
             observed=observed,
+            satellite=tbl.satellite,
         )
 
     def canonical(self, phase: str, hkl: npt.ArrayLike) -> npt.NDArray[np.int64]:
@@ -2979,6 +3090,109 @@ class Project:
             tag=tag,
         )
 
+    def _build_modulation_params(self, ps: ParameterSet, ph: PhaseEntry) -> None:
+        """変調構造の量: 変調ベクトル q(`相:mod:qx|qy|qz`)と、サイトの Fourier 係数。
+
+        変位の変調は `相:サイト:xc1|yc1|zc1|xs1|ys1|zs1`(分率座標。c = 余弦、s = 正弦、数字は
+        高調波の次数)、モーメントの変調は `相:サイト:mxc1|…|mzs1` [μB]。超空間群のサイト対称で
+        許されない成分は固定し、従属する成分は拘束する。
+        """
+        st = ph.structure
+        mod = st.modulation
+        assert mod is not None
+        pre = ph.name
+        lat = st.lattice
+        # q に有理数の成分(½ など)がある設定では、その成分は 0 でない値に固定される。
+        # 今の q を不変点として渡す(射影すると固定の成分が消える)
+        qc = constraint_from_projector(mod.allowed_q(st.spacegroup), mod.q, project_values=False)
+        mod.q[:] = qc.symmetrized
+        for k, axis in enumerate("xyz"):
+            p = Parameter(
+                f"{pre}:mod:q{axis}",
+                float(mod.q[k]),
+                min=-1.0,
+                max=1.0,
+                # 数値微分の刻み。衛星反射の位置が動く量がピーク幅よりずっと小さくなるようにする
+                # (1e-4 では前進差分の誤差が 2% あった)
+                step=1e-5,
+                setter=_item_setter(mod.q, k),
+                description=tr(
+                    "{phase} の変調ベクトル q の {axis}* 成分(逆格子の単位)",
+                    phase=pre,
+                    axis="abc"[k],
+                ),
+            )
+            if k in qc.fixed:
+                p.locked = True
+            ps.add(p)
+        for j, rel in qc.dependent.items():
+            ps.tie(
+                f"{pre}:mod:q{'xyz'[j]}",
+                [f"{pre}:mod:q{'xyz'[k]}" for k in rel.pivots],
+                rel.coeffs,
+                rel.offset,
+            )
+        lengths = np.array([lat.a, lat.b, lat.c])
+        scale = np.concatenate([lengths, lengths])
+        for site in st.sites:
+            spre = f"{pre}:{site.label}"
+            waves = (
+                ("", site.displacement_cos, site.displacement_sin, False),
+                ("m", site.moment_cos, site.moment_sin, True),
+            )
+            for prefix, cos, sin, magnetic in waves:
+                if cos is None or sin is None:
+                    continue
+                for n in range(1, len(cos) + 1):
+                    proj = wave_constraint_projector(
+                        st.spacegroup, mod, site.position, n, lattice=lat, magnetic=magnetic
+                    )
+                    if magnetic:
+                        # モーメントは結晶軸の向きの成分で持つ(射影は格子ベクトルの成分でのもの)
+                        proj = (scale[:, None] * proj) / scale[None, :]
+                    values = np.concatenate([cos[n - 1], sin[n - 1]])
+                    wc = constraint_from_projector(proj, values)
+                    # 射影の丸め誤差(1e-17 程度)を、許されない成分に残さない
+                    symmetric = np.where(np.abs(wc.symmetrized) < 1e-12, 0.0, wc.symmetrized)
+                    cos[n - 1] = symmetric[:3]
+                    sin[n - 1] = symmetric[3:]
+                    names = [f"{spre}:{prefix}{a}{f}{n}" for f in "cs" for a in "xyz"]
+                    for k, name in enumerate(names):
+                        row = cos[n - 1] if k < 3 else sin[n - 1]
+                        p = Parameter(
+                            name,
+                            float(row[k % 3]),
+                            min=-20.0 if magnetic else -0.5,
+                            max=20.0 if magnetic else 0.5,
+                            step=1e-3 if magnetic else 1e-4,
+                            setter=_item_setter(row, k % 3),
+                            unit="μB" if magnetic else "",
+                            description=(
+                                tr(
+                                    "{site} の磁気モーメントの変調: {wave} の振幅、{axis} 軸の"
+                                    "向きの成分(第 {n} 高調波)",
+                                    site=site.label,
+                                    wave="cos" if k < 3 else "sin",
+                                    axis="abc"[k % 3],
+                                    n=n,
+                                )
+                                if magnetic
+                                else tr(
+                                    "{site} の位置の変調: {wave} の振幅、{axis} 軸の成分"
+                                    "(分率座標。第 {n} 高調波)",
+                                    site=site.label,
+                                    wave="cos" if k < 3 else "sin",
+                                    axis="abc"[k % 3],
+                                    n=n,
+                                )
+                            ),
+                        )
+                        if k in wc.fixed:
+                            p.locked = True
+                        ps.add(p)
+                    for j, rel in wc.dependent.items():
+                        ps.tie(names[j], [names[k] for k in rel.pivots], rel.coeffs, rel.offset)
+
     def _linear_dependence(
         self, name: str, variables: dict[str, int], _seen: frozenset[str] = frozenset()
     ) -> dict[str, float]:
@@ -3075,6 +3289,8 @@ class Project:
                 for label, (value, esd) in self.moment_magnitudes(ph.name).items():
                     site = ph.structure.site(label)
                     assert site.moment is not None
+                    if site.has_moment_wave and not np.any(site.moment):
+                        continue  # 変調だけのモーメント(下の変調の行に出す)
                     comp = ", ".join(f"{v:.3f}" for v in site.moment)
                     size = f"{value:.3f}" if esd is None else f"{value:.3f} ± {esd:.3f}"
                     form = resolve_magnetic_ion(site.magnetic_ion) or site.magnetic_ion
@@ -3091,6 +3307,7 @@ class Project:
                             form=form,
                         )
                     )
+            lines += self._modulation_summary(ph)
         rf = self.rfactors() if (self.histograms or self.pdf_datasets) else {}
         for i, h in enumerate(self.histograms):
             lines.append(

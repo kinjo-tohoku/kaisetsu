@@ -15,6 +15,7 @@ import numpy.typing as npt
 
 from kaisetsu.crystal.atoms import AtomSite
 from kaisetsu.crystal.lattice import Lattice
+from kaisetsu.crystal.modulation import Modulation
 from kaisetsu.crystal.spacegroup import DISTANCE_TOL, SpaceGroup, _within_tolerance
 from kaisetsu.i18n import tr
 
@@ -75,6 +76,8 @@ class Structure:
         spacegroup: 空間群
         sites: 独立原子サイトのリスト
         name: 相の名前(表示用)
+        modulation: 変調構造(非整合構造を含む)の変調ベクトルと超空間の対称性。None なら
+            ふつうの(3 次元の周期の)構造。`kaisetsu.crystal.modulation`
     """
 
     def __init__(
@@ -83,11 +86,15 @@ class Structure:
         spacegroup: SpaceGroup,
         sites: Iterable[AtomSite],
         name: str = "",
+        modulation: Modulation | None = None,
     ) -> None:
         self.lattice = lattice
         self.spacegroup = spacegroup
         self.sites: list[AtomSite] = list(sites)
         self.name = name
+        self.modulation = modulation
+        if modulation is not None:
+            modulation.validate(spacegroup)
         labels = [s.label for s in self.sites]
         if len(set(labels)) != len(labels):
             raise ValueError(
@@ -306,7 +313,18 @@ class Structure:
         )
 
     def copy(self) -> Structure:
-        return Structure(self.lattice, self.spacegroup, [s.copy() for s in self.sites], self.name)
+        return Structure(
+            self.lattice,
+            self.spacegroup,
+            [s.copy() for s in self.sites],
+            self.name,
+            None if self.modulation is None else self.modulation.copy(),
+        )
+
+    @property
+    def is_modulated(self) -> bool:
+        """変調構造か(変調ベクトルを持つか)。"""
+        return self.modulation is not None
 
     def __repr__(self) -> str:
         return (

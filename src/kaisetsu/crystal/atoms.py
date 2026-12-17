@@ -75,6 +75,13 @@ class AtomSite:
             (magCIF の _atom_site_moment.crystalaxis_x, y, z と同じ)。None なら非磁性。
         magnetic_form: 磁気形状因子を引くイオンの名前(例 'Mn2+')。None なら species を使う。
         lande_g: ランデの g 因子(磁気形状因子の ⟨j2⟩ の項の重み。スピンだけなら 2)。
+        displacement_cos, displacement_sin: 変位の変調の Fourier 係数 (N, 3)(分率座標。N は高調波の
+            数)。位置は r̄ + Σ_n [cos_n cos(2π n x̄4) + sin_n sin(2π n x̄4)]、x̄4 = q·r̄ + t
+            (変調構造の CIF の _atom_site_displace_Fourier_param_cos / _sin と同じ)。
+            None なら変調なし。
+        moment_cos, moment_sin: 磁気モーメントの変調の Fourier 係数 (N, 3) [μB](結晶軸の向きの成分。
+            magCIF の _atom_site_moment_Fourier_param.cos / .sin と同じ)。モーメントは
+            moment + Σ_n [cos_n cos(2π n x̄4) + sin_n sin(2π n x̄4)]。
     """
 
     label: str
@@ -86,10 +93,19 @@ class AtomSite:
     moment: FloatArray | None = field(default=None)
     magnetic_form: str | None = None
     lande_g: float = 2.0
+    displacement_cos: FloatArray | None = field(default=None)
+    displacement_sin: FloatArray | None = field(default=None)
+    moment_cos: FloatArray | None = field(default=None)
+    moment_sin: FloatArray | None = field(default=None)
 
     def __post_init__(self) -> None:
         self.position = np.asarray(self.position, dtype=np.float64).reshape(3)
         self.species = normalize_species(self.species)
+        self._check_waves("displacement_cos", "displacement_sin")
+        self._check_waves("moment_cos", "moment_sin")
+        if self.moment_cos is not None and self.moment is None:
+            # 変調だけのモーメント(スピン密度波、らせん): 平均のモーメントは 0
+            self.moment = np.zeros(3)
         if self.moment is not None:
             self.moment = np.asarray(self.moment, dtype=np.float64).reshape(3)
             if not np.all(np.isfinite(self.moment)):
@@ -169,6 +185,37 @@ class AtomSite:
     def is_magnetic(self) -> bool:
         return self.moment is not None
 
+    def _check_waves(self, cos_name: str, sin_name: str) -> None:
+        """Fourier 係数の組を (N, 3) の配列にそろえる(片方だけなら、もう片方は 0)。"""
+        c, s = getattr(self, cos_name), getattr(self, sin_name)
+        if c is None and s is None:
+            return
+        given = [
+            None if v is None else np.atleast_2d(np.asarray(v, dtype=np.float64)) for v in (c, s)
+        ]
+        shape = next(a.shape for a in given if a is not None)
+        arrays: list[FloatArray] = [np.zeros(shape) if a is None else a for a in given]
+        ok = all(a.ndim == 2 and a.shape == shape and a.shape[1] == 3 for a in arrays)
+        if not ok or not all(np.all(np.isfinite(a)) for a in arrays):
+            raise ValueError(
+                tr(
+                    "{label}: 変調の Fourier 係数は「高調波の数 × 3」の数値にしてください",
+                    label=self.label,
+                )
+            )
+        setattr(self, cos_name, arrays[0])
+        setattr(self, sin_name, arrays[1])
+
+    @property
+    def has_displacement_wave(self) -> bool:
+        """変位の変調(Fourier 係数)を持つか。"""
+        return self.displacement_cos is not None
+
+    @property
+    def has_moment_wave(self) -> bool:
+        """磁気モーメントの変調(Fourier 係数)を持つか。"""
+        return self.moment_cos is not None
+
     @property
     def magnetic_ion(self) -> str:
         """磁気形状因子を引くイオンの名前(指定が無ければ散乱種)。"""
@@ -200,6 +247,10 @@ class AtomSite:
             out.u_aniso = self.u_aniso.copy()
         if self.moment is not None:
             out.moment = self.moment.copy()
+        for name in ("displacement_cos", "displacement_sin", "moment_cos", "moment_sin"):
+            value = getattr(self, name)
+            if value is not None:
+                setattr(out, name, value.copy())
         return out
 
     def __repr__(self) -> str:

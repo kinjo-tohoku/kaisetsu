@@ -38,10 +38,14 @@ class ReflectionList:
     hkl: IntArray
     d: FloatArray
     multiplicity: IntArray
+    #: 変調構造の衛星反射の次数 m(散乱ベクトルは hkl + m q。主反射は 0)。変調構造でなければ None
+    satellite: IntArray | None = None
 
     def __post_init__(self) -> None:
         n = len(self.hkl)
         if self.d.shape != (n,) or self.multiplicity.shape != (n,):
+            raise ValueError(tr("hkl, d, multiplicity の長さが一致しません"))
+        if self.satellite is not None and self.satellite.shape != (n,):
             raise ValueError(tr("hkl, d, multiplicity の長さが一致しません"))
 
     def __len__(self) -> int:

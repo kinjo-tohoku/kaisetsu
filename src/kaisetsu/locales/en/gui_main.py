@@ -224,4 +224,13 @@ T: dict[str, str] = {
     "磁気構造の相(magCIF から読み込んだ相)の、磁気形状因子のイオン(価数)とランデの g 因子を選びます": "Choose the ion (valence) for the magnetic form factor and the Landé g factor of a magnetic phase (a phase read from a magCIF)",
     "相 {name} の磁気形状因子を変えました: {what}": "Changed the magnetic form factors of phase {name}: {what}",
     "相 {name} には磁気モーメントがありません。磁気構造は、磁気対称操作とモーメントの書かれた magCIF(.mcif)を「CIF から相を追加」で読み込むと使えます": "Phase {name} has no magnetic moments. To use a magnetic structure, read a magCIF (.mcif) that contains the magnetic symmetry operations and the moments with “Add phase from CIF”",
+    # 変調構造(非整合)
+    "{sg}、変調 q = ({q})": "{sg}, modulation q = ({q})",
+    "変調": "Modulation",
+    "衛星反射の次数…": "Satellite order…",
+    "衛星反射の次数": "Satellite order",
+    "変調構造(非整合構造)の相で、計算に入れる衛星反射の次数の上限を変えます(1 なら (h k l) ± q まで、2 なら ± 2q まで)": "Changes the highest order of satellite reflections included in the calculation for a modulated (incommensurate) phase (1: up to (h k l) ± q; 2: up to ± 2q)",
+    "変調構造の相がありません。変調構造は、変調ベクトルと超空間の対称操作の書かれた CIF を「CIF から相を追加」で読み込むと使えます": "There is no modulated phase. To use a modulated structure, read a CIF that contains the modulation vector and the superspace symmetry operations with “Add phase from CIF”",
+    "相 {name} の衛星反射を {order} 次まで計算します": "Satellite reflections of phase {name} are now calculated up to order {order}",
+    "相 {name} で計算に入れる衛星反射の次数の上限": "Highest satellite order included in the calculation for phase {name}",
 }

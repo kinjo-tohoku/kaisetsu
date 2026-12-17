@@ -29,6 +29,12 @@ import numpy.typing as npt
 
 from kaisetsu.crystal.atoms import AtomSite, normalize_species
 from kaisetsu.crystal.lattice import Lattice
+from kaisetsu.crystal.modulation import (
+    Modulation,
+    n_harmonics_of,
+    superspace_group,
+    superspace_triplets,
+)
 from kaisetsu.crystal.spacegroup import SpaceGroup
 from kaisetsu.crystal.structure import Structure
 from kaisetsu.i18n import tr
@@ -120,7 +126,15 @@ def read_structure(
     formula_value = cif_block.find_value("_chemical_formula_sum")
     formula = _formula_counts(gemmi.cif.as_string(formula_value)) if formula_value else {}
     magnetic = _magnetic_spacegroup(cif_block, notes)
-    if magnetic is not None:
+    modulated = _modulated_spacegroup(cif_block, notes)
+    modulation: Modulation | None = None
+    if modulated is not None:
+        # 変調構造(msCIF、変調のある magCIF): 超空間の対称操作と、サイトの変調の Fourier 係数
+        spacegroup, modulation = modulated
+        if _first_values(cif_block, _MOMENT_LABEL_TAGS):
+            _read_moments(cif_block, sites, notes)
+        _read_modulation_waves(cif_block, sites, modulation, notes)
+    elif magnetic is not None:
         # magCIF: 磁気の単位胞と磁気対称操作(時間反転つき)。原子の位置には時間反転を無視した
         # 操作が効くので、核の構造もこの操作で展開する
         spacegroup = magnetic
@@ -154,7 +168,7 @@ def read_structure(
         # 組成式を名前にする。番号のままだと、相の名前もパラメータ名も「1000055:La:uiso」になる
         if _looks_like_id(name) and formula:
             name = _formula_name(formula)
-    structure = Structure(lattice, spacegroup, sites, name=name)
+    structure = Structure(lattice, spacegroup, sites, name=name, modulation=modulation)
     _check_overlapping_images(structure, notes)
     return structure
 
@@ -610,6 +624,229 @@ _MOMENT_AXIS_TAGS = (
     "_atom_site_moment.crystalaxis_m{axis}",
     "_atom_site_moment_crystalaxis_m{axis}",
 )
+
+
+#: 変調構造(msCIF と、変調のある magCIF)のタグ。新旧の書き方を順に探す
+_MODULATION_DIMENSION_TAGS = ("_cell_modulation_dimension", "_cell.modulation_dimension")
+_WAVE_VECTOR_TAGS = ("_cell_wave_vector_{axis}", "_cell_wave_vector.{axis}")
+_SSG_OPERATION_TAGS = (
+    "_space_group_symop_magn_ssg_operation.algebraic",
+    "_space_group_symop.magn_ssg_operation_algebraic",
+    "_space_group_symop_magn_ssg_operation_algebraic",
+    "_space_group_symop_ssg_operation_algebraic",
+    "_space_group_symop_ssg.operation_algebraic",
+)
+_SSG_CENTERING_TAGS = (
+    "_space_group_symop_magn_ssg_centering.algebraic",
+    "_space_group_symop.magn_ssg_centering_algebraic",
+    "_space_group_symop_magn_ssg_centering_algebraic",
+)
+_SSG_NAME_TAGS = (
+    "_space_group_magn.ssg_name",
+    "_space_group.magn_ssg_name",
+    "_space_group.magn_ssg_name_BNS",
+    "_space_group_ssg_name",
+    "_space_group_ssg_name_WJJ",
+)
+_FOURIER_WAVE_ID_TAGS = (
+    "_atom_site_Fourier_wave_vector_seq_id",
+    "_atom_site_Fourier_wave_vector.seq_id",
+)
+_FOURIER_WAVE_COEFF_TAGS = (
+    "_atom_site_Fourier_wave_vector_q1_coeff",
+    "_atom_site_Fourier_wave_vector.q1_coeff",
+    "_jana_atom_site_fourier_wave_vector_q1_coeff",
+)
+_FOURIER_WAVE_AXIS_TAGS = (
+    "_atom_site_Fourier_wave_vector_{axis}",
+    "_atom_site_Fourier_wave_vector.{axis}",
+)
+#: サイトの変調の表のタグの頭(変位、モーメント)。{sep} は "_" か "."
+_DISPLACE_FOURIER = "_atom_site_displace_Fourier"
+_MOMENT_FOURIER = "_atom_site_moment_Fourier"
+#: 読まない変調(あれば知らせる): 占有率、変位パラメータ、のこぎり波・矩形波
+_UNSUPPORTED_MODULATION_TAGS = (
+    ("_atom_site_occ_Fourier_atom_site_label", "占有率の変調"),
+    ("_atom_site_occ_special_func_atom_site_label", "占有率の矩形波(crenel)"),
+    ("_atom_site_U_Fourier_atom_site_label", "変位パラメータの変調"),
+    ("_atom_site_displace_special_func_atom_site_label", "変位ののこぎり波"),
+)
+
+
+def _modulated_spacegroup(
+    block: gemmi.cif.Block, notes: _Notes
+) -> tuple[SpaceGroup, Modulation] | None:
+    """変調ベクトルと超空間の対称操作から、基本構造の空間群と変調を作る。
+
+    変調構造でなければ None。
+    """
+    columns = [
+        _first_values(block, tuple(t.format(axis=axis) for t in _WAVE_VECTOR_TAGS))
+        for axis in "xyz"
+    ]
+    if not any(columns):
+        return None
+    dimension = _first_values(block, _MODULATION_DIMENSION_TAGS)
+    n_vectors = max(len(c) for c in columns)
+    declared = _as_int(dimension[0]) if dimension else None
+    if n_vectors != 1 or (declared is not None and declared != 1):
+        raise ValueError(
+            tr(
+                "CIF {name}: 変調ベクトルが {n} 本ある構造は読めません(1 本の変調だけ扱えます)",
+                name=notes.fname,
+                n=max(n_vectors, declared or 0),
+            )
+        )
+    if any(len(c) != 1 for c in columns):
+        raise ValueError(tr("CIF {name}: 変調ベクトルの成分が読めません", name=notes.fname))
+    q = np.array([gemmi.cif.as_number(c[0]) for c in columns], dtype=np.float64)
+    if not np.all(np.isfinite(q)):
+        raise ValueError(tr("CIF {name}: 変調ベクトルの成分が読めません", name=notes.fname))
+    operations = _first_values(block, _SSG_OPERATION_TAGS)
+    if not operations:
+        notes.warn(
+            tr(
+                "変調ベクトルはありますが、超空間の対称操作"
+                "(_space_group_symop_ssg_operation_algebraic など)が書かれていないので、"
+                "変調構造としては読みませんでした(基本構造だけを読みました)"
+            )
+        )
+        return None
+    centerings = _first_values(block, _SSG_CENTERING_TAGS)
+    names = _first_values(block, _SSG_NAME_TAGS)
+    name = names[0].strip() if names and names[0].strip() not in ("?", ".") else ""
+    try:
+        return superspace_group(operations, q, centerings=centerings, name=name)
+    except ValueError as exc:
+        raise ValueError(tr("CIF {name}: {message}", name=notes.fname, message=exc)) from exc
+
+
+def _harmonic_numbers(block: gemmi.cif.Block, q: FloatArray) -> dict[str, int]:
+    """Fourier の波数ベクトルの番号(_atom_site_Fourier_wave_vector_seq_id)→ 高調波の次数 n。
+
+    波数ベクトルは n q。q1_coeff の列があればそれを、無ければ成分を q と比べて決める。
+    表が無いファイルでは番号そのものを次数とみなす(呼び出し側)。
+    """
+    ids = [v.strip() for v in _first_values(block, _FOURIER_WAVE_ID_TAGS)]
+    if not ids:
+        return {}
+    out: dict[str, int] = {}
+    coeffs = _first_values(block, _FOURIER_WAVE_COEFF_TAGS)
+    if len(coeffs) == len(ids):
+        for seq, text in zip(ids, coeffs, strict=True):
+            n = _as_int(text)
+            if n is not None and n >= 1:
+                out[seq] = n
+        return out
+    comps = [
+        _first_values(block, tuple(t.format(axis=axis) for t in _FOURIER_WAVE_AXIS_TAGS))
+        for axis in "xyz"
+    ]
+    if all(len(c) == len(ids) for c in comps):
+        k = int(np.argmax(np.abs(q)))
+        for row, seq in enumerate(ids):
+            vec = np.array([gemmi.cif.as_number(c[row]) for c in comps], dtype=np.float64)
+            if not np.all(np.isfinite(vec)):
+                continue
+            n = round(float(vec[k] / q[k]))
+            if n >= 1 and np.allclose(vec, n * q, atol=1e-4):
+                out[seq] = n
+    return out
+
+
+def _fourier_table(
+    block: gemmi.cif.Block, prefix: str, harmonics: dict[str, int], notes: _Notes, what: str
+) -> dict[str, tuple[FloatArray, FloatArray]]:
+    """サイトの変調の表(ラベル、軸 x/y/z、波数の番号、余弦と正弦の係数)を読む。
+
+    戻り値はラベル → (余弦 (N, 3), 正弦 (N, 3))。変調は Σ_n [cos の係数 cos(2π n x4) +
+    sin の係数 sin(2π n x4)]、x4 = q·r(msCIF / magCIF の約束)。
+    """
+
+    def column(item: str, param: bool = False) -> list[str]:
+        head = f"{prefix}_param" if param else prefix
+        return _first_values(block, (f"{head}.{item}", f"{head}_{item}"))
+
+    labels = column("atom_site_label")
+    if not labels:
+        return {}
+    axes, seqs = column("axis"), column("wave_vector_seq_id")
+    cos, sin = column("cos", param=True), column("sin", param=True)
+    if not (len(axes) == len(seqs) == len(cos) == len(sin) == len(labels)):
+        notes.warn(
+            tr(
+                "{what}の表は、余弦と正弦の係数(…_param_cos、…_param_sin)が同じ表に並んだもの"
+                "だけ読めます。このファイルの{what}は読みませんでした",
+                what=what,
+            )
+        )
+        return {}
+    rows: dict[str, dict[int, tuple[FloatArray, FloatArray]]] = {}
+    skipped = False
+    for label, axis, seq, c_text, s_text in zip(labels, axes, seqs, cos, sin, strict=True):
+        k = "xyz".find(axis.strip().lower())
+        n = harmonics.get(seq.strip()) if harmonics else _as_int(seq)
+        if k < 0 or len(axis.strip()) != 1 or n is None or n < 1:
+            skipped = True
+            continue
+        per_site = rows.setdefault(label.strip(), {})
+        c_row, s_row = per_site.setdefault(n, (np.zeros(3), np.zeros(3)))
+        c_val, s_val = gemmi.cif.as_number(c_text), gemmi.cif.as_number(s_text)
+        c_row[k] = c_val if math.isfinite(c_val) else 0.0
+        s_row[k] = s_val if math.isfinite(s_val) else 0.0
+    if skipped:
+        notes.warn(
+            tr(
+                "{what}の表に、読めない行がありました(軸は結晶軸の x, y, z、波数は変調ベクトルの"
+                "整数倍のものだけ読めます)",
+                what=what,
+            )
+        )
+    out: dict[str, tuple[FloatArray, FloatArray]] = {}
+    for label, per_site in rows.items():
+        n_max = max(per_site)
+        c_all, s_all = np.zeros((n_max, 3)), np.zeros((n_max, 3))
+        for n, (c_row, s_row) in per_site.items():
+            c_all[n - 1], s_all[n - 1] = c_row, s_row
+        if np.any(c_all) or np.any(s_all):
+            out[label] = (c_all, s_all)
+    return out
+
+
+def _read_modulation_waves(
+    block: gemmi.cif.Block, sites: list[AtomSite], modulation: Modulation, notes: _Notes
+) -> None:
+    """サイトの変位の変調とモーメントの変調(Fourier 係数)を読んでサイトに入れる。"""
+    harmonics = _harmonic_numbers(block, modulation.q)
+    by_label = {s.label: s for s in sites}
+    displace = _fourier_table(block, _DISPLACE_FOURIER, harmonics, notes, tr("位置の変調"))
+    moment = _fourier_table(block, _MOMENT_FOURIER, harmonics, notes, tr("モーメントの変調"))
+    newly_magnetic: list[AtomSite] = []
+    for table, magnetic in ((displace, False), (moment, True)):
+        for label, (c_all, s_all) in table.items():
+            site = by_label.get(label)
+            if site is None:
+                notes.warn(tr("変調の表のサイト {label} が原子の表にありません", label=label))
+                continue
+            if magnetic:
+                site.moment_cos, site.moment_sin = c_all, s_all
+                if site.moment is None:
+                    site.moment = np.zeros(3)
+                    newly_magnetic.append(site)
+            else:
+                site.displacement_cos, site.displacement_sin = c_all, s_all
+    if newly_magnetic:
+        _choose_magnetic_forms(newly_magnetic, notes)
+    for tag, what in _UNSUPPORTED_MODULATION_TAGS:
+        if _first_values(block, (tag, tag.replace("_atom_site_label", ".atom_site_label"))):
+            notes.warn(tr("{what}は読みません(位置とモーメントの変調だけ読みます)", what=tr(what)))
+    modulation.max_order = max(
+        1, max((len(c) for c, _ in [*displace.values(), *moment.values()]), default=1)
+    )
+    if not displace and not moment:
+        notes.warn(
+            tr("変調ベクトルと超空間の対称操作はありますが、変調の表(Fourier 係数)がありません")
+        )
 
 
 def _first_values(block: gemmi.cif.Block, tags: tuple[str, ...]) -> list[str]:
@@ -1178,7 +1415,11 @@ def write_structure(structure: Structure, path: str | Path) -> None:
     """結晶構造を簡易な CIF に書き出す(対称操作・原子・ADP を含む)。
 
     磁気モーメントのある構造は magCIF の形(磁気対称操作と時間反転、モーメントの表)で書く。
+    変調構造は超空間の対称操作と Fourier 係数の表を付けて書く(msCIF、磁気なら magCIF のタグ)。
     """
+    if structure.modulation is not None:
+        _write_modulated_structure(structure, path)
+        return
     if structure.is_magnetic or structure.spacegroup.has_time_reversal:
         _write_magnetic_structure(structure, path)
         return
@@ -1308,6 +1549,150 @@ def _write_magnetic_structure(structure: Structure, path: str | Path) -> None:
         for s in magnetic:
             assert s.moment is not None
             lines.append(s.label + " " + " ".join(f"{v:.5f}" for v in s.moment))
+    Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _write_modulated_structure(structure: Structure, path: str | Path) -> None:
+    """変調構造を CIF に書く(変調ベクトル、超空間の全操作、基本構造の原子、Fourier 係数)。
+
+    変調は Σ_n [cos の係数 cos(2π n x4) + sin の係数 sin(2π n x4)]、x4 = q·r。変位は分率座標、
+    モーメントは結晶軸の向きの成分 [μB]。
+    """
+    lat = structure.lattice
+    sg = structure.spacegroup
+    mod = structure.modulation
+    assert mod is not None
+    quote = gemmi.cif.quote
+    magnetic = structure.is_magnetic or sg.has_time_reversal or mod.time_reversal_shift
+    lines = [
+        f"data_{_safe_name(structure.name).strip('_') or 'phase'}",
+        f"_pd_phase_name {quote(structure.name or 'phase')}",
+    ]
+    if magnetic and sg.magnetic_name:
+        lines.append(f"_space_group_magn.ssg_name {quote(sg.magnetic_name)}")
+    lines += [
+        f"_cell_length_a {lat.a:.6f}",
+        f"_cell_length_b {lat.b:.6f}",
+        f"_cell_length_c {lat.c:.6f}",
+        f"_cell_angle_alpha {lat.alpha:.5f}",
+        f"_cell_angle_beta {lat.beta:.5f}",
+        f"_cell_angle_gamma {lat.gamma:.5f}",
+        f"_cell_volume {lat.volume:.4f}",
+        "_cell_modulation_dimension 1",
+        "loop_",
+        "_cell_wave_vector_seq_id",
+        "_cell_wave_vector_x",
+        "_cell_wave_vector_y",
+        "_cell_wave_vector_z",
+        "1 " + " ".join(f"{v:.6f}" for v in mod.q),
+        "loop_",
+    ]
+    if magnetic:
+        lines += [
+            "_space_group_symop_magn_ssg_operation.id",
+            "_space_group_symop_magn_ssg_operation.algebraic",
+        ]
+    else:
+        lines += ["_space_group_symop_ssg_id", "_space_group_symop_ssg_operation_algebraic"]
+    lines += [
+        f"{i} {text}"
+        for i, text in enumerate(superspace_triplets(sg, mod, magnetic=magnetic), start=1)
+    ]
+    if magnetic:
+        lines += [
+            "loop_",
+            "_space_group_symop_magn_ssg_centering.id",
+            "_space_group_symop_magn_ssg_centering.algebraic",
+            "1 x1,x2,x3,x4,+1",
+        ]
+    lines += [
+        "loop_",
+        "_atom_site_label",
+        "_atom_site_type_symbol",
+        "_atom_site_fract_x",
+        "_atom_site_fract_y",
+        "_atom_site_fract_z",
+        "_atom_site_occupancy",
+        "_atom_site_adp_type",
+        "_atom_site_U_iso_or_equiv",
+    ]
+    for s in structure.sites:
+        x, y, z = s.position
+        adp = "Uani" if s.is_anisotropic else "Uiso"
+        u = _u_equiv(s, lat) if s.is_anisotropic else s.u_iso
+        lines.append(
+            f"{s.label} {s.species} {x:.6f} {y:.6f} {z:.6f} {s.occupancy:.4f} {adp} {u:.5f}"
+        )
+    aniso_sites = [s for s in structure.sites if s.is_anisotropic]
+    if aniso_sites:
+        lines += ["loop_", "_atom_site_aniso_label"]
+        lines += [f"_atom_site_aniso_U_{ij}" for ij in ("11", "22", "33", "12", "13", "23")]
+        for s in aniso_sites:
+            assert s.u_aniso is not None
+            lines.append(s.label + " " + " ".join(f"{v:.5f}" for v in s.u_aniso))
+    n_harmonics = n_harmonics_of(structure)
+    if n_harmonics:
+        lines += [
+            "loop_",
+            "_atom_site_Fourier_wave_vector_seq_id",
+            "_atom_site_Fourier_wave_vector_x",
+            "_atom_site_Fourier_wave_vector_y",
+            "_atom_site_Fourier_wave_vector_z",
+            "_atom_site_Fourier_wave_vector_q1_coeff",
+        ]
+        lines += [
+            f"{n} " + " ".join(f"{n * v:.6f}" for v in mod.q) + f" {n}"
+            for n in range(1, n_harmonics + 1)
+        ]
+
+    def wave_rows(
+        cos: FloatArray | None, sin: FloatArray | None, label: str, start: int, digits: int
+    ) -> list[str]:
+        if cos is None or sin is None:
+            return []
+        rows: list[str] = []
+        for n, (c_row, s_row) in enumerate(zip(cos, sin, strict=True), start=1):
+            for k, axis in enumerate("xyz"):
+                rows.append(
+                    f"{start + len(rows)} {label} {axis} {n} "
+                    f"{c_row[k]:.{digits}f} {s_row[k]:.{digits}f}"
+                )
+        return rows
+
+    displace: list[str] = []
+    for s in structure.sites:
+        displace += wave_rows(s.displacement_cos, s.displacement_sin, s.label, len(displace) + 1, 6)
+    if displace:
+        lines += ["loop_"]
+        lines += [
+            f"{_DISPLACE_FOURIER}_{item}"
+            for item in ("id", "atom_site_label", "axis", "wave_vector_seq_id")
+        ]
+        lines += [f"{_DISPLACE_FOURIER}_param_cos", f"{_DISPLACE_FOURIER}_param_sin"]
+        lines += displace
+    moments = [s for s in structure.sites if s.moment is not None]
+    if moments:
+        lines += [
+            "loop_",
+            "_atom_site_moment.label",
+            "_atom_site_moment.crystalaxis_x",
+            "_atom_site_moment.crystalaxis_y",
+            "_atom_site_moment.crystalaxis_z",
+        ]
+        for s in moments:
+            assert s.moment is not None
+            lines.append(s.label + " " + " ".join(f"{v:.5f}" for v in s.moment))
+    waves: list[str] = []
+    for s in structure.sites:
+        waves += wave_rows(s.moment_cos, s.moment_sin, s.label, len(waves) + 1, 5)
+    if waves:
+        lines += ["loop_"]
+        lines += [
+            f"{_MOMENT_FOURIER}.{item}"
+            for item in ("id", "atom_site_label", "axis", "wave_vector_seq_id")
+        ]
+        lines += [f"{_MOMENT_FOURIER}_param.cos", f"{_MOMENT_FOURIER}_param.sin"]
+        lines += waves
     Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 

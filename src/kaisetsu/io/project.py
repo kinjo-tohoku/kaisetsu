@@ -43,6 +43,7 @@ import numpy as np
 from kaisetsu import __version__
 from kaisetsu.crystal.atoms import AtomSite
 from kaisetsu.crystal.lattice import Lattice
+from kaisetsu.crystal.modulation import Modulation
 from kaisetsu.crystal.spacegroup import SpaceGroup
 from kaisetsu.crystal.structure import Structure
 from kaisetsu.i18n import tr
@@ -94,6 +95,19 @@ def structure_to_dict(st: Structure) -> dict[str, Any]:
                 else {}
             ),
         },
+        # 変調構造: 変調ベクトルと、対称操作("symops" と同じ並び)ごとの x4 の並進
+        **(
+            {
+                "modulation": {
+                    "q": [float(v) for v in st.modulation.q],
+                    "tau": [float(v) for v in st.modulation.taus(st.spacegroup)],
+                    "max_order": int(st.modulation.max_order),
+                    "time_reversal_shift": bool(st.modulation.time_reversal_shift),
+                }
+            }
+            if st.modulation is not None
+            else {}
+        ),
         "sites": [
             {
                 "label": s.label,
@@ -111,6 +125,17 @@ def structure_to_dict(st: Structure) -> dict[str, Any]:
                     if s.moment is not None
                     else {}
                 ),
+                # 変調の Fourier 係数(高調波ごとに x, y, z)
+                **{
+                    key: [[float(v) for v in row] for row in value]
+                    for key, value in (
+                        ("displacement_cos", s.displacement_cos),
+                        ("displacement_sin", s.displacement_sin),
+                        ("moment_cos", s.moment_cos),
+                        ("moment_sin", s.moment_sin),
+                    )
+                    if value is not None
+                },
             }
             for s in st.sites
         ],
@@ -154,8 +179,23 @@ def structure_from_dict(d: dict[str, Any]) -> Structure:
             site.moment = np.asarray(s["moment"], dtype=float).reshape(3)
             site.magnetic_form = s.get("magnetic_form") or None
             site.lande_g = float(s.get("lande_g", 2.0))
+        for key in ("displacement_cos", "displacement_sin", "moment_cos", "moment_sin"):
+            if s.get(key) is not None:
+                setattr(site, key, np.asarray(s[key], dtype=float).reshape(-1, 3))
         sites.append(site)
-    return Structure(lat, sg, sites, name=d.get("name", ""))
+    modulation = None
+    md = d.get("modulation")
+    if md:
+        # x4 の並進は保存したときの操作の並びで書いてある。作り直した群の並びに合わせ直す
+        saved = dict(zip(sgd.get("symops", []), md.get("tau", []), strict=False))
+        tau = [float(saved.get(op.triplet, 0.0)) for op in sg.operations]
+        modulation = Modulation(
+            np.asarray(md["q"], dtype=float),
+            np.asarray(tau),
+            int(md.get("max_order", 1)),
+            bool(md.get("time_reversal_shift", False)),
+        )
+    return Structure(lat, sg, sites, name=d.get("name", ""), modulation=modulation)
 
 
 def _instrument_to_dict(inst: CWInstrument | TOFInstrument) -> dict[str, Any]:

@@ -70,23 +70,31 @@ def write_pdf_csv(project: Project, dataset: int, path: str | Path) -> Path:
 def write_reflections_csv(project: Project, hist: int, path: str | Path) -> Path:
     """反射リスト(相、hkl、多重度、d、2θ、F²、強度、FWHM、観測できたか)を CSV に書く。
 
+    変調構造の相があるときは、l の次に衛星反射の次数 m の列が入る。
+
     反射はフィット範囲の少し外(裾が範囲に掛かる分)まで計算に入れているので、一覧にも出る。
     最後の列 observed が 0 の行は観測できていない反射(中心が範囲の外か除外領域の中)で、
     F2_obs と I_obs は空欄にする(計算値を「観測」として書かない。R_Bragg / R_F にも入らない)。
     """
+    reports = {
+        name: project.reflection_report(hist, name)
+        for name in project.histograms[hist].contributions
+    }
+    # 変調構造の相があれば、衛星反射の次数 m の列を足す(散乱ベクトルは hkl + m q。主反射は 0)
+    modulated = any(rep.satellite is not None for rep in reports.values())
     header = [
-        "phase", "h", "k", "l", "mult", "d", "two_theta", "F2_calc", "F2_obs", "I_calc", "I_obs",
-        "fwhm", "observed",
+        "phase", "h", "k", "l", *(["m"] if modulated else []), "mult", "d", "two_theta",
+        "F2_calc", "F2_obs", "I_calc", "I_obs", "fwhm", "observed",
     ]  # fmt: skip
 
     def rows() -> Iterable[list[object]]:
-        for name in project.histograms[hist].contributions:
-            rep = project.reflection_report(hist, name)
+        for name, rep in reports.items():
             for k in range(len(rep.hkl)):
                 hh, kk, ll = rep.hkl[k]
                 seen = bool(rep.observed[k])
+                order = [0 if rep.satellite is None else int(rep.satellite[k])] if modulated else []
                 yield [
-                    name, int(hh), int(kk), int(ll), int(rep.multiplicity[k]),
+                    name, int(hh), int(kk), int(ll), *order, int(rep.multiplicity[k]),
                     f"{rep.d[k]:.5f}", f"{rep.two_theta[k]:.4f}", f"{rep.f2_calc[k]:.4f}",
                     f"{rep.f2_obs[k]:.4f}" if seen else "", f"{rep.i_calc[k]:.5g}",
                     f"{rep.i_obs[k]:.5g}" if seen else "", f"{rep.fwhm[k]:.4f}", int(seen),

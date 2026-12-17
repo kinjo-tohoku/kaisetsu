@@ -715,14 +715,93 @@ Things to know:
   reflections fix the scale factor.
 - Magnetic scattering is not added to X-ray data. A magnetic phase can be used in a joint X-ray and neutron
   refinement (the moments are determined by the neutron data only).
-- Only commensurate magnetic structures described in the magnetic unit cell can be read. The description
-  with the nuclear cell and a propagation vector, and incommensurate structures, cannot be read. There is no
-  function that generates candidate magnetic structures.
+- This section is about commensurate magnetic structures described in the magnetic unit cell. Incommensurate
+  magnetic structures (spin density waves, helices) are read as modulated structures (section 7n). A
+  commensurate structure described with the nuclear cell and a propagation vector cannot be read. There is
+  no function that generates candidate magnetic structures.
 - MEM cannot be used for neutron data of a magnetic phase (the nuclear part cannot be separated from the
   observed intensities).
 
 In a script: read with `Structure.from_cif("x.mcif")`, refine with `project.vary("<phase>:Mn1:mz")`, and get
 the sizes and standard uncertainties with `project.moment_magnitudes("<phase>")`.
+
+## 7n. Refining a modulated (incommensurate) structure: spin density waves, helices, charge density waves
+
+In a modulated structure the atomic positions or the magnetic moments vary as a wave whose period does not
+match the lattice. The pattern then shows satellite reflections (h k l) ± m q around the main reflections
+(q is the modulation vector, m the order). kaisetsu refines modulated structures with one modulation vector,
+described by a basic (average) structure and the amplitudes of the waves.
+
+- Position modulation: for example the periodic lattice distortion that accompanies a charge density wave
+  (CDW). The satellites appear with X-rays and with neutrons.
+- Moment modulation: spin density waves (SDW, the size of the moment varies), helices and cycloids (the
+  direction rotates). Magnetic satellites appear in neutron data.
+
+1. Prepare a CIF of the modulated structure. It must contain the modulation vector, the superspace symmetry
+   operations (written like `x1,x2,x3,x4+1/2`), the atoms of the basic structure and the Fourier coefficients
+   of the modulation (msCIF items for positions, magCIF items for moments: files exported by JANA, candidates
+   made with ISODISTORT, incommensurate magnetic structures from MAGNDATA, …). Read it with **Data → Add phase
+   from CIF**. The phase list shows the modulation vector.
+2. The parameter table shows the following. The **Modulation** button above the table shows only these.
+   - `<phase>:mod:qx|qy|qz`: components of the modulation vector (reciprocal lattice units). Components
+     fixed by symmetry are locked.
+   - `<phase>:<site>:xc1|yc1|zc1|xs1|ys1|zs1`: amplitudes of the position modulation (fractional
+     coordinates). c is the cosine wave, s the sine wave, and the number is the order of the harmonic.
+   - `<phase>:<site>:mxc1|myc1|mzc1|mxs1|mys1|mzs1`: amplitudes of the moment modulation (μB, components
+     along the crystal axes).
+
+   Components that the site symmetry in the superspace group does not allow are fixed or constrained
+   automatically.
+3. **Refine with the standard procedure** contains the stages “Position modulation” and “Modulation vector”
+   only when a modulated phase is present (moment modulations are refined in the “Magnetic moments” stage).
+   Amplitudes that are zero in the model you read are not refined (satellite intensities depend on the square
+   of the amplitude and do not start to change from zero). To explore another component, enter a small value
+   and refine it by hand.
+4. When the cursor is on a reflection in the plot, satellites are labelled like “(1 0 0) + q”. The **summary**
+   lists the modulation vector and the amplitudes with standard uncertainties. The reflection list (CSV) and
+   the pdCIF contain a column with the satellite order m.
+5. The highest satellite order included in the calculation is the number of harmonics in the file (± q for
+   one harmonic). When the amplitude is large and ± 2q satellites are visible, raise it with **Data →
+   Satellite order**.
+
+The modulation is written as in msCIF / magCIF. For the atom at the basic position r̄ in the unit cell L, with
+x4 = q·(L + r̄):
+
+```
+position  r = L + r̄ + Σ_n [ C_n cos(2π n x4) + S_n sin(2π n x4) ]
+moment    M = M0 + Σ_n [ Mc_n cos(2π n x4) + Ms_n sin(2π n x4) ]
+```
+
+A FullProf model written with a propagation vector k and Fourier coefficients (real part R, imaginary part I,
+phase φ) is the same structure when k = q, R = Mc, I = Ms and φ = q·r̄.
+
+Things to know:
+
+- The superspace group of a magnetic modulation usually contains time reversal combined with a shift of half
+  a period of the modulation (`x1,x2,x3,x4+1/2,-1`). Then only odd harmonics are allowed for the moments and
+  only even harmonics (2q) for the positions, and the average moment (mx, my, mz) is fixed at zero. Magnetic
+  satellites appear at ± q and those of the lattice distortion at ± 2q.
+- Satellites are weak in powder data (often below 1% of the main reflections) and overlap with main
+  reflections and other satellites. The split between cosine and sine and the differences between sites are
+  poorly determined: look at the standard uncertainties and limit the number of refined variables.
+- The sense of rotation of a helix (right- or left-handed) cannot be determined from powder data.
+- A commensurate modulation whose vector has only the components 0 and 1/2 is treated as a structure in the
+  magnetic unit cell (section 7m).
+- Not read: structures with two or more modulation vectors, modulations of the occupancy and of the
+  displacement parameters, sawtooth and crenel functions. There is no function that proposes superspace
+  groups (the operations written in the CIF are used).
+- Le Bail / Pawley, MEM and PDF cannot be used with a modulated phase. Preferred orientation and anisotropic
+  broadening use the correction of the main reflection (h k l) for its satellites.
+
+In a script, build the superspace group with `superspace_group`.
+
+```python
+from kaisetsu.api import AtomSite, Lattice, Structure, superspace_group
+
+sg, mod = superspace_group(["x1,x2,x3,x4", "-x1,-x2,-x3,-x4"], q=[0, 0, 0.283])
+nb = AtomSite("Nb", "Nb", [0, 0, 0.1], displacement_cos=[[0, 0, 0.01]], displacement_sin=[[0, 0, 0]])
+st = Structure(Lattice.from_parameters([3.9, 3.9, 6.2, 90, 90, 90]), sg, [nb], modulation=mod)
+```
 
 ## 8. Parameter naming
 
@@ -731,6 +810,8 @@ the sizes and standard uncertainties with `project.moment_magnitudes("<phase>")`
 <phase>:<site>:x|y|z                     fractional coordinates (special-position constraints are automatic)
 <phase>:<site>:occ, uiso, u11..u23       occupancy, displacement parameters
 <phase>:<site>:mx|my|mz                  magnetic moment components (μB, along the crystal axes; magnetic phases only)
+<phase>:mod:qx|qy|qz                     modulation vector components (reciprocal lattice units; modulated phases only)
+<phase>:<site>:xc1|…|zs1, mxc1|…|mzs1    amplitudes of position / moment modulations (c = cos, s = sin, number = harmonic)
 h0:inst:zero|u|v|w|x|y|sh_l|pol          instrument (h0 is the first data set; advanced: p, z)
 h0:sample:displacement|transparency|disp_x|disp_y|mu_r   sample
 h0:bkg:0,1,2,…                           background (Chebyshev coefficients; heights of fixed points for interpolation)

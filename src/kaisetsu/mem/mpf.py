@@ -88,6 +88,13 @@ def total_scattering_f000(project: Project, phase: str, hist: int) -> tuple[floa
 
 def _refuse_magnetic(project: Project, hist: int, phase: str) -> None:
     """磁気構造の相の中性子データを断る(観測強度から核の分 |F_N|² だけを取り出せない)。"""
+    if project.phases[phase].structure.modulation is not None:
+        raise ValueError(
+            tr(
+                "変調構造の相 {phase} では MEM を使えません(3 次元の周期の密度になりません)",
+                phase=phase,
+            )
+        )
     if project.histograms[hist].is_neutron and project.phases[phase].structure.is_magnetic:
         raise ValueError(
             tr(
