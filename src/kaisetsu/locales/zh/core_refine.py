@@ -428,4 +428,17 @@ T: dict[str, str] = {
     "同じ残差に戻っても、値が esd より大きくばらつく変数が {n} 個あります(データで決まっていません):": "即使回到相同的残差，仍有 {n} 个变量的离散超过 esd（数据无法确定它们）：",
     "{title}: Rwp {rwp:.3f}%(残差の増減 {increase:+.2f}%、変数 {delta:+d})、{status}": "{title}：Rwp {rwp:.3f}%（残差增减 {increase:+.2f}%，变量 {delta:+d}），{status}",
     "{k}. {status}: Rwp {rwp:.3f}%(残差の増減 {increase:+.3f}%)": "{k}. {status}：Rwp {rwp:.3f}%（残差增减 {increase:+.3f}%）",
+    # ---- ソフト拘束(restraints、restraint_dialog)
+    "ソフト拘束 {name} が目標から {deviation:.1f}σ ずれています(今の値 {value}、目標 {target} ± {sigma})。回折データがこの拘束と合わないか、目標値が違います": "软约束 {name} 偏离目标 {deviation:.1f}σ（当前值 {value}，目标 {target} ± {sigma}）。衍射数据与该约束不一致，或者目标值不对",
+    "{kind} {name}({phase}): {value} {unit}(目標 {target} ± {sigma}、ずれ {deviation:+.1f}σ)": "{kind} {name}（{phase}）：{value} {unit}（目标 {target} ± {sigma}，偏离 {deviation:+.1f}σ）",
+    "サイト {label} の像が近くに見つかりません": "附近没有找到位置 {label} 的等效原子",
+    "ソフト拘束 {n} 個(重み {weight:g}): 回折データの残差二乗和 {data:.4g}、拘束の残差二乗和 {restraints:.3g}": "软约束 {n} 个（权重 {weight:g}）：衍射数据的残差平方和 {data:.4g}，约束的残差平方和 {restraints:.3g}",
+    "拘束の対称操作の番号 {symop} が空間群にありません": "约束的对称操作编号 {symop} 不在空间群中",
+    "拘束の種類は distance か angle です: {kind!r}": "约束的种类应为 distance 或 angle：{kind!r}",
+    "拘束の原子の数が違います({n} 個要ります)": "约束的原子数不对（需要 {n} 个）",
+    "拘束の標準偏差は正の数にしてください: {sigma}": "约束的标准偏差必须为正数：{sigma}",
+    "拘束の目標値が数ではありません: {target}": "约束的目标值不是数字：{target}",
+    "結合角の拘束 {name} の原子が重なっています": "键角约束 {name} 的原子重合",
+    "拘束 {name} の相 {phase} がありません": "约束 {name} 的物相 {phase} 不存在",
+    "拘束 {name} の原子が相 {phase} にありません": "约束 {name} 的原子不在物相 {phase} 中",
 }

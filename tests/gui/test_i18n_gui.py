@@ -16,7 +16,13 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QAbstractItemModel, QAbstractListModel, QModelIndex, Qt
+from PySide6.QtCore import (
+    QAbstractItemModel,
+    QAbstractListModel,
+    QAbstractTableModel,
+    QModelIndex,
+    Qt,
+)
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -44,6 +50,7 @@ from kaisetsu.gui.phase_dialog import PhaseDialog
 from kaisetsu.gui.profile_dialog import ProfileScanDialog
 from kaisetsu.gui.range_dialog import RangeDialog
 from kaisetsu.gui.residual_dialog import ResidualDialog
+from kaisetsu.gui.restraint_dialog import RestraintDialog
 from kaisetsu.gui.search_dialog import SearchDialog
 from kaisetsu.gui.sequence_dialog import SequenceDialog
 from kaisetsu.gui.stability_dialog import StabilityDialog
@@ -75,7 +82,9 @@ def _model_texts(model: QAbstractItemModel, parent: QModelIndex, depth: int = 0)
                 v = model.data(idx, role)
                 if isinstance(v, str):
                     yield v
-            if not is_list and c == 0 and depth < 3 and model.hasChildren(idx):
+            # 表のモデル(QTableWidget の中身など)も子を持たず、hasChildren は呼べない
+            is_flat = is_list or isinstance(model, QAbstractTableModel)
+            if not is_flat and c == 0 and depth < 3 and model.hasChildren(idx):
                 yield from _model_texts(model, idx, depth + 1)
 
 
@@ -167,6 +176,7 @@ def test_no_japanese_left_on_screen(
         SearchDialog(win.project, apply=lambda _p, _r: True),
         ProfileScanDialog(win.project),
         StabilityDialog(win.project, apply=lambda _p: True),
+        RestraintDialog(win.project),
         IsotopeDialog(["B", "La"], {}, win),
         RangeDialog(h, win),
         ResidualDialog(win.project),

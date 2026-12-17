@@ -71,6 +71,7 @@ from kaisetsu.refine.fractions import Microabsorption, fraction_jacobians, weigh
 from kaisetsu.refine.lsq import FitResult, refine_least_squares
 from kaisetsu.refine.parameters import Parameter, ParameterSet
 from kaisetsu.refine.pawley import PawleySolution, solve_pawley
+from kaisetsu.refine.restraints import Restraint, RestraintReport
 from kaisetsu.refine.rfactors import (
     RFactors,
     bragg_rfactor,
@@ -533,6 +534,9 @@ class Project:
         self.histograms: list[HistogramEntry] = []
         self.pdf_datasets: list[PDFEntry] = []
         self.params = ParameterSet()
+        #: 距離・結合角のソフト拘束(`kaisetsu.refine.restraints`)と、拘束全体の重み f
+        self.restraints: list[Restraint] = []
+        self.restraint_weight: float = 1.0
         self.last_fit: FitResult | None = None
         #: Le Bail / Pawley でスケールを固定する前の vary(構造に戻したときに戻す)
         self._scale_vary_before: dict[str, bool] = {}
@@ -1975,7 +1979,14 @@ class Project:
         from kaisetsu.refine.jacobian import project_jacobian
 
         fn = self.residuals_with_penalty if with_penalty else self.residuals
-        return project_jacobian(self, base, residual_fn=fn)
+        jac = project_jacobian(self, base, residual_fn=fn)
+        if with_penalty and self.restraints:
+            # 解析列(背景・スケール・構造パラメータ)はデータの行しか埋めない。ソフト拘束の行は
+            # 座標と格子定数に依存するので、拘束の残差だけを微分して入れ直す
+            from kaisetsu.refine.restraints import restraint_jacobian
+
+            jac[len(jac) - len(self.restraints) :, :] = restraint_jacobian(self)
+        return jac
 
     def n_fit_points(self) -> int:
         """フィットに使われるデータ点の総数(範囲内・除外領域外・重み > 0、PDF も含む)。"""
@@ -1990,18 +2001,98 @@ class Project:
         return width_penalty(self)
 
     def n_penalty_rows(self) -> int:
-        """`width_penalty` の長さ(罰則が無効なら 0)。"""
+        """残差の末尾に付ける行の数: 幅の罰則(無効なら 0)とソフト拘束。"""
         from kaisetsu.refine.width_check import n_penalty_rows
 
-        return n_penalty_rows(self) if self.penalize_negative_widths else 0
+        n = n_penalty_rows(self) if self.penalize_negative_widths else 0
+        return n + len(self.restraints)
 
     def residuals_with_penalty(self) -> FloatArray:
-        """残差の末尾に幅の罰則行を付けたもの(精密化の目的関数)。"""
+        """残差の末尾に幅の罰則行とソフト拘束の行を付けたもの(精密化の目的関数)。"""
         r = self.residuals()
-        if not self.penalize_negative_widths:
-            return r
-        pen = self.width_penalty()
-        return np.concatenate([r, pen]) if pen.size else r
+        parts = [r]
+        if self.penalize_negative_widths:
+            pen = self.width_penalty()
+            if pen.size:
+                parts.append(pen)
+        if self.restraints:
+            from kaisetsu.refine.restraints import restraint_residuals
+
+            parts.append(restraint_residuals(self))
+        return np.concatenate(parts) if len(parts) > 1 else r
+
+    # ------------------------------------------------------------------
+    # 距離・結合角のソフト拘束
+    # ------------------------------------------------------------------
+    def add_distance_restraint(
+        self,
+        phase: str,
+        atom1: str,
+        atom2: str,
+        target: float | None = None,
+        sigma: float | None = None,
+    ) -> Restraint:
+        """サイト atom1 と、それにいちばん近い atom2 の像との距離をゆるく拘束する。
+
+        target を省くと今の距離、sigma を省くと 0.02 Å。データが強く言えば目標から離れられる
+        (値を固定する拘束ではない)。
+        """
+        from kaisetsu.refine.restraints import DEFAULT_DISTANCE_SIGMA, AtomRef, nearest_image
+
+        st = self.phases[phase].structure
+        a = AtomRef(atom1)
+        st.site(atom1)
+        b = nearest_image(st, a, atom2)
+        probe = Restraint("distance", phase, (a, b), 1.0, 1.0)
+        r = Restraint(
+            "distance",
+            phase,
+            (a, b),
+            probe.value(st) if target is None else float(target),
+            DEFAULT_DISTANCE_SIGMA if sigma is None else float(sigma),
+        )
+        self.restraints.append(r)
+        self.last_fit = None
+        return r
+
+    def add_angle_restraint(
+        self,
+        phase: str,
+        atom1: str,
+        vertex: str,
+        atom3: str,
+        target: float | None = None,
+        sigma: float | None = None,
+    ) -> Restraint:
+        """頂点 vertex と、それにいちばん近い atom1・atom3 の像が作る角をゆるく拘束する。
+
+        atom1 と atom3 が同じサイトなら、近い順に 2 つの像を使う。target を省くと今の角度、
+        sigma を省くと 2°。
+        """
+        from kaisetsu.refine.restraints import DEFAULT_ANGLE_SIGMA, AtomRef, nearest_image
+
+        st = self.phases[phase].structure
+        v = AtomRef(vertex)
+        st.site(vertex)
+        a = nearest_image(st, v, atom1)
+        c = nearest_image(st, v, atom3, skip=(a,))
+        probe = Restraint("angle", phase, (a, v, c), 1.0, 1.0)
+        r = Restraint(
+            "angle",
+            phase,
+            (a, v, c),
+            probe.value(st) if target is None else float(target),
+            DEFAULT_ANGLE_SIGMA if sigma is None else float(sigma),
+        )
+        self.restraints.append(r)
+        self.last_fit = None
+        return r
+
+    def restraint_report(self) -> RestraintReport:
+        """拘束ごとの今の値とずれ、回折データ・拘束それぞれの残差二乗和。"""
+        from kaisetsu.refine.restraints import restraint_report
+
+        return restraint_report(self)
 
     def residuals(self) -> FloatArray:
         parts = []
@@ -2535,6 +2626,25 @@ class Project:
         unconverged = convergence_note(self.last_fit, prefix=False)
         if unconverged:
             notes.append(unconverged)
+        if self.restraints:
+            try:
+                large = self.restraint_report().large
+            except ValueError as exc:  # 相やサイトを消したあとに残った拘束
+                notes.append(str(exc))
+                large = []
+            for row in large:
+                notes.append(
+                    tr(
+                        "ソフト拘束 {name} が目標から {deviation:.1f}σ ずれています"
+                        "(今の値 {value}、目標 {target} ± {sigma})。回折データがこの拘束と"
+                        "合わないか、目標値が違います",
+                        name=row.restraint.label(),
+                        deviation=abs(row.deviation),
+                        value=f"{row.value:.4g}",
+                        target=f"{row.restraint.target:.4g}",
+                        sigma=f"{row.restraint.sigma:g}",
+                    )
+                )
         for i, g in enumerate(self.pdf_datasets):
             if 0.0 < g.qmax < PDF_LOW_QMAX:
                 # 終端効果の扱いは PDFgui / PDFfit2 と同じ(帯域制限 → Q_damp)にしてあるが、Q_max が
@@ -2905,6 +3015,8 @@ class Project:
             )
         if "total" in rf and len(self.histograms) + len(self.pdf_datasets) > 1:
             lines.append(tr("全体: {rfactors}", rfactors=rf["total"]))
+        if self.restraints:
+            lines.extend(self.restraint_report().lines())
         lines.append(tr("パラメータ(* 精密化中, = 拘束):"))
         lines.append(self.params.summary())
         return "\n".join(lines)

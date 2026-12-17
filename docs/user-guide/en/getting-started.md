@@ -638,6 +638,34 @@ hardly changes the residual, yet U_iso of Pb moves by 28 times its esd.
 The project in the main window does not change. From the command line:
 `kaisetsu-cli check sample.kaisetsu.json --record check.txt`.
 
+## 7l. Restraining distances and angles (soft restraints)
+
+With laboratory X-rays the positions of light atoms (oxygen, for example) next to heavy atoms are poorly
+determined, and refinement can give chemically impossible bond distances. **Refine → Restrain distances and
+angles (soft)** adds known bond distances and angles to the refinement as "target ± standard deviation". The
+values are not fixed: they can move away from the target if the data say so strongly.
+
+1. Choose the phase. The table lists the pairs of atoms that are close in the current structure (bond
+   candidates) and the angles they form. "Maximum bond distance" changes the range of the candidates.
+2. Tick the ones to use and enter the target and the standard deviation (σ). The target starts at the current
+   value, so replace it with the literature value (for example S–O 1.48 Å in a sulfate ion). Typical σ values
+   are 0.01–0.03 Å for distances and 1–3° for angles.
+3. Press OK and refine again.
+
+The summary of the result lists, for each restraint, the current value and its deviation from the target (in
+units of σ), and gives the sum of squared residuals of the diffraction data and of the restraints separately.
+The R factors such as Rwp do not include the restraints. A restraint that stays more than 3σ away from its
+target appears in the notes of the result (the data do not agree with the restraint, or the target is wrong).
+With "Weight of all restraints" at 1, one restraint weighs as much as one point of the diffraction data; a
+larger value makes the restraints stronger.
+
+Restraints make the standard uncertainties smaller, because each restraint counts as one more observation.
+When you report the result, state the restraints with their targets and standard deviations (they are written
+to the pdCIF).
+
+In a script: `project.add_distance_restraint("PbSO4", "S", "O1", target=1.48, sigma=0.02)` and
+`project.add_angle_restraint("PbSO4", "O1", "S", "O2", target=109.47, sigma=2.0)`.
+
 ## 8. Parameter naming
 
 ```

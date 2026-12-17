@@ -496,6 +496,15 @@ class MainWindow(QMainWindow):
                 "選んだものを除外領域や背景のハンプにできます(自動では除外しません)"
             )
         )
+        self.act_restraints = self._add_action(
+            m_ref, tr("距離・結合角をゆるく拘束する…"), self.edit_restraints
+        )
+        self.act_restraints.setToolTip(
+            tr(
+                "軽い原子の位置のように回折データだけでは決まりにくい量に、化学的に分かっている"
+                "結合距離や結合角を「目標値 ± 標準偏差」として足します(値は固定しません)"
+            )
+        )
         self.act_profile = self._add_action(
             m_ref, tr("値を固定して決まり具合を調べる…"), self.open_profile_scan
         )
@@ -824,6 +833,7 @@ class MainWindow(QMainWindow):
         self.act_search.setEnabled(bool(self.project.phases and self.project.histograms))
         self.act_profile.setEnabled(bool(self.project.phases and self.project.histograms))
         self.act_check.setEnabled(bool(self.project.phases and self.project.histograms))
+        self.act_restraints.setEnabled(bool(self.project.phases))
         self.act_undo.setEnabled(self._undo_values is not None or self._undo_project is not None)
 
     def _show_live_curves(self) -> None:
@@ -932,7 +942,7 @@ class MainWindow(QMainWindow):
             self.act_range, self.act_isotopes, self.act_phase, self.act_lattice, self.act_load_pdf,
             self.act_transform, self.act_wizard, self.act_sequence,
             self.act_calc, self.act_refine, self.act_recipe, self.act_pdf_recipe,
-            self.act_search, self.act_profile, self.act_check,
+            self.act_search, self.act_profile, self.act_check, self.act_restraints,
             self.act_fix_all, self.act_undo, self.act_reset, self.act_residual,
             self.act_summary, self.act_width_penalty, self.act_mem,
             self.btn_vary_shown, self.btn_fix_shown, self.btn_reset_shown,
@@ -2146,6 +2156,35 @@ class MainWindow(QMainWindow):
                 if note in message:
                     continue  # 未収束の注意は「完了」の 2 行目に出ている
                 self.log(tr("注意: {note}", note=note))
+
+    def edit_restraints(self) -> None:
+        """距離・結合角のソフト拘束を選ぶ。"""
+        title = tr("距離・結合角をゆるく拘束する")
+        if not self.project.phases:
+            self._inform(title, tr("先に CIF から相を追加してください"))
+            return
+        if self._running:
+            self._inform(title, tr("精密化の実行中は使えません(Esc で中止)"))
+            return
+        from kaisetsu.gui.restraint_dialog import RestraintDialog
+
+        dlg = RestraintDialog(self.project, self)
+        if dlg.exec() != RestraintDialog.DialogCode.Accepted:
+            return
+        new = dlg.restraints()
+        weight = float(dlg.weight.value())
+        if new == self.project.restraints and weight == self.project.restraint_weight:
+            return
+        self.project.restraints = new
+        self.project.restraint_weight = weight
+        # 拘束を変える前の値に戻しても、拘束は変えたままになる。直近の精密化の esd と診断も、
+        # 変える前のモデルのもの
+        self._forget_undo()
+        self._discard_fit_record()
+        self.mark_dirty()
+        self.log(tr("ソフト拘束を {n} 個にしました(重み {weight:g})", n=len(new), weight=weight))
+        for line in self.project.restraint_report().lines()[1:]:
+            self.log(line)
 
     def open_profile_scan(self) -> None:
         """値を固定して残りを精密化し直す走査(その量がどこまで決まっているか)。"""
