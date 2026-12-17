@@ -15,6 +15,8 @@ packaging/licenses/ の固定ファイルから必ず入れる:
   LGPL-3.0.txt、GPL-3.0.txt   Qt / PySide6 / shiboken6(LGPL v3 第 4 条で両方の写しを添付する)
   Qt-third-party.txt          Qt の中の第三者ソフトウェア(harfbuzz、freetype、pcre2 など)
   Apache-2.0.txt              OpenSSL 3(libssl-3.dll / libcrypto-3.dll、Python 本体に付属)
+  cctbx-LICENSE.txt           kaisetsu に取り込んだ数値表の取り込み元(X 線の原子散乱因子、中性子の
+                              散乱長。kaisetsu/scattering/tables。パッケージではないので必ず入れる)
 Python 本体(PSF)と、PyInstaller のブートローダ(GPL にリンク例外付き。生成物には GPL の
 制約は及ばない)の注記も付ける。
 """
@@ -311,6 +313,15 @@ def fixed_sections(
 ) -> list[tuple[str, Path]]:
     """dist-info に無い本文(packaging/licenses/)のうち、この配布物に要るもの。"""
     out: list[tuple[str, Path]] = []
+    # kaisetsu 自身のモジュールに取り込んだ数値表(kaisetsu.scattering.tables)。BSD の条件で、
+    # バイナリの配布物にも著作権表示と条件を付ける
+    out.append(
+        (
+            "cctbx — kaisetsu に取り込んだ数値表(X 線の原子散乱因子 it1992・wk1995、"
+            "中性子の散乱長 sears1992)の取り込み元",
+            LICENSES_DIR / "cctbx-LICENSE.txt",
+        )
+    )
     if any(k in dists for k in QT_PACKAGES):
         out.append(
             (
@@ -359,6 +370,12 @@ def build_report(
     )
     lines.append("")
     lines.append("サンプルデータ(data/public)の出典とライセンスは data/public/README.md を参照。")
+    lines.append("")
+    lines.append(
+        "kaisetsu に取り込んだ数値表(kaisetsu.scattering.tables): X 線の原子散乱因子と中性子の"
+        "散乱長の表は cctbx(本文は末尾の「固定の本文」)、磁気形状因子の係数の表は periodictable"
+        "(パブリックドメイン)から取り込んだ。"
+    )
     lines.append("")
     lines.append("-" * 72)
     lines.append(f"{'パッケージ':<28}{'バージョン':<14}ライセンス")

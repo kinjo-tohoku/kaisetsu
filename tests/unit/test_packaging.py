@@ -54,6 +54,10 @@ def test_fixed_license_texts_exist() -> None:
     assert "Apache License" in apache and "Version 2.0, January 2004" in apache
     for name in ("HarfBuzz", "FreeType", "PCRE2", "libpng", "zlib"):
         assert name in qt
+    # 取り込んだ数値表(X 線の原子散乱因子、中性子の散乱長)の取り込み元
+    cctbx = (lic / "cctbx-LICENSE.txt").read_text(encoding="utf-8")
+    assert "cctbx Copyright (c) 2006" in cctbx and "Lawrence Berkeley National Laboratory" in cctbx
+    assert "Redistributions in binary form must reproduce the above copyright" in cctbx
 
 
 def test_closure_report_contains_lgpl_gpl_and_openssl(cl: ModuleType, tmp_path: Path) -> None:
@@ -65,6 +69,8 @@ def test_closure_report_contains_lgpl_gpl_and_openssl(cl: ModuleType, tmp_path: 
     assert "OpenSSL" in text and "Apache License" in text
     assert "HarfBuzz" in text and "FreeType" in text
     assert "PySide6" in text and "shiboken6" in text
+    # パッケージではない取り込み元(数値表)の表示も入る
+    assert "cctbx Copyright (c) 2006" in text and "periodictable" in text
     # 開発用パッケージは一覧(表)に載せない。Qt の商用ライセンス文書も載せない
     table = text.split("ライセンス全文", 1)[0]
     assert re.search(r"^(hypothesis|coverage|pytest|setuptools)\b", table, re.M) is None
