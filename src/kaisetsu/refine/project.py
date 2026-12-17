@@ -65,6 +65,7 @@ from kaisetsu.refine.constraints import (
     adp_constraint,
     lattice_constraint,
     lattice_parameter_names,
+    moment_constraint,
     position_constraint,
 )
 from kaisetsu.refine.fractions import Microabsorption, fraction_jacobians, weight_fractions
@@ -83,6 +84,7 @@ from kaisetsu.refine.rfactors import (
 )
 from kaisetsu.reflections.hkl import canonical_hkl
 from kaisetsu.reflections.structure_factor import powder_structure_factor_squared
+from kaisetsu.scattering.magnetic import resolve_magnetic_ion
 from kaisetsu.scattering.neutron import NeutronScatteringLengths
 
 FloatArray = npt.NDArray[np.float64]
@@ -94,6 +96,7 @@ log = logging.getLogger(__name__)
 FIXED_ANGLE_TOL = 0.2
 
 _ADP_NAMES = ("u11", "u22", "u33", "u12", "u13", "u23")
+_MOMENT_NAMES = ("mx", "my", "mz")
 
 #: Le Bail の分配更新を最小二乗の前後に回す回数の上限と、止める条件(Σ|ΔF²| / ΣF²)
 LE_BAIL_UPDATE_MAX = 10
@@ -296,6 +299,7 @@ class PhaseEntry:
 
     position_constraints: dict[str, SymmetryConstraint] = field(default_factory=dict)
     adp_constraints: dict[str, SymmetryConstraint] = field(default_factory=dict)
+    moment_constraints: dict[str, SymmetryConstraint] = field(default_factory=dict)
     _cell: FloatArray = field(default_factory=lambda: np.zeros(6), repr=False)
     _cell_dirty: bool = field(default=False, repr=False)
 
@@ -886,6 +890,41 @@ class Project:
             pc.sh_coefficients = None
         self.build_parameters()
 
+    def moment_magnitudes(self, phase: str) -> dict[str, tuple[float, float | None]]:
+        """相の磁性サイトごとの磁気モーメントの大きさ [μB] と標準不確かさ(サイト名 → (|m|, σ))。
+
+        |m|² = Σ m_i m_j cos(軸 i と軸 j のなす角)(成分は結晶軸の向きの単位ベクトルに沿う)。
+        標準不確かさは、直近の精密化の共分散から、成分どうしの相関と拘束を含めて伝える。
+        動かした成分が無ければ None。
+        """
+        ph = self.phases[phase]
+        lat = ph.structure.lattice
+        lengths = np.array([lat.a, lat.b, lat.c])
+        ghat = lat.metric_tensor / np.outer(lengths, lengths)
+        fit = self.last_fit
+        variables = {n: k for k, n in enumerate(fit.names)} if fit is not None else {}
+        out: dict[str, tuple[float, float | None]] = {}
+        for site in ph.structure.sites:
+            if site.moment is None:
+                continue
+            m = np.asarray(site.moment, dtype=np.float64)
+            value = float(math.sqrt(max(float(m @ ghat @ m), 0.0)))
+            esd: float | None = None
+            if fit is not None and value > 0.0:
+                grad = (ghat @ m) / value  # ∂|m|/∂m_i
+                jac = np.zeros(len(fit.names))
+                for i, tag in enumerate(_MOMENT_NAMES):
+                    dep = self._linear_dependence(f"{phase}:{site.label}:{tag}", variables)
+                    for var, c in dep.items():
+                        jac[variables[var]] += grad[i] * c
+                cov = np.asarray(fit.covariance, dtype=np.float64)
+                if np.any(jac != 0.0) and cov.shape == (len(jac), len(jac)):
+                    variance = float(jac @ cov @ jac)
+                    if math.isfinite(variance) and variance >= 0.0:
+                        esd = math.sqrt(variance)
+            out[site.label] = (value, esd)
+        return out
+
     def texture_index(self, hist: int, phase: str) -> float:
         """集合組織指数 J = 1 + Σ C²(球面調和関数を使っていなければ 1)。"""
         pc = self.histograms[hist].contributions[phase]
@@ -1108,6 +1147,38 @@ class Project:
                     ps.tie(
                         f"{spre}:{_ADP_NAMES[j]}",
                         [f"{spre}:{_ADP_NAMES[k]}" for k in rel.pivots],
+                        rel.coeffs,
+                        rel.offset,
+                    )
+            if site.moment is not None:
+                # 磁気モーメント(結晶軸の向きの成分)。磁気空間群のサイト対称で許される成分だけ動く
+                mc = moment_constraint(
+                    st.spacegroup, site.position, site.moment, lattice=st.lattice
+                )
+                site.moment[:] = mc.symmetrized
+                ph.moment_constraints[site.label] = mc
+                for k, nm in enumerate(_MOMENT_NAMES):
+                    p = Parameter(
+                        f"{spre}:{nm}",
+                        float(site.moment[k]),
+                        min=-20.0,
+                        max=20.0,
+                        step=1e-3,
+                        setter=_item_setter(site.moment, k),
+                        unit="μB",
+                        description=tr(
+                            "{site} の磁気モーメントの {axis} 軸の向きの成分",
+                            site=site.label,
+                            axis="abc"[k],
+                        ),
+                    )
+                    if k in mc.fixed:
+                        p.locked = True
+                    ps.add(p)
+                for j, rel in mc.dependent.items():
+                    ps.tie(
+                        f"{spre}:{_MOMENT_NAMES[j]}",
+                        [f"{spre}:{_MOMENT_NAMES[k]}" for k in rel.pivots],
                         rel.coeffs,
                         rel.offset,
                     )
@@ -2321,6 +2392,7 @@ class Project:
                 ph.structure.spacegroup,
                 h.effective_d_min(),
                 h.effective_d_max() or math.inf,
+                magnetic=h.is_neutron and ph.structure.is_magnetic,
             )
             # 範囲に反射が 1 本も無いとき(狭い範囲、格子定数や波長の取り違え)は空の表にする。
             # 以前は空の配列の max() が例外になった(レビュー 2026-12-16 GB-5)
@@ -2967,6 +3039,29 @@ class Project:
                     lattice=str(ph.structure.lattice),
                 )
             )
+            if ph.structure.is_magnetic:
+                sg = ph.structure.spacegroup
+                if sg.magnetic_name:
+                    lines.append("  " + tr("磁気空間群 {name}", name=sg.magnetic_name))
+                for label, (value, esd) in self.moment_magnitudes(ph.name).items():
+                    site = ph.structure.site(label)
+                    assert site.moment is not None
+                    comp = ", ".join(f"{v:.3f}" for v in site.moment)
+                    size = f"{value:.3f}" if esd is None else f"{value:.3f} ± {esd:.3f}"
+                    form = resolve_magnetic_ion(site.magnetic_ion) or site.magnetic_ion
+                    if abs(site.lande_g - 2.0) > 1e-9:
+                        form += f", g = {site.lande_g:.4f}"
+                    lines.append(
+                        "  "
+                        + tr(
+                            "{site} の磁気モーメント: {size} μB(a, b, c の向きの成分 {components}。"
+                            "磁気形状因子 {form})",
+                            site=label,
+                            size=size,
+                            components=comp,
+                            form=form,
+                        )
+                    )
         rf = self.rfactors() if (self.histograms or self.pdf_datasets) else {}
         for i, h in enumerate(self.histograms):
             lines.append(

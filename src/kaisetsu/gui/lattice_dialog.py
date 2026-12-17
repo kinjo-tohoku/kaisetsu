@@ -72,7 +72,7 @@ def _data_filter() -> str:
 
 
 def _cif_filter() -> str:
-    return tr("CIF (*.cif);;すべて (*)")
+    return tr("CIF (*.cif *.mcif);;すべて (*)")
 
 
 def _position_choices() -> list[tuple[str, PositionMode]]:

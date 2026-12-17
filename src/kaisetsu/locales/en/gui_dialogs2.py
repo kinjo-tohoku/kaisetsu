@@ -9,7 +9,7 @@ T: dict[str, str] = {
     "定波長中性子 (Debye-Scherrer)": "Constant-wavelength neutron (Debye-Scherrer)",
     # ---- Le Bail で自動解析(lattice_dialog)
     "回折データ ({patterns});;すべて (*)": "Diffraction data ({patterns});;All files (*)",
-    "CIF (*.cif);;すべて (*)": "CIF (*.cif);;All files (*)",
+    "CIF (*.cif *.mcif);;すべて (*)": "CIF (*.cif *.mcif);;All files (*)",
     "動かさない(校正済みのテンプレートを使う)": "Fixed (use the calibrated template)",
     "ゼロ点(2θ の定数ずれ)": "Zero point (constant 2θ offset)",
     "試料–検出器距離(ビーム方向の試料位置のずれ)": "Sample–detector distance (sample offset along the beam)",

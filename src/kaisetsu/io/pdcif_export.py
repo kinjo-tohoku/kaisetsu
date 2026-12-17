@@ -240,6 +240,7 @@ def _phase_block(project: Project, name: str, ids: dict[str, str]) -> list[str]:
         else:
             adp, u = "Uiso", _value(project, f"{name}:{s.label}:uiso", s.u_iso, 5)
         lines.append(f"{q(s.label)} {s.species} {x} {y} {z} {occ} {adp} {u} {m}")
+    lines += _magnetic_loops(project, name)
     lines += _restraint_loops(project, name)
     aniso = [s for s in st.sites if s.is_anisotropic]
     if aniso:
@@ -254,6 +255,46 @@ def _phase_block(project: Project, name: str, ids: dict[str, str]) -> list[str]:
                 for k, v in zip(keys, s.u_aniso, strict=True)
             ]
             lines.append(f"{q(s.label)} " + " ".join(vals))
+    return lines
+
+
+def _magnetic_loops(project: Project, phase: str) -> list[str]:
+    """磁気構造の相の、磁気対称操作(時間反転つき)とモーメントの表(magCIF の項目)。無ければ空。"""
+    st = project.phases[phase].structure
+    if not st.is_magnetic:
+        return []
+    q = gemmi.cif.quote
+    sg = st.spacegroup
+    lines: list[str] = []
+    if sg.magnetic_name:
+        lines.append(f"_space_group_magn.name_BNS {q(_ascii(sg.magnetic_name))}")
+    lines += [
+        "loop_",
+        "_space_group_symop_magn_operation.id",
+        "_space_group_symop_magn_operation.xyz",
+    ]
+    lines += [
+        f"{i} {op.triplet},{op.time_reversal:+d}" for i, op in enumerate(sg.operations, start=1)
+    ]
+    lines += [
+        "loop_",
+        "_space_group_symop_magn_centering.id",
+        "_space_group_symop_magn_centering.xyz",
+        "1 x,y,z,+1",
+        "loop_",
+        "_atom_site_moment.label",
+        "_atom_site_moment.crystalaxis_x",
+        "_atom_site_moment.crystalaxis_y",
+        "_atom_site_moment.crystalaxis_z",
+    ]
+    for s in st.sites:
+        if s.moment is None:
+            continue
+        vals = [
+            _value(project, f"{phase}:{s.label}:{tag}", float(v), 4)
+            for tag, v in zip(("mx", "my", "mz"), s.moment, strict=True)
+        ]
+        lines.append(f"{q(s.label)} " + " ".join(vals))
     return lines
 
 

@@ -36,10 +36,15 @@ DISTANCE_TOL = 0.01
 
 @dataclass(frozen=True, eq=False)
 class SymOp:
-    """対称操作 x' = R x + t(分率座標に作用)。"""
+    """対称操作 x' = R x + t(分率座標に作用)。
+
+    time_reversal は磁気空間群の時間反転(+1 か −1)。磁気モーメントだけに効き、原子の位置と
+    変位パラメータには関係しない。等しいかどうかの判定にも入れない(R と t だけで比べる)。
+    """
 
     rot: IntArray
     trans: FloatArray
+    time_reversal: int = 1
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "rot", np.asarray(self.rot, dtype=np.int64).reshape(3, 3))
@@ -88,6 +93,17 @@ class SymOp:
         h = np.asarray(hkl, dtype=np.int64)
         return np.asarray(h @ self.rot)
 
+    def transform_moment(self, moment: npt.ArrayLike) -> FloatArray:
+        """磁気モーメントを変換する: M' = θ det(R) R M。
+
+        M は格子ベクトルを基底にした成分(m = Σ M_i a_i)。モーメントは軸性ベクトルなので、
+        反転や鏡映のような非固有回転(det R = −1)では符号が変わる。θ は時間反転。
+        出典: D. B. Litvin, Magnetic Group Tables(IUCr, 2013)1 章。
+        """
+        det = round(float(np.linalg.det(self.rot)))
+        m = np.asarray(moment, dtype=np.float64)
+        return np.asarray(self.time_reversal * det * (m @ self.rot.T))
+
     def transform_uij(self, u: FloatArray) -> FloatArray:
         """異方性変位テンソル U^{ij}(3x3, 反変成分)を変換する: U' = R U R^T。"""
         return np.asarray(self.rot @ u @ self.rot.T)
@@ -111,6 +127,8 @@ class SpaceGroup:
         self._ops: tuple[SymOp, ...] = tuple(SymOp.from_gemmi(op) for op in ops)
         if not self._ops:
             raise ValueError(tr("対称操作が 1 つもありません"))
+        #: 磁気空間群の名前(magCIF の BNS 記号など。磁気でなければ空)
+        self.magnetic_name = ""
 
     # ------------------------------------------------------------------
     # 構築
@@ -150,6 +168,95 @@ class SpaceGroup:
     @classmethod
     def from_gemmi(cls, sg: gemmi.SpaceGroup) -> SpaceGroup:
         return cls(sg.operations(), sg)
+
+    @classmethod
+    def from_magnetic_symops(
+        cls, operations: Iterable[str], centerings: Iterable[str] = (), name: str = ""
+    ) -> SpaceGroup:
+        """magCIF の磁気対称操作("x,y,z,+1"、"-x,y+1/2,-z,-1" など)から構築する。
+
+        4 つ目の項が時間反転(+1 / −1)。centerings は中心化の並進(反並進は −1 を付けて書く。
+        `_space_group_symop_magn_centering.xyz`)で、operations の各操作と掛け合わせる。
+        原子の位置には時間反転を無視した操作が効くので、反並進のある群(BNS の IV 型)では、
+        磁気の単位胞が核の単位胞の何倍かになっている。
+
+        時間反転だけの操作(1′)を含む群(常磁性の灰色群)は、モーメントが 0 になるので扱わない。
+        """
+
+        def parse(text: str) -> tuple[SymOp, int]:
+            parts = [p.strip() for p in str(text).split(",")]
+            try:
+                if len(parts) < 4:
+                    raise ValueError(text)
+                theta = int(float(parts[3]))
+                if theta not in (1, -1):
+                    raise ValueError(text)
+                return SymOp.from_triplet(",".join(parts[:3])), theta
+            except (ValueError, RuntimeError):
+                raise ValueError(
+                    tr(
+                        "磁気対称操作を解釈できません: {text!r}"
+                        "('x,y,z,+1' のように、4 つ目に時間反転の +1 か -1 を書きます)",
+                        text=text,
+                    )
+                ) from None
+
+        base = [parse(t) for t in operations]
+        cens = [parse(t) for t in centerings] or [(SymOp.from_triplet("x,y,z"), 1)]
+        if not base:
+            raise ValueError(tr("対称操作が 1 つもありません"))
+        known: dict[tuple[bytes, tuple[int, ...]], int] = {}
+        listed: list[SymOp] = []
+        for cen, cen_theta in cens:
+            if not np.array_equal(cen.rot, np.eye(3, dtype=np.int64)):
+                raise ValueError(
+                    tr("中心化の操作は並進だけにしてください: {triplet}", triplet=cen.triplet)
+                )
+            for op, theta in base:
+                full = SymOp(op.rot, (op.trans + cen.trans) % 1.0)
+                key = _op_key(full)
+                if known.setdefault(key, theta * cen_theta) != theta * cen_theta:
+                    raise ValueError(_gray_group_error())
+                listed.append(full)
+        ops = gemmi.GroupOps([op.to_gemmi() for op in listed])
+        ops.add_missing_elements()
+        sg = cls(ops)
+        sg._assign_time_reversals(known)
+        sg.magnetic_name = str(name)
+        return sg
+
+    def _assign_time_reversals(self, known: dict[tuple[bytes, tuple[int, ...]], int]) -> None:
+        """操作ごとの時間反転を割り当てる。書かれていない操作は、書かれた操作の積から決める。"""
+        table = dict(known)
+        by_key = {_op_key(op): op for op in self._ops}
+        missing = [k for k in by_key if k not in table]
+        while missing:
+            before = len(table)
+            items = [(by_key[k], t) for k, t in table.items() if k in by_key]
+            for a, ta in items:
+                for b, tb in items:
+                    c = SymOp(a.rot @ b.rot, (a.rot @ b.trans + a.trans) % 1.0)
+                    key = _op_key(c)
+                    if table.setdefault(key, ta * tb) != ta * tb:
+                        raise ValueError(_gray_group_error())
+            missing = [k for k in by_key if k not in table]
+            if len(table) == before and missing:
+                raise ValueError(tr("磁気対称操作から群を閉じられません(操作が足りません)"))
+        self._ops = tuple(SymOp(op.rot, op.trans, table[_op_key(op)]) for op in self._ops)
+        self.__dict__.pop("time_reversals", None)
+        # 積どうしが食い違わないか(θ が群の準同型になっているか)。全部の組 a·b を配列でまとめて
+        # 作り、積の操作の θ が θ_a θ_b になっているかを見る(F 格子の立方晶は 192 × 192 組)
+        rots, trans, theta = self.rotations, self.translations, self.time_reversals
+        codes = _op_codes(rots, trans)
+        order = np.argsort(codes)
+        prod_rot = np.einsum("aij,bjk->abik", rots, rots).reshape(-1, 3, 3)
+        prod_trans = (np.einsum("aij,bj->abi", rots, trans) + trans[:, None, :]).reshape(-1, 3)
+        prod_codes = _op_codes(prod_rot, prod_trans)
+        pos = np.clip(np.searchsorted(codes[order], prod_codes), 0, len(codes) - 1)
+        if not np.array_equal(codes[order][pos], prod_codes):
+            raise ValueError(tr("磁気対称操作から群を閉じられません(操作が足りません)"))
+        if not np.array_equal(theta[order][pos], np.outer(theta, theta).ravel()):
+            raise ValueError(_gray_group_error())
 
     # ------------------------------------------------------------------
     # 基本情報
@@ -275,6 +382,16 @@ class SpaceGroup:
         return np.stack([op.trans for op in self._ops])
 
     @cached_property
+    def time_reversals(self) -> IntArray:
+        """全操作の時間反転 (N,)。磁気空間群でなければ全部 +1。"""
+        return np.array([op.time_reversal for op in self._ops], dtype=np.int64)
+
+    @property
+    def has_time_reversal(self) -> bool:
+        """時間反転を伴う操作(θ = −1)があるか。"""
+        return bool(np.any(self.time_reversals < 0))
+
+    @cached_property
     def laue_rotations(self) -> IntArray:
         """ラウエ群(点群 + 反転)の相異なる回転行列 (M, 3, 3)。反射の等価性判定に使う。"""
         rots = np.concatenate([self.rotations, -self.rotations])
@@ -299,6 +416,24 @@ class SpaceGroup:
             phase = h @ trans
             frac = np.abs(phase - np.round(phase))
             absent |= same & (frac > 1e-6)
+        return absent
+
+    def is_absent_magnetic(self, hkl: npt.ArrayLike) -> BoolArray:
+        """磁気構造の反射の一覧から落としてよい反射(核も磁気も必ず 0 になるもの)。
+
+        核の消滅則は時間反転を無視した全操作で決まるが、反並進(並進 + 時間反転)で核が消える
+        反射は、磁気反射が出る場所である。らせん・映進による磁気の消滅はモーメントの向きに
+        よるので、ここでは時間反転を伴わない純粋な並進(磁気の格子の中心化)による消滅だけを
+        落とす。残した反射のうち実際に 0 のものは、構造因子の計算で 0 になる。
+        """
+        h = np.atleast_2d(np.asarray(hkl, dtype=np.int64))
+        absent = np.zeros(len(h), dtype=bool)
+        eye = np.eye(3, dtype=np.int64)
+        for op in self._ops:
+            if op.time_reversal != 1 or not np.array_equal(op.rot, eye):
+                continue
+            phase = h @ op.trans
+            absent |= np.abs(phase - np.round(phase)) > 1e-6
         return absent
 
     def laue_equivalents(self, hkl: npt.ArrayLike) -> IntArray:
@@ -400,10 +535,32 @@ class SpaceGroup:
         return bool(
             np.array_equal(self.rotations, other.rotations)
             and np.allclose(self.translations, other.translations)
+            and np.array_equal(self.time_reversals, other.time_reversals)
         )
 
     def __hash__(self) -> int:
         return hash((self.number, self.n_operations))
+
+
+def _op_key(op: SymOp) -> tuple[bytes, tuple[int, ...]]:
+    """操作を見分ける鍵(回転と、単位胞に寄せた並進。時間反転は入れない)。"""
+    den = int(_DEN)
+    return op.rot.tobytes(), tuple(round(float(v) * den) % den for v in op.trans)
+
+
+def _op_codes(rots: IntArray, trans: FloatArray) -> IntArray:
+    """操作 (N 個) を 1 つの整数で表す(`_op_key` と同じく、回転と単位胞に寄せた並進で見分ける)。"""
+    den = int(_DEN)
+    r = (rots.reshape(-1, 9) + 4) @ (9 ** np.arange(9, dtype=np.int64))
+    t = np.mod(np.rint(trans * den).astype(np.int64), den) @ (den ** np.arange(3, dtype=np.int64))
+    return np.asarray(r * den**3 + t, dtype=np.int64)
+
+
+def _gray_group_error() -> str:
+    return tr(
+        "時間反転だけが違う操作の組があります(常磁性の灰色群、または操作の書き間違い)。"
+        "モーメントの並んだ磁気構造の磁気空間群を指定してください"
+    )
 
 
 def _within_tolerance(d: FloatArray, tol: float | None, lattice: Lattice | None) -> BoolArray:

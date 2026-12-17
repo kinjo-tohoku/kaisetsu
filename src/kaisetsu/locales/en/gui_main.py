@@ -3,7 +3,7 @@
 T: dict[str, str] = {
     # ---- main_window: ファイルダイアログ・窓 ----
     "PDF G(r) (*.gr *.dat *.txt *.csv);;すべて (*)": "PDF G(r) (*.gr *.dat *.txt *.csv);;All files (*)",
-    "CIF (*.cif);;すべて (*)": "CIF (*.cif);;All files (*)",
+    "CIF (*.cif *.mcif);;すべて (*)": "CIF (*.cif *.mcif);;All files (*)",
     "kaisetsu プロジェクト (*.kaisetsu.json *.json);;すべて (*)": "kaisetsu project (*.kaisetsu.json *.json);;All files (*)",
     "PNG 画像 (*.png);;SVG 画像 (*.svg)": "PNG image (*.png);;SVG image (*.svg)",
     "kaisetsu {version} — 粉末回折 Rietveld / PDF / MEM 解析[*]": "kaisetsu {version} — Powder diffraction analysis: Rietveld / PDF / MEM[*]",
@@ -212,4 +212,16 @@ T: dict[str, str] = {
     "精密化した構造(標準不確かさ付き)、観測と計算のパターン、重み、除外領域、精密化の条件と拘束を 1 つの CIF に書き出します。別のソフトで図と R 因子を再現できます": "Writes the refined structure (with standard uncertainties), the observed and calculated patterns, the weights, the excluded regions, and the refinement conditions and constraints into one CIF. The plot and the R factors can be reproduced in other software",
     "pdCIF に書き出す": "Export as pdCIF",
     "pdCIF を書き出しました: {path}": "Exported pdCIF: {path}",
+    # ---- 磁気構造
+    "磁気": "Magnetic",
+    "磁気形状因子の設定": "Magnetic form factors",
+    "磁気形状因子の設定…": "Magnetic form factors…",
+    "磁気散乱の強度は、磁性イオンの磁気形状因子(不対電子の広がりによる角度依存)で高角ほど弱くなります。形状因子は価数で変わり、モーメントの大きさの値に効くので、試料の価数に合うイオンを選んでください(金属・合金では価数 0)。\nランデの g 因子は、3d 遷移金属ではふつう 2(スピンだけ)、希土類ではイオンの基底状態の値です(イオンを選ぶと入ります)。": "Magnetic scattering becomes weaker at high angles through the magnetic form factor of the magnetic ion (the angular dependence caused by the spatial extent of the unpaired electrons). The form factor depends on the valence and affects the size of the refined moment, so choose the ion that matches the valence in your sample (valence 0 for metals and alloys).\nThe Landé g factor is normally 2 (spin only) for 3d transition metals, and the ground-state value of the ion for rare earths (it is filled in when you choose the ion).",
+    "サイト": "Site",
+    "磁気形状因子のイオン": "Ion for the magnetic form factor",
+    "ランデの g 因子": "Landé g factor",
+    "この元素の係数がありません": "No coefficients for this element",
+    "磁気構造の相(magCIF から読み込んだ相)の、磁気形状因子のイオン(価数)とランデの g 因子を選びます": "Choose the ion (valence) for the magnetic form factor and the Landé g factor of a magnetic phase (a phase read from a magCIF)",
+    "相 {name} の磁気形状因子を変えました: {what}": "Changed the magnetic form factors of phase {name}: {what}",
+    "相 {name} には磁気モーメントがありません。磁気構造は、磁気対称操作とモーメントの書かれた magCIF(.mcif)を「CIF から相を追加」で読み込むと使えます": "Phase {name} has no magnetic moments. To use a magnetic structure, read a magCIF (.mcif) that contains the magnetic symmetry operations and the moments with “Add phase from CIF”",
 }

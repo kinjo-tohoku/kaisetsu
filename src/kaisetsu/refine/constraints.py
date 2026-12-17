@@ -189,6 +189,32 @@ def adp_constraint(
     return constraint_from_projector(proj, vals, 1e-8)
 
 
+def moment_constraint(
+    spacegroup: SpaceGroup,
+    xyz: npt.ArrayLike,
+    moment: npt.ArrayLike | None = None,
+    tol: float | None = None,
+    *,
+    lattice: Lattice,
+) -> SymmetryConstraint:
+    """磁気モーメント (mx, my, mz)(結晶軸の向きの成分 [μB])の対称拘束。
+
+    サイト対称群の操作 (R, θ) で M' = θ det(R) R M(M は格子ベクトルを基底にした成分)が元に戻る
+    成分だけが許される。射影 P = (1/n) Σ θ det(R) R を、結晶軸の成分 m_i = M_i |a_i| に直して使う。
+    サイト対称で全部の成分が消える位置(モーメントを持てない位置)では、3 成分とも固定になる。
+    """
+    ops = spacegroup.site_symmetry(np.asarray(xyz, dtype=np.float64), tol, lattice=lattice)
+    proj = np.zeros((3, 3))
+    for op in ops:
+        det = round(float(np.linalg.det(op.rot)))
+        proj += op.time_reversal * det * op.rot
+    proj /= len(ops)
+    lengths = np.array([lattice.a, lattice.b, lattice.c])
+    proj_axis = (lengths[:, None] * proj) / lengths[None, :]
+    vals = np.zeros(3) if moment is None else np.asarray(moment, dtype=np.float64).reshape(3)
+    return constraint_from_projector(proj_axis, vals, 1e-8)
+
+
 @dataclass(frozen=True)
 class LatticeConstraint:
     """晶系による格子定数 (a, b, c, α, β, γ) の拘束。"""

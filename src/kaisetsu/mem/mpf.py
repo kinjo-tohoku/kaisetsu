@@ -86,6 +86,18 @@ def total_scattering_f000(project: Project, phase: str, hist: int) -> tuple[floa
     return pos, neg
 
 
+def _refuse_magnetic(project: Project, hist: int, phase: str) -> None:
+    """磁気構造の相の中性子データを断る(観測強度から核の分 |F_N|² だけを取り出せない)。"""
+    if project.histograms[hist].is_neutron and project.phases[phase].structure.is_magnetic:
+        raise ValueError(
+            tr(
+                "磁気構造の相 {phase} の中性子データでは MEM を使えません"
+                "(観測強度に磁気散乱が入っていて、核の散乱長密度の構造因子に分けられません)",
+                phase=phase,
+            )
+        )
+
+
 def observed_structure_factors(
     project: Project,
     hist: int,
@@ -108,6 +120,7 @@ def observed_structure_factors(
     異常分散が残っているので同じ比を掛ける。比は構造モデルから計算し、MPF では構造を動かさない
     ので 1 周目と同じ値になる。
     """
+    _refuse_magnetic(project, hist, phase)
     h = project.histograms[hist]
     res = project.calculate(hist)
     names = list(h.contributions)
@@ -346,6 +359,7 @@ def mem_input_from_pawley(
       「強度の和だけを拘束する」を選んでも Pawley の経路では無視された)
     位相は f0 だけのモデルの構造因子(X 線)か、モデルの構造因子(中性子)から取る。
     """
+    _refuse_magnetic(project, hist, phase)
     tbl, _sol = project._pawley_raw(hist, phase)
     hkl, f2, sig2 = project.pawley_structure_factors(hist, phase)
     h = project.histograms[hist]

@@ -93,7 +93,7 @@ def _pdf_filter() -> str:
 
 
 def _cif_filter() -> str:
-    return tr("CIF (*.cif);;すべて (*)")
+    return tr("CIF (*.cif *.mcif);;すべて (*)")
 
 
 def _project_filter() -> str:
@@ -248,6 +248,7 @@ class MainWindow(QMainWindow):
             ("格子", "*:cell:*", "phase"),
             ("原子", "*:*:[xyz]", "phase"),
             ("U", "*:*:u*", "phase"),
+            ("磁気", "*:*:m[xyz]", "phase"),
             ("装置", "h*:inst:*", "hist"),
             ("試料", "h*:sample:*", "hist"),
             ("背景", "h*:bkg:*", "hist"),
@@ -412,6 +413,15 @@ class MainWindow(QMainWindow):
             m_data, tr("データ範囲と除外領域(&E)…"), self.edit_range, "Ctrl+E"
         )
         self.act_isotopes = self._add_action(m_data, tr("中性子の同位体…"), self.edit_isotopes)
+        self.act_magnetic_form = self._add_action(
+            m_data, tr("磁気形状因子の設定…"), self.edit_magnetic_form
+        )
+        self.act_magnetic_form.setToolTip(
+            tr(
+                "磁気構造の相(magCIF から読み込んだ相)の、磁気形状因子のイオン(価数)と"
+                "ランデの g 因子を選びます"
+            )
+        )
         self.act_phase = self._add_action(
             m_data,
             tr("相の設定(Rietveld / Le Bail / Pawley、選択配向軸、異方性)…"),
@@ -675,13 +685,16 @@ class MainWindow(QMainWindow):
                 text = tr(
                     "{name}  ({sg}, {n} サイト、{mode})",
                     name=ph.name,
-                    sg=st.spacegroup.hm,
+                    sg=st.spacegroup.magnetic_name or st.spacegroup.hm,
                     n=st.n_sites,
                     mode=mode,
                 )
             else:
                 text = tr(
-                    "{name}  ({sg}, {n} サイト)", name=ph.name, sg=st.spacegroup.hm, n=st.n_sites
+                    "{name}  ({sg}, {n} サイト)",
+                    name=ph.name,
+                    sg=st.spacegroup.magnetic_name or st.spacegroup.hm,
+                    n=st.n_sites,
                 )
             item = QTreeWidgetItem([text])
             item.setData(0, Qt.ItemDataRole.UserRole, ("phase", ph.name))
@@ -1555,7 +1568,7 @@ class MainWindow(QMainWindow):
             tr(
                 "相を追加しました: {name} ({sg}, {lattice})",
                 name=name,
-                sg=st.spacegroup.hm,
+                sg=st.spacegroup.magnetic_name or st.spacegroup.hm,
                 lattice=st.lattice,
             )
         )
@@ -1688,6 +1701,56 @@ class MainWindow(QMainWindow):
         what = tr("、").join(f"{el} → {iso}" for el, iso in sel.items()) or tr("すべて天然")
         self.log(tr("h{i}: 中性子の同位体を {what} にしました", i=self.current_hist, what=what))
         self.mark_dirty()
+        self._refresh_all()
+
+    def edit_magnetic_form(self) -> None:
+        """磁気モーメントのあるサイトの、磁気形状因子のイオンとランデの g 因子を選ぶ。"""
+        title = tr("磁気形状因子の設定")
+        if not self.project.phases:
+            self._inform(title, tr("先に CIF から相を追加してください"))
+            return
+        if self._running:
+            self._inform(title, tr("精密化の実行中は使えません(Esc で中止)"))
+            return
+        name = self.current_phase or next(iter(self.project.phases))
+        sites = [s for s in self.project.phases[name].structure.sites if s.moment is not None]
+        if not sites:
+            self._inform(
+                title,
+                tr(
+                    "相 {name} には磁気モーメントがありません。磁気構造は、磁気対称操作とモーメントの"
+                    "書かれた magCIF(.mcif)を「CIF から相を追加」で読み込むと使えます",
+                    name=name,
+                ),
+            )
+            return
+        from kaisetsu.gui.magnetic_dialog import MagneticFormDialog
+
+        dlg = MagneticFormDialog(sites, self)
+        if dlg.exec() != MagneticFormDialog.DialogCode.Accepted:
+            return
+        chosen = dlg.selection()
+        changed: list[str] = []
+        for site in sites:
+            if site.label not in chosen:
+                continue
+            ion, g = chosen[site.label]
+            if ion == site.magnetic_ion and abs(g - site.lande_g) < 1e-9:
+                continue
+            site.magnetic_form = ion
+            site.lande_g = g
+            changed.append(f"{site.label}: {ion}, g = {g:.4f}")
+        if not changed:
+            return
+        # 形状因子を変える前の値に戻しても、形状因子は変えたままになる。直近の精密化の esd と診断も
+        # 変える前のモデルのもの
+        self.project.invalidate_results()
+        self._forget_undo()
+        self._discard_fit_record()
+        self.mark_dirty()
+        self.log(
+            tr("相 {name} の磁気形状因子を変えました: {what}", name=name, what="; ".join(changed))
+        )
         self._refresh_all()
 
     def edit_instrument(self) -> None:
@@ -1893,7 +1956,12 @@ class MainWindow(QMainWindow):
         self._refresh_plot()
         self._refresh_structure()  # 表で直した座標を 3D 表示にも反映する
         if self.project.phases and (self.project.histograms or self.project.pdf_datasets):
-            rf = self.project.rfactors()["total"]
+            try:
+                rf = self.project.rfactors()["total"]
+            except Exception:
+                # 計算できない理由は、図を描き直すところ(_refresh_plot)がログに出している
+                # (磁気形状因子の係数が無いイオンなど)。ここで例外を外に漏らさない
+                return
             self.log(tr("計算: {rf}", rf=rf))
 
     def fix_all(self) -> None:
@@ -2084,7 +2152,7 @@ class MainWindow(QMainWindow):
                 tr(
                     "手順 '{name}' で精密化を開始({n} 段階)",
                     name=tr(worker.recipe.name),
-                    n=len(worker.recipe.steps),
+                    n=len(worker.recipe.steps_for(self.project)),
                 )
             )
         self._thread.start()
@@ -2260,7 +2328,12 @@ class MainWindow(QMainWindow):
                 tr("結果の要約"), tr("精密化の実行中は表示できません(終わってから開いてください)")
             )
             return
-        text = self.project.summary()
+        try:
+            text = self.project.summary()
+        except Exception as exc:
+            # モデルが計算できない状態(磁気形状因子の係数が無いイオンなど)
+            self._inform(tr("結果の要約"), tr("計算に失敗しました: {error}", error=exc))
+            return
         notes = self.project.diagnostics()
         if notes:
             text += "\n\n" + tr("注意:") + "\n" + "\n".join(f"- {n}" for n in notes)
