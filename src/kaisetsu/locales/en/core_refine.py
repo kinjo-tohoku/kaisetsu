@@ -465,4 +465,7 @@ T: dict[str, str] = {
     "磁気モーメントの表がありますが、磁気対称操作(_space_group_symop_magn_operation.xyz)が書かれていないので、磁気構造としては読みませんでした(核の構造だけを読みました)": "There is a table of magnetic moments but no magnetic symmetry operations (_space_group_symop_magn_operation.xyz), so the file was not read as a magnetic structure (only the nuclear structure was read)",
     "相 {phase} は {axis} 軸の向きの原点が対称性で決まらない(極性の空間群)ので、{site} の {tag} を固定して原点にします": "Phase {phase}: the origin along the {axis} axis is not fixed by symmetry (polar space group), so {tag} of {site} is kept fixed to define the origin",
     "相 {phase} は {axis} 軸の向きの原点が対称性で決まらない空間群(極性)なので、その向きの座標は原子どうしの差しか決まりません。いちばん重い原子の {tag} を固定するのがふつうです(標準の手順は自動で固定します)。": "Phase {phase} has a polar space group in which the origin along the {axis} axis is not fixed by symmetry, so only differences between the coordinates of atoms along that axis are determined. The usual choice is to fix {tag} of the heaviest atom (the standard recipe does this automatically).",
+    "{names} はモデルで 0 なので動かしません(対称性では許されますが、0 からは強度が変わり始めないので決まりません。モーメントの傾きを調べるときは、小さい値を入れてから手で動かしてください)": "{names} are zero in the model and are not refined (they are allowed by symmetry, but starting from zero the intensities do not change, so they cannot be determined. To test a canting of the moment, enter a small value and refine them by hand)",
+    "磁気空間群: 対称操作 {n} 個(時間反転を伴うもの {primed} 個)": "Magnetic space group: {n} symmetry operations ({primed} with time reversal)",
+    "{first} など {n} サイト": "{first} and others ({n} sites)",
 }

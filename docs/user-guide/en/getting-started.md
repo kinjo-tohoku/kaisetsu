@@ -679,9 +679,10 @@ ordered sample contains magnetic reflections in addition to the nuclear ones. ka
 structure described by a magnetic space group (a magCIF with magnetic symmetry operations and moments) and
 refines the moments together with the nuclear structure.
 
-1. Prepare a magCIF (.mcif) of the magnetic structure. Known structures from MAGNDATA on the Bilbao
-   Crystallographic Server, candidates made with ISODISTORT or k-SUBGROUPSMAG, and files exported by GSAS-II,
-   FullProf or Jana can be used. Read it with **Data → Add phase from CIF**.
+1. Prepare a magCIF (.mcif) of the magnetic structure: a file with the table of magnetic symmetry operations
+   and a table of moments given as components along the crystal axes (known structures from MAGNDATA on the
+   Bilbao Crystallographic Server, candidates made with ISODISTORT, the magnetic-cell magCIF written by
+   FullProf, …). Read it with **Data → Add phase from CIF**.
 2. The parameter table shows the moment components `<phase>:<site>:mx|my|mz` (in μB). The components are
    along the crystal axes a, b and c, as in the magCIF. Components that symmetry fixes at zero or ties to
    another component are fixed or constrained automatically. The **Magnetic** button above the table shows
@@ -696,6 +697,9 @@ refines the moments together with the nuclear structure.
 4. **Refine with standard recipe** contains a "Magnetic moments" stage only when a magnetic phase is in
    neutron data. When refining by hand, tick the moment components after the scale factor and the peak
    widths fit.
+   Components that are zero in the model you read are not refined even when symmetry allows them (starting
+   from zero the intensities do not change, so they cannot be determined; this is reported in the log). To
+   test a canting of the moment, enter a small value and refine the component by hand.
 5. **Refine → Show summary** lists the size of the moment of each site with its standard uncertainty and
    the components. **File → Export phase as CIF** writes a magCIF, and the pdCIF contains the magnetic
    symmetry operations and the table of moments.

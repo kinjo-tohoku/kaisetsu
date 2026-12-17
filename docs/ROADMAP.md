@@ -235,11 +235,14 @@ Python: `requires-python >= 3.12`。ローカル開発は 3.14(全依存が解�
   段階を入れた。磁気形状因子は ⟨j0⟩ + (2/g − 1)⟨j2⟩(`scattering/magnetic.py`。価数の無い元素記号には
   よくある磁性イオンを選び、希土類の g はフント則の値。GUI は「データ → 磁気形状因子の設定」)。
   軸が直交する 4 ケースで GSAS-II の磁気 F² と丸めの範囲で一致。斜交軸は GSAS-II 5.7.4 の値が手計算と
-  合わないので、手計算のテストで確かめた。記録: `docs/validation/magnetic_structure.md`。
+  合わないので、手計算のテストと FullProf.2k 8.50 との比較で確かめた(単斜・六方を含む 10 ケースで
+  相対 10⁻⁶、表の 97 イオンの係数も同じ。`validation/fullprof/`)。実測データは FullProf の例題の
+  CuF2(1 K、磁気の単位胞 2a × b × 2c)で、モーメントが FullProf 0.757(10) μB に対して 0.758(13) μB。
+  記録: `docs/validation/magnetic_structure.md`。
   磁気形状因子の係数の表(Brown、97 イオン)は `scattering/tables/brown_magnetic.py`
   (`tools/gen_magnetic_form_factors.py` で periodictable から生成。GSAS-II が使った値と 1.4 × 10⁻³ 以内)。
   未実装: 5d(Ir、Os)の係数、伝播ベクトルでの記述、非整合の構造、磁気構造の候補の生成、
-  既知の磁気構造の実データでの確認。
+  粉末では決まらないモーメントの向きの自動の扱い。
 - 微細構造: 歪みの異方性(Stephens 型)は実装済み(`profile/stephens.py`、ラウエ群の拘束は射影で自動)。
   結晶子サイズの一軸異方性も実装済み(`PhaseContribution.size_axis` / `size_axial_um`、
   1/p(φ) = sqrt(sin²φ/p_i² + cos²φ/p_a²)、CW と TOF の両方)。楕円体モデル、Williamson-Hall は未実装。
@@ -332,7 +335,7 @@ GUI の「結果の確かさを調べる」、CLI の `kaisetsu check`。初期�
 2. **性質テスト**: 対称操作で F が不変、Friedel 対、格子定数を変えたときの d の単調性。
 3. **回帰テスト**: 固定入力に対する数値を固定し、意図しない変化を検出。
 4. **ラウンドトリップ**: 合成パターンから真値を回収。
-5. **外部突き合わせ**: GSAS-II(Rietveld)、pdffit2(PDF)、Dysnomia(MEM)。比較スクリプトとその結果(バージョン・日付・差分表)を `docs/validation/` に残す。
+5. **外部突き合わせ**: GSAS-II(Rietveld)、FullProf(磁気構造)、pdffit2(PDF)、Dysnomia(MEM)。比較スクリプトとその結果(バージョン・日付・差分表)を `docs/validation/` に残す。
 6. **公開実データ**: GSAS-II 同梱 PbSO4(実験室X線・D1A中性子)、GSAS-II チュートリアル公開データ(放射光・中性子)、diffpy の Ni PDF データ。出典とライセンスを `data/public/README.md` に明記する。
 7. **初心者の使い方の再現**: opXRD(Zenodo、CC BY 4.0)の構造ラベル付きパターンに GUI の既定で一発の標準解析を当て、人が順に確かめる手順(異物除外・ハンプ・Kα2・背景・配向・Stephens)と Le Bail を並べて、「一発で何がダメか」を記録する(`docs/validation/opxrd_cases.md`)。標準手順やウィザードの既定を変えたら再実行する。
 
@@ -357,7 +360,7 @@ Phase 0〜6 は完了(進捗表参照)。この先の優先順位:
 1. 身内 2〜3 名での試用と、つまずいた点の修正(入門ガイドの改訂)。研究室の回折装置のファイルを 1 つ受け取って
    リーダーを確認する(Bruker RAW4.00 は合成テストのみ)。
 2. TOF 中性子は実装済み(吸収・消衰・複数バンク・GSAS-II との精密化比較も)。磁気構造は第 1 段階を実装
-   (5 節 Phase 7 以降)。残りは既知の磁気構造の実データでの確認。
+   (5 節 Phase 7 以降。FullProf と実測データでも確認)。
 3. Dysnomia との MEM の数値比較(例題データが要る)。結晶子サイズの楕円体モデル。
 4. 説明文・ダイアログ本文の英語化(主要メニューは `--lang en` で済んでいる)。GitHub に push 済み。Release は
    `v0.1.0`(2026-10-12)、`v0.1.1`(2026-10-13: Type0m、opXRD、Le Bail 分配の修正、発散ガード)、

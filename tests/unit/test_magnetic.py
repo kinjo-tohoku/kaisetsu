@@ -493,6 +493,20 @@ def test_magcif_round_trip(tmp_path: Path) -> None:
         else:
             assert any(f"磁気形状因子は {ion} のものを使います" in t for t in told)
         assert any("ランデの g 因子を 1.2500" in t for t in told) == (symbol == "Ho")
+    # 同じ元素のサイトがたくさんあるファイル(磁気原子を全部並べた P1): 知らせは 1 回にまとめる
+    many = old.replace(
+        "Mn Mn 0 0 0", "\n".join(f"Ho{k} Ho 0.{k} 0 0" for k in range(1, 7))
+    ).replace("Mn 0.0 0.0 2.00(5)", "\n".join(f"Ho{k} 0 0 8.0" for k in range(1, 7)))
+    (tmp_path / "many.mcif").write_text(many + "\n", encoding="utf-8")
+    told = []
+    st_many = Structure.from_cif(str(tmp_path / "many.mcif"), warnings=told)
+    assert sum(s.moment is not None for s in st_many.sites) == 6
+    assert all(
+        s.magnetic_form == "Ho3+" and s.lande_g == pytest.approx(1.25) for s in st_many.sites
+    )
+    assert sum("磁気形状因子は Ho3+ のものを使います" in t for t in told) == 1
+    assert sum("ランデの g 因子を 1.2500" in t for t in told) == 1
+    assert any("Ho1 など 6 サイト: 磁気形状因子は" in t for t in told)
     # 係数の無い元素: 読み込めるが、計算できないことを知らせる
     (tmp_path / "ir.mcif").write_text(old.replace("Mn Mn 0 0 0", "Mn Ir 0 0 0") + "\n", "utf-8")
     told = []
@@ -670,6 +684,17 @@ def test_standard_recipe_refines_moments_only_when_there_are_any() -> None:
     )
     xray.build_parameters()
     assert "P:Mn:mx" in xray.params and step not in recipe.steps_for(xray)
+    # モデルで 0 の成分は、対称性で許されていても動かさない(0 からは強度が変わり始めない)。
+    # 理由をログに出す
+    assert step.filter is not None and step.prepare is not None
+    assert step.filter(magnetic, magnetic.params["P:Mn:mx"])
+    assert not magnetic.params["P:Mn:my"].locked
+    assert not step.filter(magnetic, magnetic.params["P:Mn:my"])
+    (line,) = step.prepare(magnetic, step)
+    assert "P:Mn:my, P:Mn:mz はモデルで 0 なので動かしません" in line
+    # 全部の成分が 0 でも段階は通り、動かさない理由だけが出る
+    zero = _neutron_project(_afm((0.0, 0.0, 0.0), ion=TEST_ION))
+    assert step in recipe.steps_for(zero) and len(step.prepare(zero, step)) == 1
     # 対称性で決まる成分(4 回軸の上の a, b 成分)は動かさない
     four = SpaceGroup.from_magnetic_symops(
         ["x,y,z,+1", "-y,x,z,+1", "-x,-y,z,+1", "y,-x,z,+1"], ANTI_I

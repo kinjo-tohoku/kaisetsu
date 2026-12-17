@@ -184,8 +184,12 @@ class Recipe:
         """このプロジェクトで通る段階(対象のパラメータが無い optional な段階を除いたもの)。"""
 
         def has_target(step: Step) -> bool:
+            # 磁気モーメントの段階は、0 の成分しか無くても通す(動かさない理由をログに出すため)
+            check = (
+                _is_moment_candidate if step.filter is _is_moment_seen_by_neutrons else step.filter
+            )
             return any(
-                step.filter is None or step.filter(project, p)
+                check is None or check(project, p)
                 for pat in step.patterns
                 for p in project.params.select(pat)
             )
@@ -1486,7 +1490,7 @@ def _explain_origin_anchors(project: Project, step: Step) -> list[str]:
     ]
 
 
-def _is_moment_seen_by_neutrons(project: Project, p: Parameter) -> bool:
+def _is_moment_candidate(project: Project, p: Parameter) -> bool:
     """磁気モーメントの成分のうち、動かせて、その相が中性子のヒストグラムに入っているもの。
 
     磁気散乱は中性子の強度にしか入らないので、X 線のデータだけではモーメントが決まらない
@@ -1496,6 +1500,36 @@ def _is_moment_seen_by_neutrons(project: Project, p: Parameter) -> bool:
         return False
     head = p.name.split(":", 1)[0]
     return any(h.is_neutron and head in h.contributions for h in project.histograms)
+
+
+def _is_moment_seen_by_neutrons(project: Project, p: Parameter) -> bool:
+    """「磁気モーメント」の段階で動かす成分: 動かせる成分のうち、モデルで 0 でないもの。
+
+    磁気強度はモーメントの 2 次式なので、0 の成分は、値を変え始めても強度がほとんど変わらない
+    (ほかの成分との積の項は、等価な反射の和で消えることが多い)。感度の無い変数として esd が
+    意味を失うので、読み込んだモデルで 0 の成分は、対称性で許されていても動かさない。
+    """
+    return _is_moment_candidate(project, p) and p.value != 0.0
+
+
+def _explain_zero_moments(project: Project, step: Step) -> list[str]:
+    """モデルで 0 のために動かさないモーメントの成分をログに出す。"""
+    skipped = [
+        p.name
+        for pat in step.patterns
+        for p in project.params.select(pat)
+        if _is_moment_candidate(project, p) and p.value == 0.0
+    ]
+    if not skipped:
+        return []
+    return [
+        tr(
+            "{names} はモデルで 0 なので動かしません(対称性では許されますが、0 からは強度が"
+            "変わり始めないので決まりません。モーメントの傾きを調べるときは、小さい値を入れてから"
+            "手で動かしてください)",
+            names=", ".join(skipped),
+        )
+    ]
 
 
 def _occupancy_is_refinable(project: Project, p: Parameter) -> bool:
@@ -1695,6 +1729,7 @@ def standard_recipe(
         [f"{phase}:*:mx", f"{phase}:*:my", f"{phase}:*:mz"],
         15,
         filter=_is_moment_seen_by_neutrons,
+        prepare=_explain_zero_moments,
         optional=True,
     )
     if coordinates:

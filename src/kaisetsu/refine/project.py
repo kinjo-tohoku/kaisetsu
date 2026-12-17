@@ -3063,6 +3063,15 @@ class Project:
                 sg = ph.structure.spacegroup
                 if sg.magnetic_name:
                     lines.append("  " + tr("磁気空間群 {name}", name=sg.magnetic_name))
+                elif sg.has_time_reversal:
+                    lines.append(
+                        "  "
+                        + tr(
+                            "磁気空間群: 対称操作 {n} 個(時間反転を伴うもの {primed} 個)",
+                            n=sg.n_operations,
+                            primed=int(np.sum(sg.time_reversals < 0)),
+                        )
+                    )
                 for label, (value, esd) in self.moment_magnitudes(ph.name).items():
                     site = ph.structure.site(label)
                     assert site.moment is not None
