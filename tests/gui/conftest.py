@@ -23,6 +23,21 @@ os.environ.setdefault(
 
 
 @pytest.fixture(autouse=True)
+def _collect_garbage_in_the_main_thread(qapp):  # type: ignore[no-untyped-def]
+    """GUI のテストの間は、アプリと同じく、循環参照の回収をメインスレッドだけで行う。
+
+    作業スレッドの中で回収が走ると、前のテストが捨てた画面部品(pyqtgraph の図など)がそのスレッド
+    から壊され、プロセスが落ちるか止まる(`kaisetsu.gui.gc_guard`)。テストが終わったら自動の回収に
+    戻す(あとに続く GUI でないテストは、タイマーが回らないので回収されなくなる)。
+    """
+    from kaisetsu.gui.gc_guard import ensure_main_thread_gc, restore_automatic_gc
+
+    ensure_main_thread_gc()
+    yield
+    restore_automatic_gc()
+
+
+@pytest.fixture(autouse=True)
 def _no_modal_confirm(monkeypatch: pytest.MonkeyPatch) -> None:
     """閉じるときの「保存しますか?」を出さない(オフスクリーンではモーダルで止まる)。
 
