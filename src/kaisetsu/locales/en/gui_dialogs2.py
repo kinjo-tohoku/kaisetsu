@@ -247,7 +247,7 @@ T: dict[str, str] = {
     " 分": " min",
     "この時間が過ぎたら、試している途中の手はやめて、そこまでで最良の状態を結果にします(最初の精密化はこの時間では打ち切りません。「中止」は効きます)": 'After this time, the moves still being tried are abandoned and the best state so far becomes the result (the first refinement is not cut off by this limit; "Stop" still works)',
     "時間の上限": "Time limit",
-    "候補を別々のプロセスで同時に試す数です。多いほど速く終わりますが、1 つあたり数百 MB のメモリを使います。1 にすると順に試します。結果は変わりません": "Number of candidates tried at the same time in separate processes. More is faster, but each one uses a few hundred MB of memory. With 1 they are tried one by one. The result does not change",
+    "候補を別々のプロセスで同時に試す数です。多いほど速く終わりますが、1 つあたり 200 MB ほどのメモリを使います。1 にすると順に試します。結果は変わりません": "Number of candidates tried at the same time in separate processes. More is faster, but each one uses about 200 MB of memory. With 1 they are tried one by one. The result does not change",
     "同時に試す数": "Tried at the same time",
     "いま試している手をやめて、そこまでで最良の状態を結果にします": "Abandons the moves being tried and makes the best state so far the result",
     "記録を保存…": "Save record…",
