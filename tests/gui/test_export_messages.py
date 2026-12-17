@@ -77,3 +77,21 @@ def test_export_with_nothing_to_export_says_what_is_missing(
     win.export_cif()
     assert len(infos) == 3
     assert "回折データ" in infos[0] and "回折データ" in infos[1] and "CIF" in infos[2]
+
+
+def test_export_pdcif_writes_structure_and_pattern(
+    qtbot, tiny_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ファイル → 結果を pdCIF に書き出す: 構造とパターンのブロックが入り、ログに残る。"""
+    win = tiny_window
+    win.project.vary("h0:bkg:*", "h0:Ni:scale", "Ni:cell:a")
+    win.project.refine(max_cycles=5)
+    out = tmp_path / "result.cif"
+    monkeypatch.setattr(
+        mw.QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: (str(out), ""))
+    )
+    assert win.act_export_pdcif.isEnabled()
+    win.export_pdcif()
+    text = out.read_text(encoding="utf-8")
+    assert "_pd_calc_intensity_total" in text and "_atom_site_fract_x" in text
+    assert "_cell_length_a 3.5" in text and "pdCIF を書き出しました" in win.log_view.toPlainText()

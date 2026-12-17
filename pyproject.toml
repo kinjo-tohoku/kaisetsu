@@ -102,6 +102,9 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
+# テストが 1 つで 15 分を超えたら、全スレッドの位置を標準エラーに出す(止まったままになる原因を探すため。
+# いちばん長いテストは 2 分ほど。テストは打ち切らない)
+faulthandler_timeout = 900
 markers = [
     "validation: GSAS-II など外部ソフトの参照値と突き合わせる(参照 JSON が必要)",
     "slow: 時間のかかるテスト",

@@ -207,4 +207,9 @@ T: dict[str, str] = {
     "選択した行を削除": "Delete selected rows",
     "全部削除": "Delete all",
     "図の上で Shift を押しながらドラッグしても除外領域を作れます。帯はドラッグで動かせ、右クリックで削除できます。": "You can also create excluded regions by dragging on the plot with Shift held down. Drag a band to move it; right-click it to remove it.",
+    # ---- pdCIF の書き出し
+    "結果を pdCIF に書き出す(構造・データ・計算値。投稿用)…": "Export result as pdCIF (structure, data, calculated pattern; for publication)…",
+    "精密化した構造(標準不確かさ付き)、観測と計算のパターン、重み、除外領域、精密化の条件と拘束を 1 つの CIF に書き出します。別のソフトで図と R 因子を再現できます": "Writes the refined structure (with standard uncertainties), the observed and calculated patterns, the weights, the excluded regions, and the refinement conditions and constraints into one CIF. The plot and the R factors can be reproduced in other software",
+    "pdCIF に書き出す": "Export as pdCIF",
+    "pdCIF を書き出しました: {path}": "Exported pdCIF: {path}",
 }

@@ -4,7 +4,7 @@ GUI で作ったプロジェクトファイル(*.kaisetsu.json)を端末から�
 順に処理したりする。GUI(Qt)には依存しない。
 
     kaisetsu refine   PROJECT [--out OUT] [--csv ...] [--reflections ...] [--unexplained ...]
-                      [--cif ...]
+                      [--cif ...] [--pdcif ...]
     kaisetsu search   PROJECT [--budget 秒] [--jobs 数] [--initial standard|current] [--record ...]
                                                       じっくり自動探索
     kaisetsu scan     PROJECT NAME [--span 幅] [--points 数] [--jobs 数] [--csv ...]
@@ -127,6 +127,13 @@ def _save_outputs(project: object, args: argparse.Namespace) -> None:
         ph.sync()
         write_structure(ph.structure, args.cif)
         print(tr("CIF({name}): {path}", name=name, path=args.cif))
+    if getattr(args, "pdcif", None):
+        if has_pattern:
+            from kaisetsu.io.pdcif_export import write_pdcif
+
+            print(tr("pdCIF: {path}", path=write_pdcif(project, args.pdcif)))
+        else:
+            print(tr("注意: {note}", note=tr("粉末パターンが無いので、pdCIF は書き出しません")))
 
 
 # ---------------------------------------------------------------- サブコマンド
@@ -523,6 +530,13 @@ def _add_output_options(p: argparse.ArgumentParser) -> None:
         ),
     )
     p.add_argument("--cif", help=tr("精密化した構造を CIF に書く(--phase で相を選ぶ)"))
+    p.add_argument(
+        "--pdcif",
+        help=tr(
+            "結果を pdCIF に書く(構造と標準不確かさ、観測・計算のパターン、重み、精密化の条件。"
+            "投稿や図の再現用)"
+        ),
+    )
     p.add_argument("--hist", type=int, default=0, help=tr("CSV に書くヒストグラム番号(既定 0)"))
     p.add_argument("--phase", help=tr("対象の相の名前(既定: 全部 / CIF は最初の相)"))
     p.add_argument("-q", "--quiet", action="store_true", help=tr("経過を出さない"))

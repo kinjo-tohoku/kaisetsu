@@ -236,6 +236,12 @@ X 線のみ)。サンプルの `data/public/nac/`(NAC + CaF2)で試せる。
   CSV は BOM 付き UTF-8 なので、日本語の Excel でそのまま開けます。
   前に書き出した CSV を Excel で開いたまま同じ名前で書き出すと、書けないというメッセージが出ます。
   Excel で閉じてからやり直すか、別の名前で書き出してください。
+- 「結果を pdCIF に書き出す」は、論文の投稿や、別のソフトでの図の再現のための書き出しです。精密化した
+  構造(格子定数・座標・占有率・変位パラメータ。標準不確かさ付き)、点ごとの観測強度・重み・背景・
+  計算強度、フィットの範囲と除外領域、相の重量分率、反射ごとの hkl と F²、動かした変数と拘束の一覧を
+  1 つの CIF に入れます。点ごとの表から Rwp を計算し直せます(フィットに使わなかった点は重み 0)。
+  化学式と Z、試料と測定の情報は入らないので、投稿の前に checkCIF にかけて補ってください。
+  標準不確かさには、残差の相関と補正モデルへの依存は入っていません(7j、7k で確かめられます)。
 - 「図を画像で保存 (PNG/SVG)」で表示中の図を保存。SVG は Illustrator や Inkscape で編集できます。
 - 「表示」メニューで「構造」(相の 3D 表示。ドラッグで回転、ホイールで拡大)と「χ² の推移」
   (精密化の反復ごとの χ²。段階の区切りに縦線)のパネルを出し入れできます。
@@ -419,6 +425,7 @@ GUI で保存したプロジェクト(`*.kaisetsu.json`)は、端末からも精
 ```
 kaisetsu-cli refine   sample.kaisetsu.json                 標準手順で精密化して sample_refined.kaisetsu.json に保存
 kaisetsu-cli refine   sample.kaisetsu.json --csv out.csv --reflections refl.csv --cif out.cif
+kaisetsu-cli calc     sample.kaisetsu.json --pdcif result.cif       構造・データ・計算値を pdCIF に(投稿、図の再現)
 kaisetsu-cli calc     sample.kaisetsu.json --unexplained peaks.csv   説明できないピークの一覧(d 値付き)
 kaisetsu-cli refine   sample.kaisetsu.json --recipe current --cycles 20   いまチェックの入っている量だけ
 kaisetsu-cli search   sample.kaisetsu.json                 じっくり自動探索(標準手順のあとに候補を試して、効いたものだけを採る)
