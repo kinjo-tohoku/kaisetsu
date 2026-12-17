@@ -42,8 +42,10 @@ def test_wizard_sets_up_project_and_starts_refinement(qtbot, data_dir: Path, mon
     assert len(win.project.histograms) == 1
     assert "PbSO4" in win.project.phases
     assert win._thread is not None
+    # 短くしたレシピは数秒で終わるが、そのあとの Le Bail 並走(既定でオン)が手元で 130 秒ほど
+    # かかる。CI の機械はそれより遅く、180 秒の上限では足りなかった
     qtbot.waitUntil(
-        lambda: win._thread is not None and not win._thread.isRunning(), timeout=180_000
+        lambda: win._thread is not None and not win._thread.isRunning(), timeout=600_000
     )
     qtbot.waitUntil(lambda: win.act_refine.isEnabled(), timeout=5000)
     assert win.project.last_fit is not None
