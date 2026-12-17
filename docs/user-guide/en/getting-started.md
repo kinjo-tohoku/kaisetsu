@@ -497,6 +497,7 @@ kaisetsu-cli refine   sample.kaisetsu.json                 refine with the stand
 kaisetsu-cli refine   sample.kaisetsu.json --csv out.csv --reflections refl.csv --cif out.cif
 kaisetsu-cli calc     sample.kaisetsu.json --unexplained peaks.csv   list of unexplained peaks (with d-spacings)
 kaisetsu-cli refine   sample.kaisetsu.json --recipe current --cycles 20   only the currently ticked parameters
+kaisetsu-cli search   sample.kaisetsu.json                 thorough automatic search (try candidates after the standard recipe, keep those that help)
 kaisetsu-cli calc     sample.kaisetsu.json                 R factors and notes without refining
 kaisetsu-cli lattice  map_*.xy --cif CeO2.cif --inst bl.json --csv cells.csv   Le Bail lattice parameters (many data sets)
 kaisetsu-cli sequence start.kaisetsu.json T100.xy T200.xy T300.xy --csv seq.csv   sequential refinement of a series
@@ -518,6 +519,49 @@ wavelength).
 for data sets that fail. `--help` of each command lists all options. The exit code is 0 on success and 1 on failure.
 
 To use kaisetsu directly from Python, `from kaisetsu.api import *` (see the script example in the README).
+
+## 7i. Thorough automatic search (finding the corrections that help, after the standard recipe)
+
+The standard recipe goes through fixed stages in a fixed order, so corrections that some samples need and
+others do not, such as preferred orientation or surface roughness, are left for you to choose.
+**Refine → Thorough automatic search** (toolbar **Auto search**, Ctrl+Shift+F9) tries such candidates one at a
+time and keeps only the ones that help.
+
+1. Load the data and the CIF. If you have already refined with the wizard or the standard recipe, the search
+   can continue from there.
+2. Open **Refine → Thorough automatic search** and press **Run**.
+   - **Start**: choose "Start from the standard recipe" if nothing has been refined yet, or "Continue from the
+     current state" if it has.
+   - **Time limit**: when it is reached, the best state so far becomes the result (default 10 minutes).
+     **Stop** does the same.
+   - **Tried at the same time**: the number of candidates tried at once in separate processes. More is
+     faster; the result does not change.
+3. Each move tried appears as one row of the table. "Adopted" is the move taken in that round. "Passed" met
+   the criterion, but there was a better move in the same round. "Rejected" means the improvement did not
+   reach the criterion, or a physically impossible value appeared (a negative U, an undetermined variable
+   and so on). The reason column shows the values of the newly refined variables, the reflections that
+   improved most and strong correlations.
+4. When it has finished, press **Apply result to main window**. The project in the main window does not
+   change until you do. After applying, **Undo last refinement** (Ctrl+Z) returns to the state before the
+   search. **Save record** writes the moves tried and the reasons to a text file.
+
+The candidates are preferred orientation (March-Dollase, from both the plate side and the needle side for
+each axis), peak asymmetry, surface roughness and its angular dependence, absorption, polarization,
+extinction, the number of background terms, humps for broad bumps in the residual, and fixing variables that
+cannot be determined. A move that adds variables is adopted only when the residual decreases by a
+statistically significant amount (Hamilton's R-factor ratio test at the 1% level, counted with the effective
+number of observations that allows for the correlation between neighbouring residuals) and by more than 3%
+per added variable.
+
+If the result says "The orientation direction cannot be identified", another axis, or the opposite side
+(plates or needles), fits almost equally well. The orientation may only be absorbing another intensity
+error (surface roughness, beam overspill, particle statistics).
+
+For the bundled LaB6 (laboratory X-ray), the search goes from Rwp 7.80% after the standard recipe to 3.86% by
+adopting surface roughness and its angular dependence (31 trials; 13 s with 8 at a time, 26 s one by one).
+
+From the command line: `kaisetsu-cli search sample.kaisetsu.json` (`--budget seconds`, `--jobs number`,
+`--initial current`).
 
 ## 8. Parameter naming
 

@@ -391,6 +391,11 @@ def test_search_on_lab6_prefers_roughness_b_over_orientation() -> None:
     # 通った手の説明: b と a の強い相関
     b_step = res.adopted[1]
     assert any("rough_a" in n and "相関" in n for n in b_step.notes), b_step.notes
+    # 採った理由(残差の減少)とは別に、原因までは特定できていないことを結果の注意に出す
+    caution = [n for n in res.notes if "強い相関" in n]
+    assert len(caution) == 1 and "rough_a" in caution[0] and "rough_b" in caution[0], res.notes
+    assert "言い切れない" in caution[0] and caution[0] in res.summary()
+    assert not any("配向の向きを特定できない" in n for n in res.notes)
 
 
 @pytest.mark.slow

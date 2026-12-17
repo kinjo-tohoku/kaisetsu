@@ -257,7 +257,7 @@ def _schedule_smoke_test(app: QApplication, out_path: str) -> None:
 
         code = 0
         try:
-            text = f"ok {__version__}\n" + quick_check()
+            text = f"ok {__version__}\n" + quick_check(children=True)
         except Exception as exc:  # 起動確認なので何が起きても記録して終了する
             text = f"error {__version__}\n{type(exc).__name__}: {exc}\n"
             code = 1
