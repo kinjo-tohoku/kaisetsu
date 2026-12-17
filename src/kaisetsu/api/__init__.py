@@ -4,6 +4,7 @@ from kaisetsu.api import *
 """
 
 from kaisetsu.crystal import AtomSite, Lattice, SpaceGroup, Structure
+from kaisetsu.crystal.modulation import Modulation, superspace_group
 from kaisetsu.io import read_powder_data
 from kaisetsu.mem import MEMInput, MEMResult, mem_from_project, run_mem, run_mpf
 from kaisetsu.pattern import (
@@ -43,6 +44,7 @@ __all__ = [
     "Lattice",
     "MEMInput",
     "MEMResult",
+    "Modulation",
     "PDFData",
     "PDFEntry",
     "PDFPhase",
@@ -68,5 +70,6 @@ __all__ = [
     "run_mem",
     "run_mpf",
     "standard_recipe",
+    "superspace_group",
     "transform",
 ]

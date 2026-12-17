@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
 
 from kaisetsu import __version__
 from kaisetsu.crystal.cif import read_structure, write_structure
+from kaisetsu.crystal.structure import Structure
 from kaisetsu.gui.background_dialog import BackgroundDialog
 from kaisetsu.gui.dialog_utils import DATA_FILTER
 from kaisetsu.gui.dialogs import InstrumentDialog, PhaseNameDialog, RecipeDialog
@@ -86,6 +87,16 @@ log = logging.getLogger(__name__)
 
 # ファイルダイアログのフィルタ。表示の言語で作るので、使うときに呼ぶ(括弧の中のパターンは
 # 訳でも同じ。訳すのは説明の部分だけ)
+
+
+def symmetry_label(structure: Structure) -> str:
+    """相の一覧に出す対称性の名前。変調構造なら変調ベクトルも付ける。"""
+    sg = structure.spacegroup
+    name = sg.magnetic_name or sg.hm
+    mod = structure.modulation
+    if mod is None:
+        return str(name)
+    return tr("{sg}、変調 q = ({q})", sg=name, q=", ".join(f"{v:.4g}" for v in mod.q))
 
 
 def _pdf_filter() -> str:
@@ -248,7 +259,8 @@ class MainWindow(QMainWindow):
             ("格子", "*:cell:*", "phase"),
             ("原子", "*:*:[xyz]", "phase"),
             ("U", "*:*:u*", "phase"),
-            ("磁気", "*:*:m[xyz]", "phase"),
+            ("磁気", "*:*:m[xyz]|*:*:m[xyz][cs][0-9]*", "phase"),
+            ("変調", "*:mod:*|*:*:[xyz][cs][0-9]*|*:*:m[xyz][cs][0-9]*", "phase"),
             ("装置", "h*:inst:*", "hist"),
             ("試料", "h*:sample:*", "hist"),
             ("背景", "h*:bkg:*", "hist"),
@@ -420,6 +432,15 @@ class MainWindow(QMainWindow):
             tr(
                 "磁気構造の相(magCIF から読み込んだ相)の、磁気形状因子のイオン(価数)と"
                 "ランデの g 因子を選びます"
+            )
+        )
+        self.act_satellite_order = self._add_action(
+            m_data, tr("衛星反射の次数…"), self.edit_satellite_order
+        )
+        self.act_satellite_order.setToolTip(
+            tr(
+                "変調構造(非整合構造)の相で、計算に入れる衛星反射の次数の上限を変えます"
+                "(1 なら (h k l) ± q まで、2 なら ± 2q まで)"
             )
         )
         self.act_phase = self._add_action(
@@ -685,7 +706,7 @@ class MainWindow(QMainWindow):
                 text = tr(
                     "{name}  ({sg}, {n} サイト、{mode})",
                     name=ph.name,
-                    sg=st.spacegroup.magnetic_name or st.spacegroup.hm,
+                    sg=symmetry_label(st),
                     n=st.n_sites,
                     mode=mode,
                 )
@@ -693,7 +714,7 @@ class MainWindow(QMainWindow):
                 text = tr(
                     "{name}  ({sg}, {n} サイト)",
                     name=ph.name,
-                    sg=st.spacegroup.magnetic_name or st.spacegroup.hm,
+                    sg=symmetry_label(st),
                     n=st.n_sites,
                 )
             item = QTreeWidgetItem([text])
@@ -1568,7 +1589,7 @@ class MainWindow(QMainWindow):
             tr(
                 "相を追加しました: {name} ({sg}, {lattice})",
                 name=name,
-                sg=st.spacegroup.magnetic_name or st.spacegroup.hm,
+                sg=symmetry_label(st),
                 lattice=st.lattice,
             )
         )
@@ -1752,6 +1773,55 @@ class MainWindow(QMainWindow):
             tr("相 {name} の磁気形状因子を変えました: {what}", name=name, what="; ".join(changed))
         )
         self._refresh_all()
+
+    def edit_satellite_order(self) -> None:
+        """変調構造の相の、計算に入れる衛星反射の次数の上限を変える。"""
+        title = tr("衛星反射の次数")
+        if not self.project.phases:
+            self._inform(title, tr("先に CIF から相を追加してください"))
+            return
+        if self._running:
+            self._inform(title, tr("精密化の実行中は使えません(Esc で中止)"))
+            return
+        modulated = [n for n, ph in self.project.phases.items() if ph.structure.is_modulated]
+        name = self.current_phase if self.current_phase in modulated else None
+        if name is None and modulated:
+            name = modulated[0]
+        if name is None:
+            self._inform(
+                title,
+                tr(
+                    "変調構造の相がありません。変調構造は、変調ベクトルと超空間の対称操作の"
+                    "書かれた CIF を「CIF から相を追加」で読み込むと使えます"
+                ),
+            )
+            return
+        mod = self.project.phases[name].structure.modulation
+        assert mod is not None
+        value = self._ask_satellite_order(name, mod.max_order)
+        if value is None or value == mod.max_order:
+            return
+        mod.max_order = value
+        self.project.invalidate_results()
+        self._forget_undo()
+        self._discard_fit_record()
+        self.mark_dirty()
+        self.log(tr("相 {name} の衛星反射を {order} 次まで計算します", name=name, order=value))
+        self._refresh_all()
+
+    def _ask_satellite_order(self, name: str, current: int) -> int | None:
+        """次数の上限を尋ねる(取り消しなら None)。"""
+        from PySide6.QtWidgets import QInputDialog
+
+        value, ok = QInputDialog.getInt(
+            self,
+            tr("衛星反射の次数"),
+            tr("相 {name} で計算に入れる衛星反射の次数の上限", name=name),
+            current,
+            1,
+            6,
+        )
+        return int(value) if ok else None
 
     def edit_instrument(self) -> None:
         if not self.project.histograms:

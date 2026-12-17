@@ -17,6 +17,7 @@ from kaisetsu.pattern.calculator import PatternResult, PeakTable
 from kaisetsu.pattern.histogram import PowderData
 from kaisetsu.pdf.calculator import PDFResult
 from kaisetsu.pdf.data import PDFData
+from kaisetsu.reflections.modulated import satellite_suffix
 
 pg.setConfigOptions(antialias=False, background="w", foreground="k")
 
@@ -127,6 +128,7 @@ class ReflectionHit:
     d: float
     rel_intensity: float  # 相の最強反射を 100 とした積分強度 [%]
     fwhm: float
+    satellite: int = 0  # 変調構造の衛星反射の次数(散乱ベクトルは hkl + m q。主反射は 0)
 
 
 class _PatternViewBox(pg.ViewBox):
@@ -388,6 +390,7 @@ class PatternPlot(QWidget):
                         d=float(t.d[j]),
                         rel_intensity=100.0 * float(inten[j]) / top,
                         fwhm=float(t.fwhm[j]) if j < len(t.fwhm) else 0.0,
+                        satellite=0 if t.satellite is None else int(t.satellite[j]),
                     )
                 )
         rows.sort(key=lambda r: r.position)
@@ -415,7 +418,8 @@ class PatternPlot(QWidget):
         for r in hits:
             h, k, l = r.hkl
             head = f"{r.phase} " if many else ""
-            parts.append(f"{head}({h} {k} {l}) d={r.d:.4f} Å I={r.rel_intensity:.0f}%")
+            index = f"({h} {k} {l}){satellite_suffix(r.satellite)}"
+            parts.append(f"{head}{index} d={r.d:.4f} Å I={r.rel_intensity:.0f}%")
         return tr("反射: {items}", items=" | ".join(parts))
 
     def _on_mouse(self, evt: tuple) -> None:  # type: ignore[type-arg]

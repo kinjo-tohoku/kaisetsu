@@ -243,8 +243,24 @@ Python: `requires-python >= 3.12`。ローカル開発は 3.14(全依存が解�
   記録: `docs/validation/magnetic_structure.md`。
   磁気形状因子の係数の表(Brown、97 イオン)は `scattering/tables/brown_magnetic.py`
   (`tools/gen_magnetic_form_factors.py` で periodictable から生成。GSAS-II が使った値と 1.4 × 10⁻³ 以内)。
-  未実装: 5d(Ir、Os)の係数、伝播ベクトルでの記述、非整合の構造、磁気構造の候補の生成、
+  未実装: 5d(Ir、Os)の係数、整合な構造の伝播ベクトルでの記述、磁気構造の候補の生成、
   粉末では決まらないモーメントの向きの自動の扱い。
+- 変調構造(非整合構造): 第 1 段階を実装(2026-12-17)。変調ベクトル 1 本の変調構造を (3+1) 次元の
+  超空間の書き方で扱う(`crystal/modulation.py`、`reflections/modulated.py`)。位置の変調(電荷密度波に
+  伴う格子の歪み)とモーメントの変調(スピン密度波、らせん、サイクロイド)を Fourier 係数で持ち、
+  主反射と衛星反射 (H, m) の構造因子を内部座標の数値積分で計算する(X 線・中性子、CW と TOF)。
+  超空間の対称操作(`superspace_group`。x4 の並進、時間反転、時間反転と x4 の半周期の並進の組、
+  q に有理数の成分がある設定)から、像の係数・等価な反射・消滅則・サイト対称の拘束を作る。
+  パラメータは `相:mod:qx|qy|qz`、`相:サイト:xc1…zs1`(位置)、`相:サイト:mxc1…mzs1`(モーメント)。
+  標準の手順に「位置の変調」「変調ベクトル」の段階(変調構造の相があるときだけ)。CIF は msCIF と
+  変調のある magCIF の項目を読み書きし、pdCIF と反射リストに衛星の次数を出す。GUI は相の一覧の
+  変調ベクトル、「変調」の絞り込み、図の反射のラベル、「データ → 衛星反射の次数」。
+  スーパーセルの計算と 10⁻¹³ まで一致、FullProf.2k 8.50 の非整合の磁気構造(スピン密度波・らせん・
+  サイクロイド、斜交軸を含む 6 ケース)と相対 10⁻⁶ で一致、合成データで振幅と q が真値に戻る。
+  記録: `docs/validation/modulated_structure.md`。
+  未実装: 変調ベクトル 2 本以上、占有率・変位パラメータの変調、のこぎり波・矩形波、超空間群の候補の
+  生成(今は CIF に書かれた対称操作を使う)、変調構造の相での Le Bail / Pawley・MEM・PDF、
+  実測の非整合のデータとほかのプログラムが書いた CIF での確認。
 - 微細構造: 歪みの異方性(Stephens 型)は実装済み(`profile/stephens.py`、ラウエ群の拘束は射影で自動)。
   結晶子サイズの一軸異方性も実装済み(`PhaseContribution.size_axis` / `size_axial_um`、
   1/p(φ) = sqrt(sin²φ/p_i² + cos²φ/p_a²)、CW と TOF の両方)。楕円体モデル、Williamson-Hall は未実装。

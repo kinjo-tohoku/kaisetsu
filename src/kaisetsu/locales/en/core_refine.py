@@ -468,4 +468,14 @@ T: dict[str, str] = {
     "{names} はモデルで 0 なので動かしません(対称性では許されますが、0 からは強度が変わり始めないので決まりません。モーメントの傾きを調べるときは、小さい値を入れてから手で動かしてください)": "{names} are zero in the model and are not refined (they are allowed by symmetry, but starting from zero the intensities do not change, so they cannot be determined. To test a canting of the moment, enter a small value and refine them by hand)",
     "磁気空間群: 対称操作 {n} 個(時間反転を伴うもの {primed} 個)": "Magnetic space group: {n} symmetry operations ({primed} with time reversal)",
     "{first} など {n} サイト": "{first} and others ({n} sites)",
+    # 変調構造(非整合)
+    "変調構造の相 {phase} は PDF のデータと一緒には使えません(PDF の計算は基本構造だけを見るので、変調が入りません)": "The modulated phase {phase} cannot be used together with PDF data (the PDF calculation only sees the basic structure, so the modulation would be ignored)",
+    "変調ベクトル q = ({qx}, {qy}, {qz})(逆格子の単位。周期 {period:.2f} Å、衛星反射は {order} 次まで)": "Modulation vector q = ({qx}, {qy}, {qz}) (reciprocal lattice units; period {period:.2f} Å; satellites up to order {order})",
+    "変調構造の相 {phase} では Le Bail / Pawley を使えません(衛星反射の強度を主反射と別に持つ表がありません)": "Le Bail / Pawley cannot be used for the modulated phase {phase} (there is no table that holds satellite intensities separately from the main reflections)",
+    "{phase} の変調ベクトル q の {axis}* 成分(逆格子の単位)": "{axis}* component of the modulation vector q of {phase} (reciprocal lattice units)",
+    "{site} の位置の変調(第 {n} 高調波): 余弦 {cos} Å、正弦 {sin} Å(a, b, c の向きの成分)": "Position modulation of {site} (harmonic {n}): cosine {cos} Å, sine {sin} Å (components along a, b, c)",
+    "{site} のモーメントの変調(第 {n} 高調波): 余弦 {cos} μB(大きさ {csize:.3f})、正弦 {sin} μB(大きさ {ssize:.3f})": "Moment modulation of {site} (harmonic {n}): cosine {cos} μB (magnitude {csize:.3f}), sine {sin} μB (magnitude {ssize:.3f})",
+    "{site} の磁気モーメントの変調: {wave} の振幅、{axis} 軸の向きの成分(第 {n} 高調波)": "Magnetic moment modulation of {site}: {wave} amplitude, component along the {axis} axis (harmonic {n})",
+    "{site} の位置の変調: {wave} の振幅、{axis} 軸の成分(分率座標。第 {n} 高調波)": "Position modulation of {site}: {wave} amplitude, component along the {axis} axis (fractional coordinates; harmonic {n})",
+    "変調ベクトル": "Modulation vector",
 }

@@ -1490,6 +1490,20 @@ def _explain_origin_anchors(project: Project, step: Step) -> list[str]:
     ]
 
 
+def _is_free_phase_param(project: Project, p: Parameter) -> bool:
+    """相のパラメータで、対称性で固定・拘束されていないもの。"""
+    return _is_phase_param(project, p) and not p.locked and p.tie is None
+
+
+def _is_wave_to_refine(project: Project, p: Parameter) -> bool:
+    """位置の変調の Fourier 係数のうち動かすもの(固定・拘束されておらず、モデルで 0 でないもの)。
+
+    衛星反射の強度は振幅の 2 次式なので、0 の成分は動かし始めても強度が変わらない
+    (磁気モーメントの 0 の成分と同じ)。
+    """
+    return _is_free_phase_param(project, p) and p.value != 0.0
+
+
 def _is_moment_candidate(project: Project, p: Parameter) -> bool:
     """磁気モーメントの成分のうち、動かせて、その相が中性子のヒストグラムに入っているもの。
 
@@ -1726,7 +1740,8 @@ def standard_recipe(
     # ピークの形が決まってからでないと合わせられないので、原子座標の前に置く
     r.add(
         "磁気モーメント",
-        [f"{phase}:*:mx", f"{phase}:*:my", f"{phase}:*:mz"],
+        # 平均のモーメントと、変調構造のモーメントの Fourier 係数(mxc1 など)
+        [f"{phase}:*:mx", f"{phase}:*:my", f"{phase}:*:mz", f"{phase}:*:m[xyz][cs][0-9]*"],
         15,
         filter=_is_moment_seen_by_neutrons,
         prepare=_explain_zero_moments,
@@ -1740,6 +1755,16 @@ def standard_recipe(
             filter=_is_coordinate_to_refine,
             prepare=_explain_origin_anchors,
         )
+    # 変調構造の相があるときだけ: 位置の変調の Fourier 係数、そのあとで変調ベクトル
+    # (衛星反射の強度が合ってからでないと、衛星の位置で q を決められない)
+    r.add(
+        "位置の変調",
+        [f"{phase}:*:[xyz][cs][0-9]*"],
+        15,
+        filter=_is_wave_to_refine,
+        optional=True,
+    )
+    r.add("変調ベクトル", [f"{phase}:mod:q[xyz]"], 15, filter=_is_free_phase_param, optional=True)
     if adp:
         r.add(
             "変位パラメータ",

@@ -241,6 +241,7 @@ def _phase_block(project: Project, name: str, ids: dict[str, str]) -> list[str]:
             adp, u = "Uiso", _value(project, f"{name}:{s.label}:uiso", s.u_iso, 5)
         lines.append(f"{q(s.label)} {s.species} {x} {y} {z} {occ} {adp} {u} {m}")
     lines += _magnetic_loops(project, name)
+    lines += _modulation_loops(project, name)
     lines += _restraint_loops(project, name)
     aniso = [s for s in st.sites if s.is_anisotropic]
     if aniso:
@@ -258,6 +259,101 @@ def _phase_block(project: Project, name: str, ids: dict[str, str]) -> list[str]:
     return lines
 
 
+def _modulation_loops(project: Project, phase: str) -> list[str]:
+    """変調構造の相の、変調ベクトル・超空間の対称操作・Fourier 係数の表(msCIF / magCIF の項目)。
+
+    変調は Σ_n [cos の係数 cos(2π n x4) + sin の係数 sin(2π n x4)]、x4 = q·r。変位は分率座標、
+    モーメントは結晶軸の向きの成分 [μB]。変調構造でなければ空。
+    """
+    from kaisetsu.crystal.modulation import n_harmonics_of, superspace_triplets
+
+    st = project.phases[phase].structure
+    mod = st.modulation
+    if mod is None:
+        return []
+    q = gemmi.cif.quote
+    sg = st.spacegroup
+    magnetic = st.is_magnetic or sg.has_time_reversal or mod.time_reversal_shift
+    lines: list[str] = []
+    if magnetic and sg.magnetic_name:
+        lines.append(f"_space_group_magn.ssg_name {q(_ascii(sg.magnetic_name))}")
+    lines += [
+        "_cell_modulation_dimension 1",
+        "loop_",
+        "_cell_wave_vector_seq_id",
+        "_cell_wave_vector_x",
+        "_cell_wave_vector_y",
+        "_cell_wave_vector_z",
+        "1 "
+        + " ".join(
+            _value(project, f"{phase}:mod:q{axis}", float(v), 6)
+            for axis, v in zip("xyz", mod.q, strict=True)
+        ),
+        "loop_",
+    ]
+    if magnetic:
+        lines += [
+            "_space_group_symop_magn_ssg_operation.id",
+            "_space_group_symop_magn_ssg_operation.algebraic",
+        ]
+    else:
+        lines += ["_space_group_symop_ssg_id", "_space_group_symop_ssg_operation_algebraic"]
+    lines += [
+        f"{i} {text}"
+        for i, text in enumerate(superspace_triplets(sg, mod, magnetic=magnetic), start=1)
+    ]
+    if magnetic:
+        lines += [
+            "loop_",
+            "_space_group_symop_magn_ssg_centering.id",
+            "_space_group_symop_magn_ssg_centering.algebraic",
+            "1 x1,x2,x3,x4,+1",
+        ]
+    n_harmonics = n_harmonics_of(st)
+    if not n_harmonics:
+        return lines
+    lines += [
+        "loop_",
+        "_atom_site_Fourier_wave_vector_seq_id",
+        "_atom_site_Fourier_wave_vector_x",
+        "_atom_site_Fourier_wave_vector_y",
+        "_atom_site_Fourier_wave_vector_z",
+        "_atom_site_Fourier_wave_vector_q1_coeff",
+    ]
+    lines += [
+        f"{n} " + " ".join(f"{n * v:.6f}" for v in mod.q) + f" {n}"
+        for n in range(1, n_harmonics + 1)
+    ]
+    for prefix, sep, digits, attr in (
+        ("_atom_site_displace_Fourier", "_", 6, "displacement"),
+        ("_atom_site_moment_Fourier", ".", 4, "moment"),
+    ):
+        rows: list[str] = []
+        for s in st.sites:
+            cos, sin = getattr(s, f"{attr}_cos"), getattr(s, f"{attr}_sin")
+            if cos is None or sin is None:
+                continue
+            tag = "m" if attr == "moment" else ""
+            for n in range(1, len(cos) + 1):
+                for k, axis in enumerate("xyz"):
+                    c_text = _value(
+                        project, f"{phase}:{s.label}:{tag}{axis}c{n}", float(cos[n - 1, k]), digits
+                    )
+                    s_text = _value(
+                        project, f"{phase}:{s.label}:{tag}{axis}s{n}", float(sin[n - 1, k]), digits
+                    )
+                    rows.append(f"{len(rows) + 1} {q(s.label)} {axis} {n} {c_text} {s_text}")
+        if rows:
+            lines += ["loop_"]
+            lines += [
+                f"{prefix}{sep}{item}"
+                for item in ("id", "atom_site_label", "axis", "wave_vector_seq_id")
+            ]
+            lines += [f"{prefix}_param{sep}cos", f"{prefix}_param{sep}sin"]
+            lines += rows
+    return lines
+
+
 def _magnetic_loops(project: Project, phase: str) -> list[str]:
     """磁気構造の相の、磁気対称操作(時間反転つき)とモーメントの表(magCIF の項目)。無ければ空。"""
     st = project.phases[phase].structure
@@ -266,21 +362,25 @@ def _magnetic_loops(project: Project, phase: str) -> list[str]:
     q = gemmi.cif.quote
     sg = st.spacegroup
     lines: list[str] = []
-    if sg.magnetic_name:
-        lines.append(f"_space_group_magn.name_BNS {q(_ascii(sg.magnetic_name))}")
+    if st.modulation is None:
+        # 変調構造の対称操作は超空間のもの(`_modulation_loops`)で書く
+        if sg.magnetic_name:
+            lines.append(f"_space_group_magn.name_BNS {q(_ascii(sg.magnetic_name))}")
+        lines += [
+            "loop_",
+            "_space_group_symop_magn_operation.id",
+            "_space_group_symop_magn_operation.xyz",
+        ]
+        lines += [
+            f"{i} {op.triplet},{op.time_reversal:+d}" for i, op in enumerate(sg.operations, start=1)
+        ]
+        lines += [
+            "loop_",
+            "_space_group_symop_magn_centering.id",
+            "_space_group_symop_magn_centering.xyz",
+            "1 x,y,z,+1",
+        ]
     lines += [
-        "loop_",
-        "_space_group_symop_magn_operation.id",
-        "_space_group_symop_magn_operation.xyz",
-    ]
-    lines += [
-        f"{i} {op.triplet},{op.time_reversal:+d}" for i, op in enumerate(sg.operations, start=1)
-    ]
-    lines += [
-        "loop_",
-        "_space_group_symop_magn_centering.id",
-        "_space_group_symop_magn_centering.xyz",
-        "1 x,y,z,+1",
         "loop_",
         "_atom_site_moment.label",
         "_atom_site_moment.crystalaxis_x",
@@ -459,26 +559,32 @@ def _pattern_block(project: Project, hist: int, ids: dict[str, str]) -> list[str
     yc = np.asarray(res.y_calc, dtype=np.float64)
     for k in range(len(x)):
         lines.append(f"{x[k]:.6f} {y[k]:.8g} {w[k]:.6g} {yb[k]:.8g} {yc[k]:.8g}")
+    reports = {name: project.reflection_report(hist, name) for name in h.contributions}
+    # 変調構造の相があれば、衛星反射の次数の列(msCIF の _refln_index_m_1)を足す
+    modulated = any(rep.satellite is not None for rep in reports.values())
     lines += [
         "loop_",
         "_refln_index_h",
         "_refln_index_k",
         "_refln_index_l",
+        *(["_refln_index_m_1"] if modulated else []),
         "_refln_d_spacing",
         "_refln_F_squared_calc",
         "_refln_F_squared_meas",
         "_refln_observed_status",
         "_pd_refln_phase_id",
     ]
-    for name in h.contributions:
-        rep = project.reflection_report(hist, name)
+    for name, rep in reports.items():
         pid = q(ids[f"phase:{name}"])
         for k in range(len(rep.hkl)):
             hh, kk, ll = (int(v) for v in rep.hkl[k])
             seen = bool(rep.observed[k])
             meas = f"{rep.f2_obs[k]:.6g}" if seen else "?"
+            order = ""
+            if modulated:
+                order = f" {0 if rep.satellite is None else int(rep.satellite[k])}"
             lines.append(
-                f"{hh} {kk} {ll} {rep.d[k]:.6f} {rep.f2_calc[k]:.6g} {meas} "
+                f"{hh} {kk} {ll}{order} {rep.d[k]:.6f} {rep.f2_calc[k]:.6g} {meas} "
                 f"{'o' if seen else '<'} {pid}"
             )
     return lines

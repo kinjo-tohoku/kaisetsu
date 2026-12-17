@@ -34,7 +34,7 @@ from kaisetsu.pattern.calculator import PeakTable, PhaseContribution
 from kaisetsu.pattern.tof import TOFInstrument
 from kaisetsu.profile.texture import coefficient_names
 from kaisetsu.refine.lsq import bounded_step
-from kaisetsu.reflections.structure_factor import powder_structure_factor_squared
+from kaisetsu.reflections.modulated import phase_powder_f2
 
 if TYPE_CHECKING:
     from kaisetsu.refine.parameters import Parameter
@@ -46,6 +46,7 @@ _SITE_TAGS = frozenset(
     {"x", "y", "z", "occ", "uiso", "u11", "u22", "u33", "u12", "u13", "u23", "mx", "my", "mz"}
 )
 _HIST_RE = re.compile(r"^h(\d+):(.+)$")
+_WAVE_TAG = re.compile(r"m?[xyz][cs]\d+")
 
 
 def classify(project: Project, p: Parameter) -> tuple[str, int | None, str | None]:
@@ -64,8 +65,9 @@ def classify(project: Project, p: Parameter) -> tuple[str, int | None, str | Non
                 return "po", i, parts[0]
         return "other", i, None
     parts = p.name.split(":")
-    if len(parts) == 3 and parts[0] in project.phases and parts[1] != "cell":
-        if parts[2] in _SITE_TAGS:
+    if len(parts) == 3 and parts[0] in project.phases and parts[1] not in ("cell", "mod"):
+        # サイトの量と、変調の Fourier 係数(xc1、mzs2 など)は強度だけを変える
+        if parts[2] in _SITE_TAGS or _WAVE_TAG.fullmatch(parts[2]):
             return "intensity", None, parts[0]
     return "other", None, None
 
@@ -92,9 +94,10 @@ def _f2_for(project: Project, hist: HistogramEntry, phase: str) -> FloatArray:
     assert res is not None
     k = list(hist.contributions).index(phase)
     tbl = res.peaks[k]
-    return powder_structure_factor_squared(
+    return phase_powder_f2(
         ph.structure,
         tbl.hkl,
+        tbl.satellite,
         hist.instrument.radiation,
         anomalous=hist.anomalous,
         override=hist.scattering_overrides(),
