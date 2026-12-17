@@ -109,8 +109,8 @@ def test_superspace_group_orders_tau_like_the_space_group() -> None:
 
 
 def test_superspace_group_rejects_inconsistent_operations() -> None:
-    # 鏡映 2 回で x4 が 2/3 ずれる(恒等操作にならない)
-    with pytest.raises(ValueError, match="超空間群"):
+    # 鏡映 2 回で x4 が 2/3 ずれる(恒等操作に x4 の並進が付いてしまう)
+    with pytest.raises(ValueError, match="複数"):
         superspace_group(["x1,x2,x3,x4", "x1,-x2,x3,x4+1/3"], [0.2, 0.0, 0.1])
     # q を ±q に移さない操作
     with pytest.raises(ValueError, match="移りません"):
@@ -123,6 +123,30 @@ def test_superspace_group_rejects_inconsistent_operations() -> None:
     # 整合(成分が 0 か 1/2)
     with pytest.raises(ValueError, match="整合"):
         superspace_group(["x1,x2,x3,x4", "-x1,-x2,x3,x4"], [0.5, 0.0, 0.5])
+
+
+def test_superspace_group_from_generators() -> None:
+    """生成元だけから、全部の操作と x4 の並進が決まる。"""
+    # 6 回軸(x4 の 1/6 周期の並進)と、a 軸に沿った 2 回軸(時間反転つき): P62′2′(00γ)
+    sg, mod = superspace_group(
+        ["x1-x2,x1,x3,x4+1/6,+1", "x1-x2,-x2,-x3,-x4+1/2,-1"], [0.0, 0.0, 0.165]
+    )
+    assert sg.n_operations == 12 and int(np.sum(sg.time_reversals < 0)) == 6
+    tau = dict(zip([o.triplet for o in sg.operations], mod.taus(sg), strict=True))
+    assert tau["-x,-y,z"] == pytest.approx(0.5)  # 6 回軸の 3 乗
+    assert tau["-y,x-y,z"] == pytest.approx(1 / 3)
+    # 全部の操作を書いたときと同じ群
+    full, mod_full = superspace_group(superspace_triplets(sg, mod, magnetic=True), mod.q)
+    assert [o.triplet for o in full.operations] == [o.triplet for o in sg.operations]
+    np.testing.assert_allclose(mod_full.taus(full), mod.taus(sg), atol=1e-6)
+    # 時間反転と x4 の半周期の並進の組も生成元に書ける
+    gray, mod_gray = superspace_group(
+        ["-x1,-x2,-x3,-x4", "x1,x2,x3,x4+1/2,-1"], [0.0, 0.1, 0.283], max_order=1
+    )
+    assert gray.n_operations == 2 and mod_gray.time_reversal_shift
+    # x4 の並進が無理数的だと群が閉じない
+    with pytest.raises(ValueError, match="超空間群"):
+        superspace_group(["x1,x2,x3,x4", "x1-x2,x1,x3,x4+0.123"], [0.0, 0.0, 0.165])
 
 
 def test_time_reversal_with_half_shift_is_kept_as_a_flag() -> None:

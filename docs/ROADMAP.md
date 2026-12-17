@@ -257,10 +257,12 @@ Python: `requires-python >= 3.12`。ローカル開発は 3.14(全依存が解�
   変調ベクトル、「変調」の絞り込み、図の反射のラベル、「データ → 衛星反射の次数」。
   スーパーセルの計算と 10⁻¹³ まで一致、FullProf.2k 8.50 の非整合の磁気構造(スピン密度波・らせん・
   サイクロイド、斜交軸を含む 6 ケース)と相対 10⁻⁶ で一致、合成データで振幅と q が真値に戻る。
+  実測データは FullProf の例題の DyMn6Ge6(11 K、円錐らせん)で、Dy が FullProf 8.49(10) μB に
+  対して 8.53 μB、Mn が 2.09(5) に対して 2.12 μB。
   記録: `docs/validation/modulated_structure.md`。
   未実装: 変調ベクトル 2 本以上、占有率・変位パラメータの変調、のこぎり波・矩形波、超空間群の候補の
-  生成(今は CIF に書かれた対称操作を使う)、変調構造の相での Le Bail / Pawley・MEM・PDF、
-  実測の非整合のデータとほかのプログラムが書いた CIF での確認。
+  生成(今は CIF に書かれた対称操作か、スクリプトで書いた生成元を使う)、変調構造の相での
+  Le Bail / Pawley・MEM・PDF、位置の変調の実測データと、ほかのプログラムが書いた CIF での確認。
 - 微細構造: 歪みの異方性(Stephens 型)は実装済み(`profile/stephens.py`、ラウエ群の拘束は射影で自動)。
   結晶子サイズの一軸異方性も実装済み(`PhaseContribution.size_axis` / `size_axial_um`、
   1/p(φ) = sqrt(sin²φ/p_i² + cos²φ/p_a²)、CW と TOF の両方)。楕円体モデル、Williamson-Hall は未実装。
