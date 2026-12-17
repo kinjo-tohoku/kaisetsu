@@ -138,6 +138,10 @@ def create_app(argv: list[str] | None = None) -> QApplication:
     _install_qt_translator(cast(QApplication, app), lang)
     _apply_ui_font(cast(QApplication, app), lang)
     app.setAttribute(Qt.ApplicationAttribute.AA_DontUseNativeMenuBar, False)
+    # ごみ回収が作業スレッドで走って画面部品を壊さないように、メインスレッドだけで回収する
+    from kaisetsu.gui.gc_guard import ensure_main_thread_gc
+
+    ensure_main_thread_gc()
     return cast(QApplication, app)
 
 
@@ -242,6 +246,9 @@ def main(argv: list[str] | None = None) -> int:
     if smoke_out is not None:
         _schedule_smoke_test(app, smoke_out)
     code = app.exec()
+    from kaisetsu.gui.gc_guard import restore_automatic_gc
+
+    restore_automatic_gc()
     # 終了時に切り離した更新確認のスレッドを、壊す前に終わらせる(走ったまま壊すと異常終了)
     wait_for_detached()
     log.info("終了(コード %d)", code)

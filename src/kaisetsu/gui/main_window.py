@@ -52,6 +52,7 @@ from kaisetsu.gui.background_dialog import BackgroundDialog
 from kaisetsu.gui.dialog_utils import DATA_FILTER
 from kaisetsu.gui.dialogs import InstrumentDialog, PhaseNameDialog, RecipeDialog
 from kaisetsu.gui.flow_layout import FlowLayout
+from kaisetsu.gui.gc_guard import ensure_main_thread_gc
 from kaisetsu.gui.help_viewer import HelpWindow
 from kaisetsu.gui.i18n import tr
 from kaisetsu.gui.param_model import (
@@ -133,6 +134,9 @@ def default_param_dock_width(window_width: int) -> int:
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
+        # 作業スレッド(精密化、探索など)の中でごみ回収が走ると、捨てた画面部品がそのスレッドから
+        # 壊されて落ちる。回収はメインスレッドだけで行う(gc_guard)
+        ensure_main_thread_gc()
         # [*] は未保存の変更があるとき * になる(setWindowModified)
         self.setWindowTitle(
             tr("kaisetsu {version} — 粉末回折 Rietveld / PDF / MEM 解析[*]", version=__version__)
