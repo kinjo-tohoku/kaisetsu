@@ -22,7 +22,7 @@ import pytest
 from kaisetsu.api import AtomSite, Lattice, SpaceGroup, Structure
 from kaisetsu.reflections.hkl import generate_reflections
 from kaisetsu.reflections.magnetic import magnetic_structure_factor_squared
-from kaisetsu.scattering.magnetic import MAGNETIC_SCATTERING_LENGTH
+from kaisetsu.scattering.magnetic import MAGNETIC_SCATTERING_LENGTH, magnetic_form_factor
 from tests.conftest import load_reference
 
 pytestmark = pytest.mark.validation
@@ -66,6 +66,27 @@ def test_magnetic_f2_matches_gsas2_in_orthogonal_cells(name: str) -> None:
     f2 = magnetic_structure_factor_squared(st, case["hkl"], form_override=_form_override(case))
     assert np.count_nonzero(expected > 1e-6 * expected.max()) >= 10
     np.testing.assert_allclose(f2, expected, rtol=1e-10, atol=1e-12 * expected.max())
+
+
+@pytest.mark.parametrize("name", ORTHOGONAL + OBLIQUE)
+def test_magnetic_form_factor_matches_gsas2(name: str) -> None:
+    """同梱の表の磁気形状因子(g = 2)が、GSAS-II が同じ反射で使った値と 2 × 10⁻³ 以内で合う。
+
+    GSAS-II の表とは係数の丸めや版が少し違う(差の最大は Co2+ の 1.4 × 10⁻³)。
+    """
+    case = _case(name)
+    s = 0.5 / np.asarray(case["d"])
+    for ion, values in _form_override(case).items():
+        np.testing.assert_allclose(magnetic_form_factor(ion).value(s), values, atol=2e-3)
+
+
+@pytest.mark.parametrize("name", ORTHOGONAL)
+def test_magnetic_f2_with_the_bundled_table_matches_gsas2(name: str) -> None:
+    """表の磁気形状因子で通しで計算した磁気 F² も、GSAS-II と 0.5% 以内(形状因子の表の差の分)。"""
+    case = _case(name)
+    expected = np.asarray(case["f2_magnetic"]) * G2_TO_FM2
+    f2 = magnetic_structure_factor_squared(_structure(case), case["hkl"])
+    np.testing.assert_allclose(f2, expected, rtol=5e-3, atol=5e-3 * expected.max())
 
 
 @pytest.mark.parametrize("name", ORTHOGONAL + OBLIQUE)

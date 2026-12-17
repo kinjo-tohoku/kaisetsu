@@ -28,17 +28,11 @@ from kaisetsu.gui.main_window import MainWindow
 from kaisetsu.pattern.instrument import GeometryKind
 from kaisetsu.scattering import magnetic as magff
 
-#: テスト用の係数(実在のイオンの値ではない)。Mn3+ は Mn2+ より広がりを小さくして違いを作る
-J0_WIDE = (0.4, 12.0, 0.6, 5.0, 0.0, 0.0, 0.0)
-J0_NARROW = (0.4, 30.0, 0.6, 12.0, 0.0, 0.0, 0.0)
-
 
 @pytest.fixture(autouse=True)
-def _test_ions() -> Iterator[None]:
+def _restore_table() -> Iterator[None]:
+    """テストが足した係数を、あとで元に戻す。"""
     before = dict(magff._TABLE)
-    magff.register_magnetic_form_factor("Mn2+", J0_WIDE)
-    magff.register_magnetic_form_factor("Mn3+", J0_NARROW)
-    magff.register_magnetic_form_factor("Ho3+", J0_WIDE)
     yield
     magff._TABLE.clear()
     magff._TABLE.update(before)
@@ -149,8 +143,11 @@ def test_form_factor_dialog_changes_the_ion(
 
     def choose(self: MagneticFormDialog) -> object:
         assert [self.combos["Mn"].itemData(i) for i in range(self.combos["Mn"].count())] == [
+            "Mn0",
+            "Mn1+",
             "Mn2+",
             "Mn3+",
+            "Mn4+",
         ]
         assert self.combos["Mn"].currentData() == "Mn2+" and "O" not in self.combos
         self.combos["Mn"].setCurrentIndex(self.combos["Mn"].findData("Mn3+"))
@@ -177,12 +174,15 @@ def test_form_factor_dialog_changes_the_ion(
 
 
 def test_dialog_fills_the_default_g_of_the_chosen_ion(qtbot) -> None:  # type: ignore[no-untyped-def]
-    magff.register_magnetic_form_factor("Ho0", J0_WIDE)
+    # 表に無い名前で登録した係数(中性の Ho)も選択肢に出る
+    magff.register_magnetic_form_factor("Ho0", (0.4, 12.0, 0.6, 5.0, 0.0, 0.0, 0.0))
     ho = AtomSite("Ho1", "Ho", [0, 0, 0], moment=[0.0, 0.0, 8.0], magnetic_form="Ho0")
-    co = AtomSite("Co1", "Co2+", [0.5, 0.5, 0.5], moment=[0.0, 0.0, 2.0])
-    dlg = MagneticFormDialog([ho, co])
+    ir = AtomSite("Ir1", "Ir4+", [0.5, 0.5, 0.5], moment=[0.0, 0.0, 0.5])
+    dlg = MagneticFormDialog([ho, ir])
     qtbot.addWidget(dlg)
-    assert set(dlg.combos) == {"Ho1"}  # Co は係数が無いので選べない
+    assert set(dlg.combos) == {"Ho1"}  # Ir は表に係数が無いので選べない
+    items = [dlg.combos["Ho1"].itemData(i) for i in range(dlg.combos["Ho1"].count())]
+    assert items == ["Ho0", "Ho2+", "Ho3+"]
     assert dlg.selection() == {"Ho1": ("Ho0", 2.0)}
     dlg.combos["Ho1"].setCurrentIndex(dlg.combos["Ho1"].findData("Ho3+"))
     assert dlg.selection()["Ho1"] == ("Ho3+", pytest.approx(1.25))
@@ -200,7 +200,7 @@ def test_phase_without_moments_is_explained(tiny_window: MainWindow) -> None:
 
 def test_ion_without_coefficients_does_not_raise(qtbot, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     """係数の無いイオンの magCIF: 相は入り、計算できない理由がログと要約の窓に出る(例外にしない)。"""
-    write_structure(_structure(2.0, species="Co2+"), tmp_path / "co.mcif")
+    write_structure(_structure(2.0, species="Ir4+"), tmp_path / "ir.mcif")
     x = np.arange(8.0, 100.0, 0.05)
     np.savetxt(tmp_path / "n.xy", np.column_stack([x, 100.0 + 5.0 * np.sin(x)]))
     win = MainWindow()
@@ -213,9 +213,9 @@ def test_ion_without_coefficients_does_not_raise(qtbot, tmp_path: Path) -> None:
         SampleGeometry(GeometryKind.DEBYE_SCHERRER),
         n_background=2,
     )
-    assert win.add_phase_file(str(tmp_path / "co.mcif"), name="afm")
-    assert any("Co2+ の磁気形状因子の係数がありません" in t for t in told)
+    assert win.add_phase_file(str(tmp_path / "ir.mcif"), name="afm")
+    assert any("Ir4+ の磁気形状因子の係数がありません" in t for t in told)
     win.recalculate()
-    assert "計算に失敗しました: 磁気形状因子の係数がありません: Co2+" in win.log_view.toPlainText()
+    assert "計算に失敗しました: 磁気形状因子の係数がありません: Ir4+" in win.log_view.toPlainText()
     win.show_summary()
     assert "計算に失敗しました" in told[-1]

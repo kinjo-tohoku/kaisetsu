@@ -16,7 +16,10 @@ g はランデの g 因子(スピンだけなら g = 2 で ⟨j2⟩ の項は消
 イオンの名前は 'Mn2+'(陽イオン)、'Mn0'(中性の原子)。価数の書かれていない元素記号 'Mn' は
 「価数が分からない」の意味で、`resolve_magnetic_ion` がその元素のよくある磁性イオンを選ぶ。
 
-係数は `register_magnetic_form_factor` で登録する。表に無いイオンは ValueError になる。
+係数の表は `kaisetsu.scattering.tables.brown_magnetic`(3d の Sc〜Cu、4d の Y〜Pd の中性と 1 価、
+希土類、アクチノイドの U〜Am)。Ce3+ と Pr3+ は ⟨j2⟩ の係数が無く、双極子近似の全体をまとめた係数
+(g 因子を変えても変わらない)。表に無いイオン(5d の Ir、Os など)は
+`register_magnetic_form_factor` で登録する。その元素の係数が 1 つも無ければ ValueError になる。
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ import numpy.typing as npt
 
 from kaisetsu.crystal.atoms import split_species
 from kaisetsu.i18n import tr
+from kaisetsu.scattering.tables.brown_magnetic import BROWN_MAGNETIC
 
 FloatArray = npt.NDArray[np.float64]
 
@@ -84,15 +88,17 @@ class MagneticFormFactor:
         return np.asarray(f, dtype=np.float64)
 
 
-_TABLE: dict[str, MagneticFormFactor] = {}
+_TABLE: dict[str, MagneticFormFactor] = {
+    ion: MagneticFormFactor(j0, j2) for ion, (j0, j2) in BROWN_MAGNETIC.items()
+}
 
 #: 価数の書かれていない元素記号に使う、その元素のよくある磁性イオンの価数(酸化物・ハロゲン化物で
-#: 多いもの。金属・合金では中性 'Fe0' などを選び直す)
+#: 多いもの。金属・合金では中性 'Fe0' などを選び直す)。ここに無い元素と、その価数が表に無い元素
+#: (4d は中性と 1 価だけ)は、表にある価数のいちばん小さい陽イオンになる
 _USUAL_CHARGE: dict[str, int] = {
     "Ti": 3, "V": 3, "Cr": 3, "Mn": 2, "Fe": 3, "Co": 2, "Ni": 2, "Cu": 2,
-    "Mo": 4, "Ru": 4, "Rh": 3, "Ir": 4, "Os": 5,
     "Ce": 3, "Pr": 3, "Nd": 3, "Sm": 3, "Eu": 2, "Gd": 3, "Tb": 3, "Dy": 3,
-    "Ho": 3, "Er": 3, "Tm": 3, "Yb": 3, "U": 4, "Np": 4,
+    "Ho": 3, "Er": 3, "Tm": 3, "Yb": 3, "U": 4, "Np": 4, "Pu": 3, "Am": 3,
 }  # fmt: skip
 
 _NEUTRAL_RE = re.compile(r"^([A-Z][a-z]?)0$")
@@ -206,10 +212,11 @@ def magnetic_form_factor(ion: str) -> MagneticFormFactor:
 def default_lande_g(ion: str) -> float:
     """イオンのランデの g 因子の既定値。
 
-    希土類(4f¹〜4f¹³)はフント則の基底状態 ²ˢ⁺¹L_J の
+    希土類(4f¹〜4f¹³)とアクチノイドのイオン(5f¹〜5f¹³)は、フント則の基底状態 ²ˢ⁺¹L_J の
     g_J = 3/2 + [S(S+1) − L(L+1)] / [2 J(J+1)]。それ以外(3d など。軌道が凍結している)と、
-    J = 0 の 4f⁶(Sm2+、Eu3+)は 2。中性('Ho0'。金属)の希土類は、金属の中での 4f 電子の数
-    (Eu と Yb は 2 価、ほかは 3 価のイオンと同じ)で数える。
+    J = 0 の f⁶(Sm2+、Eu3+)は 2。中性('Ho0'。金属)の希土類は、金属の中での 4f 電子の数
+    (Eu と Yb は 2 価、ほかは 3 価のイオンと同じ)で数える。アクチノイドは 2 価以上のイオンだけ
+    (ラッセル–サンダース結合の値。中間結合によるずれと、金属での遍歴性は入っていない)。
 
     出典: J. Jensen and A. R. Mackintosh, Rare Earth Magnetism (1991) 1.2 節、表 1.1。
     """
@@ -220,13 +227,17 @@ def default_lande_g(ion: str) -> float:
     if charge is None:
         return 2.0
     z = int(gemmi.Element(element).atomic_number)
-    if not 58 <= z <= 70:
+    if 58 <= z <= 70:
+        if charge == 0:
+            charge = 2 if element in ("Eu", "Yb") else 3
+        core = 54  # Xe の殻の外で、5d・6s は先に抜ける
+    elif 91 <= z <= 102:
+        core = 86  # Rn の殻の外で、6d・7s は先に抜ける
+    else:
         return 2.0
-    if charge == 0:
-        charge = 2 if element in ("Eu", "Yb") else 3
     if charge < 2:
         return 2.0
-    n = z - 54 - charge  # 4f 電子の数(Xe の殻の外で、5d・6s は先に抜ける)
+    n = z - core - charge  # f 電子の数
     if not 1 <= n <= 13:
         return 2.0
     spin = n / 2.0 if n <= 7 else (14 - n) / 2.0

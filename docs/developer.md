@@ -129,3 +129,4 @@ uv run python tools/make_demo.py --lang ja --mp4  # ffmpeg があれば dist/dem
 
 MIT([LICENSE](../LICENSE))。依存ライブラリはすべて商用利用可能なライセンス(BSD / MIT / MPL / LGPL / PSF)の
 ものに限定している。散乱因子テーブルは cctbx(BSD-3)から出典を明記して取り込んだ(`tools/gen_scattering_tables.py`)。
+磁気形状因子の係数は periodictable(パブリックドメイン)から取り込んだ(`tools/gen_magnetic_form_factors.py`)。

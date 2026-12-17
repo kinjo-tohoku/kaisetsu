@@ -690,6 +690,9 @@ refines the moments together with the nuclear structure.
    valence, a usual magnetic ion of that element is chosen (Mn2+ for Mn) and reported in the notes of the
    import. If it is different in your sample, choose another one in **Data → Magnetic form factors**. For
    rare earths the Landé g factor is set to the ground-state value of the ion.
+   The table of coefficients covers the 3d transition metals (Sc–Cu), 4d (Y–Pd, neutral and 1+ only), the
+   rare earths and the actinides (U–Am). Higher valences of 4d elements use the nearest valence in the
+   table, and 5d elements (Ir, Os, …) are not in the table.
 4. **Refine with standard recipe** contains a "Magnetic moments" stage only when a magnetic phase is in
    neutron data. When refining by hand, tick the moment components after the scale factor and the peak
    widths fit.
