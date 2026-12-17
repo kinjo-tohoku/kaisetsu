@@ -30,6 +30,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal
 
+import gemmi
 import numpy as np
 import numpy.typing as npt
 
@@ -1432,6 +1433,59 @@ def _is_phase_param(project: Project, p: Parameter) -> bool:
     return ph is not None and not (ph.le_bail or ph.pawley)
 
 
+def origin_anchors(project: Project) -> dict[str, tuple[str, str, int]]:
+    """極性の空間群の相で、原点を決めるために固定しておく座標。
+
+    戻り値は パラメータ名 → (相の名前, サイトのラベル, 軸の番号)。原点が対称性で決まらない軸
+    (`SpaceGroup.polar_axes`)ごとに、その軸の座標を動かせるサイトのうち、いちばん重い原子
+    (同じなら先に書かれたサイト)の座標を選ぶ。全部の原子を同じだけずらしても計算パターンは
+    変わらないので、どれも固定しないと最小二乗の行列が特異になり、座標が一緒に流れて esd も
+    意味を失う。Le Bail / Pawley の相は構造を使わないので対象外。
+    """
+    out: dict[str, tuple[str, str, int]] = {}
+    for name, ph in project.phases.items():
+        if ph.le_bail or ph.pawley:
+            continue
+        st = ph.structure
+        for axis in st.spacegroup.polar_axes:
+            best: tuple[int, str, str] | None = None
+            for site in st.sites:
+                pname = f"{name}:{site.label}:{'xyz'[axis]}"
+                if pname not in project.params:
+                    continue
+                p = project.params[pname]
+                if p.locked or p.tie is not None:
+                    continue
+                z = int(gemmi.Element(site.element).atomic_number)
+                if best is None or z > best[0]:
+                    best = (z, pname, site.label)
+            if best is not None:
+                out[best[1]] = (name, best[2], axis)
+    return out
+
+
+def _is_coordinate_to_refine(project: Project, p: Parameter) -> bool:
+    """「原子座標」の段階で動かす座標(相の座標のうち、原点を決めるために固定するもの以外)。"""
+    return _is_phase_param(project, p) and p.name not in origin_anchors(project)
+
+
+def _explain_origin_anchors(project: Project, step: Step) -> list[str]:
+    """原点を決めるために固定した座標をログに出す(この段階の対象の相だけ)。"""
+    targets = {p.name for pat in step.patterns for p in project.params.select(pat)}
+    return [
+        tr(
+            "相 {phase} は {axis} 軸の向きの原点が対称性で決まらない(極性の空間群)ので、"
+            "{site} の {tag} を固定して原点にします",
+            phase=phase,
+            axis="abc"[axis],
+            site=site,
+            tag="xyz"[axis],
+        )
+        for name, (phase, site, axis) in origin_anchors(project).items()
+        if name in targets
+    ]
+
+
 def _is_moment_seen_by_neutrons(project: Project, p: Parameter) -> bool:
     """磁気モーメントの成分のうち、動かせて、その相が中性子のヒストグラムに入っているもの。
 
@@ -1648,7 +1702,8 @@ def standard_recipe(
             "原子座標",
             [f"{phase}:*:x", f"{phase}:*:y", f"{phase}:*:z"],
             15,
-            filter=_is_phase_param,
+            filter=_is_coordinate_to_refine,
+            prepare=_explain_origin_anchors,
         )
     if adp:
         r.add(
@@ -1743,7 +1798,8 @@ def pdf_recipe(
             "原子座標",
             [f"{phase}:*:x", f"{phase}:*:y", f"{phase}:*:z"],
             15,
-            filter=_is_phase_param,
+            filter=_is_coordinate_to_refine,
+            prepare=_explain_origin_anchors,
         )
     if occupancy:
         r.add("占有率", [f"{phase}:*:occ"], 10, filter=_occupancy_is_refinable)

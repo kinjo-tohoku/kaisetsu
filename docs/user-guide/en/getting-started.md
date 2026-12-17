@@ -215,6 +215,12 @@ chooses the peak-position correction (zero point / displacement / both), tries t
 common U_iso for light atoms automatically (each can be switched off in its dialog).
 Refining many parameters at once easily diverges, so add them a few at a time.
 
+In a polar space group (ZnO in P6₃mc, BaTiO3 in P4mm, LiNbO3 in R3c, …) the origin along the c axis (or
+another direction) is not fixed by symmetry. If the coordinates of all atoms along that direction are refined,
+the atoms drift together and the esds lose their meaning. The standard recipe keeps the coordinate of the
+heaviest atom fixed to define the origin (this is reported in the log). When refining by hand, leave one of
+them fixed as well.
+
 ### Two or more phases (mixtures, impurity phases)
 
 1. Read the CIF of the main phase with the wizard and refine once (or "Load data" → "Add CIF").
