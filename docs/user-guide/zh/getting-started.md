@@ -238,6 +238,7 @@ kaisetsu-cli refine   sample.kaisetsu.json                 按标准流程精修
 kaisetsu-cli refine   sample.kaisetsu.json --csv out.csv --reflections refl.csv --cif out.cif
 kaisetsu-cli calc     sample.kaisetsu.json --unexplained peaks.csv   未归属峰列表（附 d 值）
 kaisetsu-cli refine   sample.kaisetsu.json --recipe current --cycles 20   只精修当前勾选的参数
+kaisetsu-cli search   sample.kaisetsu.json                 深度自动搜索（在标准流程之后尝试候选操作，只保留有效的）
 kaisetsu-cli calc     sample.kaisetsu.json                 不精修，只输出 R 因子和诊断
 kaisetsu-cli lattice  map_*.xy --cif CeO2.cif --inst bl.json --csv cells.csv   Le Bail 晶胞参数（大量数据）
 kaisetsu-cli sequence start.kaisetsu.json T100.xy T200.xy T300.xy --csv seq.csv   系列数据的序列精修
@@ -248,6 +249,26 @@ kaisetsu-cli selftest                                     自检
 `refine` 的选项与 GUI 的“标准流程”对话框相同（`--no-coordinates`、`--no-adp`、`--occupancy`、`--position auto|zero|displacement|both`（默认 auto；`--displacement` 与 `--position displacement` 相同）、`--preferred-orientation`、`--roughness`、`--no-cell-scan`、`--no-kalpha2-trial`、`--no-humps`、`--cycles`）。如果精修在评估次数上限处停止而没有收敛，即使加了 `-q` 也会输出“注意”。输入的项目不会被覆盖，结果保存到 `--out` 指定的文件或 `<名称>_refined.kaisetsu.json`。可以在 GUI 中打开结果项目查看图。`lattice` 的仪器可以用 GUI 的仪器设置中保存的模板（.json）、GSAS-II 的 .instprm、GSAS 的 .prm 或预设（`--preset cu`、`co`、`synchrotron`、`neutron` 或编号）指定。同步辐射的波长不同时，可以用 `--wavelength 0.41378` 这样的方式覆盖（变为单一波长）。`sequence` 默认精修项目中已勾选的参数，对失败的数据会重新扫描晶胞参数后重试。各命令的 `--help` 会列出全部选项。退出码在成功时为 0，失败时为 1。
 
 如果要在 Python 中直接使用 kaisetsu，请 `from kaisetsu.api import *`（见 README 中的脚本示例）。
+
+## 7i. 深度自动搜索（在标准流程之后寻找有效的修正）
+
+标准流程按固定顺序逐步进行，因此择优取向、表面粗糙度这类因样品而异的修正需要自己选择。“精修 → 深度自动搜索”（工具栏的“自动搜索”，Ctrl+Shift+F9）会逐个实际尝试这些候选操作，只保留有效的操作。
+
+1. 读入数据和 CIF。如果已经用向导或标准流程精修过，可以从该状态继续。
+2. 打开“精修 → 深度自动搜索”，按“运行”。
+   - **开始方式**：尚未精修时选择“从标准流程开始”，已经精修时选择“从当前状态继续”。
+   - **时间上限**：超过后以到此为止的最佳状态作为结果（默认 10 分钟）。“停止”也是如此。
+   - **同时尝试数**：在不同进程中同时尝试的候选操作数。越多越快，结果不变。
+3. 尝试过的操作逐行显示在表中。“采用”是该轮采用的操作；“通过”表示满足判据，但同一轮中有更好的操作；“未采用”表示改善未达到判据，或出现了物理上不可能的值（负的 U、无法确定的参数等）。理由一栏显示新精修参数的值、改善最多的衍射峰和强相关。
+4. 结束后按“将结果应用到主窗口”。在此之前主窗口的项目不会改变。应用之后也可以用“撤销上一次精修”（Ctrl+Z）回到搜索之前。“保存记录”可以把尝试过的操作和理由保存为文本文件。
+
+候选操作包括择优取向（March-Dollase，每个轴从片状和针状两侧开始）、峰的不对称性、表面粗糙度及其角度依赖、吸收、偏振、消光、背景项数、残差宽峰的鼓包，以及固定无法确定的参数等。增加参数的操作只有在残差的减小在统计上显著（Hamilton 的 R 因子比检验，显著性水平 1%，按考虑了相邻点残差相关的有效数据数计算），并且每增加一个参数残差减小超过 3% 时才会采用。
+
+如果结果中出现“无法确定取向方向”，表示换一个轴或换成另一侧（片状或针状）也拟合得几乎一样好。取向本身可能只是吸收了强度的其他偏差（表面粗糙度、光束溢出、颗粒统计）。
+
+对于附带的 LaB6（实验室 X 射线），从标准流程的 Rwp 7.80% 出发，采用表面粗糙度及其角度依赖后为 3.86%（尝试 31 次；每次同时 8 个为 13 秒，依次尝试为 26 秒）。
+
+命令行为 `kaisetsu-cli search sample.kaisetsu.json`（`--budget 秒`、`--jobs 数`、`--initial current`）。
 
 ## 8. 参数命名规则
 

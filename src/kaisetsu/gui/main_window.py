@@ -77,6 +77,7 @@ from kaisetsu.pattern.tof import TOFInstrument
 from kaisetsu.pdf.data import PDFData, read_pdf_data
 from kaisetsu.refine.project import HistogramEntry, Project, safe_phase_name
 from kaisetsu.refine.recipe import Recipe
+from kaisetsu.refine.search import SearchResult
 from kaisetsu.refine.undo import UndoState
 from kaisetsu.userdocs import user_guide_dir
 
@@ -149,6 +150,8 @@ class MainWindow(QMainWindow):
         self._worker: RefineWorker | None = None
         # 直前の精密化(または初期値に戻す操作)の前の値。Ctrl+Z で戻す
         self._undo_values: UndoState | None = None
+        #: じっくり自動探索の結果を反映する前のプロジェクト(Ctrl+Z で丸ごと入れ替える)
+        self._undo_project: Project | None = None
         #: 保存していない変更があるか(閉じるとき・別のプロジェクトを開くときに確認する)
         self._dirty = False
         #: 更新のための終了を決めた直後(続く closeEvent では未保存の確認を聞き直さない)
@@ -441,6 +444,15 @@ class MainWindow(QMainWindow):
         self.act_pdf_recipe = self._add_action(
             m_ref, tr("PDF の標準手順で精密化…"), self.refine_pdf_recipe
         )
+        self.act_search = self._add_action(
+            m_ref, tr("じっくり自動探索(&A)…"), self.run_search, "Ctrl+Shift+F9"
+        )
+        self.act_search.setToolTip(
+            tr(
+                "標準の手順のあとに、選択配向・非対称・表面粗さ・背景の項などの候補を実際に試し、"
+                "統計的に意味のある改善が出たものだけを採ります。試した手と理由が表に残ります"
+            )
+        )
         self.act_stop = self._add_action(m_ref, tr("中止(&T)"), self.stop_refine, "Esc")
         self.act_stop.setEnabled(False)
         m_ref.addSeparator()
@@ -578,6 +590,7 @@ class MainWindow(QMainWindow):
         add(self.act_calc, sp.SP_BrowserReload, tr("計算 (F5)"))
         add(self.act_refine, sp.SP_MediaPlay, tr("精密化 (F9)"))
         add(self.act_recipe, sp.SP_MediaSeekForward, tr("標準の手順で精密化"))
+        add(self.act_search, sp.SP_MediaSkipForward, tr("自動探索"))
         add(self.act_stop, sp.SP_MediaStop, tr("中止"))
         tb.addSeparator()
         add(self.act_load_pdf, sp.SP_DirOpenIcon, tr("PDF 読込"))
@@ -781,7 +794,8 @@ class MainWindow(QMainWindow):
         self.act_recipe.setEnabled(bool(self.project.phases and self.project.histograms))
         self.act_pdf_recipe.setEnabled(bool(self.project.phases and self.project.pdf_datasets))
         self.act_mem.setEnabled(bool(self.project.phases and self.project.histograms))
-        self.act_undo.setEnabled(self._undo_values is not None)
+        self.act_search.setEnabled(bool(self.project.phases and self.project.histograms))
+        self.act_undo.setEnabled(self._undo_values is not None or self._undo_project is not None)
 
     def _show_live_curves(self) -> None:
         """精密化の実行中: 観測データと、ワーカーが最後に送ってきた計算曲線だけを描く。"""
@@ -836,6 +850,7 @@ class MainWindow(QMainWindow):
         値を戻すだけで済むので残す(戻して、もう一度で戻せる)。
         """
         self._undo_values = None
+        self._undo_project = None
         self.act_undo.setEnabled(False)
 
     def _discard_fit_record(self) -> None:
@@ -887,6 +902,7 @@ class MainWindow(QMainWindow):
             self.act_range, self.act_isotopes, self.act_phase, self.act_lattice, self.act_load_pdf,
             self.act_transform, self.act_wizard, self.act_sequence,
             self.act_calc, self.act_refine, self.act_recipe, self.act_pdf_recipe,
+            self.act_search,
             self.act_fix_all, self.act_undo, self.act_reset, self.act_residual,
             self.act_summary, self.act_width_penalty, self.act_mem,
             self.btn_vary_shown, self.btn_fix_shown, self.btn_reset_shown,
@@ -959,6 +975,7 @@ class MainWindow(QMainWindow):
         self.current_view = "hist" if project.histograms or not project.pdf_datasets else "pdf"
         self.current_phase = None
         self._undo_values = None
+        self._undo_project = None
         self.act_undo.setEnabled(False)
         self._last_curves = None
         if clear_log:
@@ -1828,11 +1845,24 @@ class MainWindow(QMainWindow):
 
     def undo_refine(self) -> None:
         """直前の精密化(または初期値に戻す操作)の前の値に戻す。もう一度でやり直し。"""
-        if self._undo_values is None:
+        if self._undo_values is None and self._undo_project is None:
             return
         if self._running:
             QMessageBox.information(self, tr("戻す"), tr("精密化の実行中は戻せません(Esc で中止)"))
             return
+        if self._undo_project is not None:
+            # 自動探索の結果の反映は、背景の項数や配向の軸など値以外も変えるので、
+            # プロジェクトごと入れ替える(もう一度で探索のあとに戻る)
+            previous, self._undo_project = self._undo_project, self.project
+            self._swap_project(previous)
+            self.log(
+                tr(
+                    "じっくり自動探索の結果を反映する前に戻しました。"
+                    "もう一度「直前の精密化の前に戻す」を選ぶと、反映したあとに戻ります"
+                )
+            )
+            return
+        assert self._undo_values is not None
         current = UndoState.capture(self.project)
         # 値だけでなく Kα2 の比とハンプも戻す(標準手順が変える。レビュー 2026-12-12 GM-3)。
         # 標準手順の張った拘束・上下限・「精密化」のチェックと、Le Bail / Pawley の抽出強度の表も
@@ -1872,6 +1902,7 @@ class MainWindow(QMainWindow):
             if ans != QMessageBox.StandardButton.Yes:
                 return
         self._undo_values = UndoState.capture(self.project)
+        self._undo_project = None
         self.act_undo.setEnabled(True)
         # 標準手順が付けた拘束(軽原子の U_iso の共通化)と下限も外す。GUI には拘束を外す操作が
         # 無いので、値だけ戻すと共通のまま残り、読み込んだときの状態にならなかった
@@ -1904,6 +1935,7 @@ class MainWindow(QMainWindow):
         if not names:
             return
         self._undo_values = UndoState.capture(self.project)
+        self._undo_project = None
         self.act_undo.setEnabled(True)
         done = self.project.reset_to_initial(names)
         self.log(
@@ -1969,6 +2001,7 @@ class MainWindow(QMainWindow):
             return
         self._worker = worker
         self._undo_values = UndoState.capture(self.project)
+        self._undo_project = None
         self._thread = RefineThread(worker, self)
         worker.progress.connect(self.log)
         worker.iteration.connect(self._on_iteration)
@@ -2158,6 +2191,54 @@ class MainWindow(QMainWindow):
         dlg = SequenceDialog(self.project, self, apply=self._adopt_sequence_result)
         dlg.exec()
         self._refresh_all()
+
+    def run_search(self) -> None:
+        """じっくり自動探索(候補の手を試して、有意に良くなった手だけを採る)。"""
+        if not (self.project.phases and self.project.histograms):
+            self._inform(tr("じっくり自動探索"), tr("先に粉末データと相(CIF)を読み込んでください"))
+            return
+        if self._running:
+            self._inform(tr("じっくり自動探索"), tr("精密化の実行中は使えません(Esc で中止)"))
+            return
+        from kaisetsu.gui.search_dialog import SearchDialog
+
+        # メインのプロジェクトは渡すだけ(ダイアログがコピーして走らせる)。「結果をメインに反映」で受け取る
+        dlg = SearchDialog(self.project, self, apply=self._adopt_search_result)
+        dlg.exec()
+
+    def _adopt_search_result(self, project: Project, result: SearchResult | None = None) -> bool:
+        """じっくり自動探索の「結果をメインに反映」。実行中なら False(ダイアログが知らせる)。
+
+        同じプロジェクトを精密化した結果なので、開いているファイルの名前はそのままにして、
+        未保存の印を付ける。Ctrl+Z で探索の前のプロジェクトに丸ごと戻せる。
+        """
+        if self._running:
+            return False
+        self._undo_values = None
+        self._undo_project = self.project
+        self.log(
+            tr(
+                "じっくり自動探索の結果を反映しました"
+                "(「直前の精密化の前に戻す」で探索の前に戻せます)"
+            )
+        )
+        if result is not None:
+            self.log(result.summary())  # 採った手と理由をメインのログにも残す
+        self._swap_project(project)
+        return True
+
+    def _swap_project(self, project: Project) -> None:
+        """表示しているプロジェクトを、同じプロジェクトの別の状態に入れ替える(ファイル名は変えない)。"""
+        self.project = project
+        self.current_hist = max(0, min(self.current_hist, len(project.histograms) - 1))
+        self.current_pdf = max(0, min(self.current_pdf, len(project.pdf_datasets) - 1))
+        if self.current_phase is not None and self.current_phase not in project.phases:
+            self.current_phase = None
+        self._last_curves = None
+        self.mark_dirty()
+        self._refresh_all()
+        if project.phases and (project.histograms or project.pdf_datasets):
+            self.log(tr("計算: {rf}", rf=project.rfactors()["total"]))
 
     def _adopt_sequence_result(self, project: Project) -> bool:
         """逐次精密化の「結果をメインに反映」。未保存の確認でやめたら False(ダイアログが知らせる)。"""

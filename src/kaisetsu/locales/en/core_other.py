@@ -309,4 +309,9 @@ T: dict[str, str] = {
     "hkl, d, multiplicity の長さが一致しません": "hkl, d and multiplicity have different lengths",
     "d_min は正でなければなりません: {d_min}": "d_min must be positive: {d_min}",
     "hkl の候補が {n:.2e} 個になり上限 {limit:.1e} 個を超えました(a, b, c = {a:.2f}, {b:.2f}, {c:.2f} Å、d_min = {d_min:.3f} Å)。格子定数が発散しているか、データ範囲に対して格子が大きすぎます。格子定数を確かめるか、2θ(d_min)の範囲を狭めてください": "The number of hkl candidates reached {n:.2e}, exceeding the limit of {limit:.1e} (a, b, c = {a:.2f}, {b:.2f}, {c:.2f} Å, d_min = {d_min:.3f} Å). The lattice parameters may be diverging, or the cell is too large for the data range. Check the lattice parameters or narrow the 2θ (d_min) range",
+    # ---- cli.py(search --jobs)
+    "候補を同時に試すプロセスの数(既定は計算機に合わせて決める。1 なら順に試す。結果は同じ)": "Number of processes that try candidates at the same time (default: chosen for this computer; 1 tries them one by one; the result is the same)",
+    "子プロセスを起こせませんでした": "Could not start a child process",
+    "探索の記録: {path}": "Search record: {path}",
+    "探索の記録(条件、試した手の全部と採否の理由)を書き出すテキストファイル": "Text file for the search record (conditions, every move tried and why it was adopted or rejected)",
 }

@@ -341,4 +341,12 @@ T: dict[str, str] = {
     "非晶質のこぶ({issue})": "Amorphous bump ({issue})",
     "残差に広いこぶ(ガラスキャピラリ・非晶質成分)": "Broad bump in the residual (glass capillary, amorphous component)",
     "{name} を固定": "Fix {name}",
+    # ---- refine/search/engine.py(別プロセスでの試行、中止)
+    "別のプロセスを起こせないので、候補を順に試します({error})": "Cannot start separate processes, so the candidates are tried one by one ({error})",
+    "初期精密化の途中で中止しました": "Stopped during the initial refinement",
+    "{n} 個の手を試します({jobs} 個ずつ同時に)": "Trying {n} move(s) ({jobs} at a time)",
+    "別のプロセスでの試行に失敗したので、残りは順に試します({error})": "A trial in a separate process failed, so the rest are tried one by one ({error})",
+    '別のプロセスの中からは、候補を同時に試す探索を始められません(スクリプトでは if __name__ == "__main__": の中から呼ぶか、jobs=1 にしてください)': 'A search that tries candidates at the same time cannot be started from inside another process (in a script, call it from inside if __name__ == "__main__": or use jobs=1)',
+    "条件: 始め方 {start}、時間の上限 {budget:.0f} 秒、手を採る回数の上限 {rounds}、反復の上限 {cycles}、有意水準 {alpha:g}、同時に試す数 {jobs}(kaisetsu {version})": "Conditions: start {start}, time limit {budget:.0f} s, at most {rounds} adopted moves, at most {cycles} cycles, significance level {alpha:g}, {jobs} tried at the same time (kaisetsu {version})",
+    "採った補正の変数に強い相関がある({pairs})。残差は減ったが、これらの値は別々には決まっていない。補正の表す現象が実際の原因だとは、このデータからは言い切れない": "The variables of the adopted corrections are strongly correlated ({pairs}). The residual decreased, but these values are not determined separately. From this data alone it cannot be said that the phenomenon the correction describes is the actual cause",
 }

@@ -43,6 +43,7 @@ from kaisetsu.gui.pdf_dialogs import PDFRecipeDialog, TransformDialog
 from kaisetsu.gui.phase_dialog import PhaseDialog
 from kaisetsu.gui.range_dialog import RangeDialog
 from kaisetsu.gui.residual_dialog import ResidualDialog
+from kaisetsu.gui.search_dialog import SearchDialog
 from kaisetsu.gui.sequence_dialog import SequenceDialog
 from kaisetsu.gui.tof_dialog import TOFInstrumentDialog
 from kaisetsu.gui.wizard import StartWizard
@@ -161,6 +162,7 @@ def test_no_japanese_left_on_screen(
         PhaseDialog(win.project, "Ni", 0),
         LatticeDialog(win.project, win, main=win),
         SequenceDialog(win.project),
+        SearchDialog(win.project, apply=lambda _p, _r: True),
         IsotopeDialog(["B", "La"], {}, win),
         RangeDialog(h, win),
         ResidualDialog(win.project),

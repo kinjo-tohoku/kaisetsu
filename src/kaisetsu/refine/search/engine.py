@@ -8,7 +8,11 @@
 
 試行はプロジェクトの複製(`clone_project`、保存形式を経由した独立なコピー)で行い、採った試行の
 中身を呼び出し側のプロジェクトに取り込む(`_adopt`)。呼び出し側が持っている Project のまま最良の
-状態が返る。段階 1 では候補を順に試す(段階 2 でプロセス並列にする)。
+状態が返る。
+
+1 回の評価で出た候補は互いに独立なので、`jobs` を 2 以上にすると別々のプロセスで同時に試す
+(`parallel.TrialPool`)。複製は保存形式の辞書のまま渡し、結果も辞書で受け取る。採る手は候補表の順で
+選ぶので、順に試したときと同じ結果になる。
 """
 
 from __future__ import annotations
@@ -16,14 +20,17 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable, Mapping
+from concurrent.futures import wait
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from kaisetsu import __version__
 from kaisetsu.i18n import tr
 from kaisetsu.refine.search.assess import Assessment, assess
 from kaisetsu.refine.search.criteria import ALPHA, Verdict, judge, thresholds
 from kaisetsu.refine.search.explain import improvement_shares, strong_correlations
 from kaisetsu.refine.search.moves import Move, apply_move, propose
+from kaisetsu.refine.search.parallel import TrialPool
 
 if TYPE_CHECKING:
     from kaisetsu.refine.project import Project
@@ -44,6 +51,16 @@ SHARE_NOTES = 2
 SHARE_NOTE_MIN = 0.15
 #: ログに値を出す、新しく動かした変数の数の上限(背景の項・ハンプは値を並べても読めないので出さない)
 MAX_VALUE_NOTES = 2
+#: 別プロセスの試行を待つ間、中止と時間切れを確かめる間隔 [s]
+POLL_SECONDS = 0.2
+
+
+class SearchCancelled(Exception):
+    """初期精密化の途中で中止された(比べる基準がまだ無いので、探索の結果は無い)。"""
+
+
+class _Interrupted(BaseException):
+    """精密化の途中の中止・時間切れ。試行の `except Exception` を通り抜けるように BaseException。"""
 
 
 @dataclass
@@ -88,6 +105,36 @@ class SearchStep:
         )
 
 
+@dataclass(frozen=True)
+class SearchConditions:
+    """探索の条件(記録に残す。同じ条件で回せば同じ結果になる)。"""
+
+    initial: str
+    recipe_options: tuple[tuple[str, Any], ...]
+    time_budget: float
+    max_rounds: int
+    max_cycles: int
+    alpha: float
+    jobs: int
+    """候補を同時に試したプロセスの数(結果には影響しない)"""
+    version: str = __version__
+
+    def line(self) -> str:
+        options = ", ".join(f"{k}={v}" for k, v in self.recipe_options)
+        start = self.initial + (f"({options})" if options and self.initial == "standard" else "")
+        return tr(
+            "条件: 始め方 {start}、時間の上限 {budget:.0f} 秒、手を採る回数の上限 {rounds}、"
+            "反復の上限 {cycles}、有意水準 {alpha:g}、同時に試す数 {jobs}(kaisetsu {version})",
+            start=start,
+            budget=self.time_budget,
+            rounds=self.max_rounds,
+            cycles=self.max_cycles,
+            alpha=self.alpha,
+            jobs=self.jobs,
+            version=self.version,
+        )
+
+
 @dataclass
 class SearchResult:
     """自動探索の結果。"""
@@ -100,7 +147,8 @@ class SearchResult:
     """止まった理由"""
     seconds: float = 0.0
     notes: list[str] = field(default_factory=list)
-    """結果を読むときの注意(配向の向きを特定できない、など)"""
+    """結果を読むときの注意(配向の向きを特定できない、採った補正の変数の強い相関)"""
+    conditions: SearchConditions | None = None
 
     @property
     def adopted(self) -> list[SearchStep]:
@@ -145,6 +193,17 @@ class SearchResult:
             lines.append("  " + tr("残った問題:"))
             lines.extend(f"    - {i.message}" for i in rest[:8])
         return "\n".join(lines)
+
+    def record(self) -> str:
+        """探索の記録: 条件、結果のまとめ、試した手の全部(試した順、採否と理由)。
+
+        GUI の「記録を保存」と CLI の `--record` が同じものを書き出す。
+        """
+        lines = [] if self.conditions is None else [self.conditions.line()]
+        lines += [self.summary(), "", tr("試した手(順に):")]
+        for s in self.steps:
+            lines.append(tr("  {round} 回目 {line}", round=s.round + 1, line=s.line()))
+        return "\n".join(lines) + "\n"
 
 
 @dataclass
@@ -195,16 +254,28 @@ def _notes(
 
 
 def _trial(
-    project: Project, move: Move, before: Assessment, alpha: float, max_cycles: int
+    project: Project,
+    move: Move,
+    before: Assessment,
+    alpha: float,
+    max_cycles: int,
+    *,
+    clone: Project | None = None,
+    tick: Callable[[int, float], None] | None = None,
 ) -> _Trial:
-    """手を複製に当てて全部の自由な変数で精密化し、判定する。"""
+    """手を複製に当てて全部の自由な変数で精密化し、判定する。
+
+    clone は project の複製(無ければここで作る)。tick は最小二乗の反復ごとに呼ばれ、
+    `_Interrupted` を投げると試行をやめる(中止、時間切れ)。
+    """
     from kaisetsu.io.project import clone_project
 
     t0 = time.perf_counter()
-    clone = clone_project(project)
+    if clone is None:
+        clone = clone_project(project)
     try:
         apply_move(clone, move)
-        clone.refine(max_cycles=max_cycles)
+        clone.refine(max_cycles=max_cycles, progress=tick)
         after = assess(clone)
     except Exception as exc:  # 試行の失敗で探索全体を止めない(中止の例外は BaseException で通る)
         verdict = Verdict(False, tr("精密化でエラー({error})", error=exc), 0, float("nan"))
@@ -212,6 +283,54 @@ def _trial(
     verdict = judge(before, after, alpha=alpha, drop=move.kind == "drop_po")
     notes = _notes(project, clone, move, before, after, verdict)
     return _Trial(move, clone, after, verdict, time.perf_counter() - t0, notes)
+
+
+_RemoteTrial = tuple[dict[str, Any] | None, Assessment | None, Verdict, float, tuple[str, ...]]
+
+
+def _trial_remote(
+    payload: dict[str, Any], move: Move, before: Assessment, alpha: float, max_cycles: int
+) -> _RemoteTrial:
+    """別プロセスでの試行 1 回(`_trial` と同じ計算)。
+
+    payload は試行の前のプロジェクト(保存形式の辞書)。精密化した複製も保存形式の辞書で返す。
+    """
+    from kaisetsu.io.project import project_from_dict, project_to_dict
+
+    t0 = time.perf_counter()
+    base = project_from_dict(payload)
+    t = _trial(base, move, before, alpha, max_cycles, clone=project_from_dict(payload))
+    saved = None if t.clone is None else project_to_dict(t.clone)
+    return saved, t.after, t.verdict, time.perf_counter() - t0, t.notes
+
+
+def _trials_in_pool(
+    pool: TrialPool,
+    project: Project,
+    moves: list[Move],
+    before: Assessment,
+    alpha: float,
+    max_cycles: int,
+    stop: Callable[[], bool],
+    keep: Callable[[_Trial], None],
+) -> None:
+    """候補を別プロセスで同時に試し、終わったものを候補表の順に keep へ渡す。
+
+    stop() が真になったら `_Interrupted` を投げる(それまでに渡した試行は有効)。子プロセスが
+    落ちたときなどの例外はそのまま呼び出し側へ(順に試す方へ切り替える)。
+    """
+    from kaisetsu.io.project import project_from_dict, project_to_dict
+
+    payload = project_to_dict(project)
+    futures = [pool.submit(_trial_remote, payload, mv, before, alpha, max_cycles) for mv in moves]
+    for mv, fut in zip(moves, futures, strict=True):
+        while not fut.done():
+            if stop():
+                raise _Interrupted()
+            wait([fut], timeout=POLL_SECONDS)
+        saved, after, verdict, seconds, notes = fut.result()
+        clone = None if saved is None else project_from_dict(saved)
+        keep(_Trial(mv, clone, after, verdict, seconds, notes))
 
 
 def _adopt(project: Project, other: Project) -> None:
@@ -304,6 +423,28 @@ def _po_ambiguity(
     )
 
 
+def _correlation_caution(project: Project, first: Assessment, final: Assessment) -> str | None:
+    """採った補正で動かした変数に強い相関が残っていれば注意(背景の項とハンプは除く)。
+
+    残差が有意に減って採った補正でも、その変数がほかの変数と組でしか決まっていなければ、
+    補正の表す現象が実際の原因だとは言えない(LaB6: 表面粗さ a と b の相関 +0.995)。採った
+    理由(残差の減少)と、原因を特定できたかを分けて伝える。
+    """
+    new = sorted(n for n in final.free - first.free if ":bkg:" not in n and ":hump" not in n)
+    pairs = strong_correlations(project, new)[:3]
+    if not pairs:
+        return None
+    listed = ", ".join(
+        tr("{a} と {b} の相関 {rho:+.3f}", a=a_name, b=b_name, rho=rho)
+        for a_name, b_name, rho in pairs
+    )
+    return tr(
+        "採った補正の変数に強い相関がある({pairs})。残差は減ったが、これらの値は別々には"
+        "決まっていない。補正の表す現象が実際の原因だとは、このデータからは言い切れない",
+        pairs=listed,
+    )
+
+
 def _filter(project: Project, moves: list[Move]) -> list[Move]:
     out: list[Move] = []
     for m in moves:
@@ -357,8 +498,10 @@ def auto_search(
     max_rounds: int = DEFAULT_MAX_ROUNDS,
     max_cycles: int = DEFAULT_MAX_CYCLES,
     alpha: float = ALPHA,
+    jobs: int = 1,
     progress: Callable[[str], None] | None = None,
     cancel: Callable[[], bool] | None = None,
+    on_step: Callable[[SearchStep], None] | None = None,
 ) -> SearchResult:
     """じっくり自動探索: 状態を評価し、候補の手を試して、有意に良くなった手だけを採る。
 
@@ -367,12 +510,21 @@ def auto_search(
         initial: 初期精密化。"standard" は標準手順(`standard_recipe`)、"current" は今の
             チェックのまま精密化する(精密化済みのプロジェクトから探索を続けるとき)
         recipe_options: 標準手順に渡す引数(coordinates、adp など)
-        time_budget: 時間の上限 [s](試行の区切りで確かめる)
+        time_budget: 時間の上限 [s]。初期精密化が終わったあとの試行は、途中でもここで打ち切る
+            (初期精密化そのものは打ち切らない。比べる基準が無くなるため)
         max_rounds: 手を採る回数の上限
         max_cycles: 試行 1 回の最小二乗の反復回数の上限
         alpha: 変数を足す手の検定の有意水準(`criteria.judge`)
+        jobs: 候補を同時に試すプロセスの数。1 なら順に試す。2 以上は別のプロセスを起こすので、
+            スクリプトからは ``if __name__ == "__main__":`` の中で呼ぶ(`parallel.default_jobs`
+            が計算機に合わせた数を返す)。結果は 1 のときと同じ
         progress: 経過の 1 行ずつを受け取る関数
-        cancel: 真を返したら試行の区切りで止める
+        cancel: 真を返したら止める(最小二乗の反復ごとと、別プロセスの試行を待つ間に確かめる)
+        on_step: 試行が 1 つ終わるたびにその記録を受け取る関数。採った試行は、採ったときに
+            もう一度(`adopted` が真になって)渡す
+
+    Raises:
+        SearchCancelled: 初期精密化の途中で中止された(プロジェクトは途中の値のまま)
     """
     from kaisetsu.refine.recipe import standard_recipe
 
@@ -383,107 +535,199 @@ def auto_search(
         if progress is not None:
             progress(text)
 
-    if initial == "standard":
-        say(tr("初期精密化(標準手順)"))
-        standard_recipe("*", "h*", **dict(recipe_options or {})).run(project)
-    elif initial != "current":
+    def cancelled() -> bool:
+        return cancel is not None and cancel()
+
+    def out_of_time() -> bool:
+        return time.perf_counter() - t0 > time_budget
+
+    def stop() -> bool:
+        return cancelled() or out_of_time()
+
+    def tick(_iteration: int, _value: float) -> None:
+        if stop():
+            raise _Interrupted()
+
+    def tick_initial(_iteration: int, _value: float) -> None:
+        if cancelled():
+            raise _Interrupted()
+
+    if initial not in ("standard", "current"):
         raise ValueError(
             tr("initial は 'standard' か 'current' です: {initial!r}", initial=initial)
         )
-    if not project.params.free():
-        raise ValueError(tr("精密化する変数がありません(チェックを入れるか initial='standard')"))
-    # 比べる基準を収束させておく(試行は全部の自由な変数で精密化し直すので、基準が途中だと
-    # 何もしない手でも「良くなった」ように見える)
-    project.refine(max_cycles=max_cycles)
-    a = assess(project)
-    first = a
-    say(
-        tr(
-            "初期精密化のあと Rwp {rwp:.2f}%、変数 {n_free}、有効データ数 "
-            "{n_eff:.0f}(点 {n_obs}、Durbin–Watson d = {dw:.2f})",
-            rwp=100 * a.rwp,
-            n_free=a.n_free,
-            n_eff=a.n_eff,
-            n_obs=a.n_obs,
-            dw=a.durbin_watson,
-        )
-    )
-    steps: list[SearchStep] = []
-    notes: list[str] = []
-    stopped = ""
-    rounds = 0
-    combo_tried: set[str] = set()
-    while True:
-        if cancel is not None and cancel():
-            stopped = tr("中止しました")
-            break
-        if time.perf_counter() - t0 > time_budget:
-            stopped = tr("時間の上限 {budget:.0f} 秒に達しました", budget=time_budget)
-            break
-        if rounds >= max_rounds:
-            stopped = tr("手を採る回数の上限 {rounds} に達しました", rounds=max_rounds)
-            break
-        hard = [i for i in a.issues if i.hard]
-        if hard:
-            listed = "; ".join(i.message for i in hard[:4]) + ("…" if len(hard) > 4 else "")
-            say(tr("問題: {problems}", problems=listed))
-        moves = _filter(project, propose(project, a))
-        if not moves:
-            stopped = tr("試す手が残っていません")
-            break
-        say(tr("{n} 個の手を試します", n=len(moves)))
-        trials: list[_Trial] = []
-        for mv in moves:
-            if cancel is not None and cancel():
-                break
-            if time.perf_counter() - t0 > time_budget:
-                break
-            t = _trial(project, mv, a, alpha, max_cycles)
-            trials.append(t)
-            steps.append(_step(rounds, t, a))
-            say(steps[-1].line())
-        ok = [t for t in trials if t.verdict.accepted and t.clone is not None]
-        if not ok:
-            combo = _combo(trials)
-            if combo is not None and combo.key not in combo_tried:
-                combo_tried.add(combo.key)
-                t = _trial(project, combo, a, alpha, max_cycles)
-                trials.append(t)
-                steps.append(_step(rounds, t, a))
-                say(steps[-1].line())
-                if t.verdict.accepted and t.clone is not None:
-                    ok = [t]
-        if not ok:
-            if cancel is not None and cancel():
-                stopped = tr("中止しました")
-            elif time.perf_counter() - t0 > time_budget:
-                stopped = tr("時間の上限 {budget:.0f} 秒に達しました", budget=time_budget)
-            else:
-                stopped = tr("どの手でも有意に良くならないので止めました")
-            break
-        best = _choose(ok)
-        assert best.clone is not None and best.after is not None
-        caution = _po_ambiguity(best, trials, a, alpha)
-        for s in reversed(steps):
-            if s.move is best.move and s.round == rounds:
-                s.adopted = True
-                break
-        _adopt(project, best.clone)
-        a = best.after
-        rounds += 1
+    pool: TrialPool | None = None
+    if int(jobs) > 1:
+        try:
+            pool = TrialPool(int(jobs))
+            pool.warm_up()  # 初期精密化の間に子プロセスを起こしておく
+        except (ImportError, NotImplementedError, OSError) as exc:
+            pool = None
+            say(tr("別のプロセスを起こせないので、候補を順に試します({error})", error=exc))
+    aborted = True
+    try:
+        try:
+            if initial == "standard":
+                say(tr("初期精密化(標準手順)"))
+                standard_recipe("*", "h*", **dict(recipe_options or {})).run(
+                    project, iteration_progress=tick_initial
+                )
+            if not project.params.free():
+                raise ValueError(
+                    tr("精密化する変数がありません(チェックを入れるか initial='standard')")
+                )
+            # 比べる基準を収束させておく(試行は全部の自由な変数で精密化し直すので、基準が途中だと
+            # 何もしない手でも「良くなった」ように見える)
+            project.refine(max_cycles=max_cycles, progress=tick_initial)
+        except _Interrupted:
+            raise SearchCancelled(tr("初期精密化の途中で中止しました")) from None
+        a = assess(project)
+        first = a
         say(
             tr(
-                "採用: {title}(Rwp {rwp:.2f}%、変数 {n_free})",
-                title=best.move.title,
+                "初期精密化のあと Rwp {rwp:.2f}%、変数 {n_free}、有効データ数 "
+                "{n_eff:.0f}(点 {n_obs}、Durbin–Watson d = {dw:.2f})",
                 rwp=100 * a.rwp,
                 n_free=a.n_free,
+                n_eff=a.n_eff,
+                n_obs=a.n_obs,
+                dw=a.durbin_watson,
             )
         )
+        steps: list[SearchStep] = []
+        notes: list[str] = []
+        stopped = ""
+        rounds = 0
+        combo_tried: set[str] = set()
+
+        def run_moves(moves: list[Move]) -> list[_Trial]:
+            """候補を試す。中止・時間切れのときは、それまでに終わった試行だけを返す。"""
+            nonlocal pool
+            done: list[_Trial] = []
+
+            def keep(t: _Trial) -> None:
+                done.append(t)
+                steps.append(_step(rounds, t, a))
+                say(steps[-1].line())
+                if on_step is not None:
+                    on_step(steps[-1])
+
+            if pool is not None and len(moves) > 1:
+                try:
+                    _trials_in_pool(pool, project, moves, a, alpha, max_cycles, stop, keep)
+                    return done
+                except _Interrupted:
+                    return done
+                except Exception as exc:  # 子プロセスが落ちた、起こせなかった、など
+                    pool.abort()
+                    pool = None
+                    say(
+                        tr(
+                            "別のプロセスでの試行に失敗したので、残りは順に試します({error})",
+                            error=exc or type(exc).__name__,
+                        )
+                    )
+            for mv in moves[len(done) :]:
+                if stop():
+                    break
+                try:
+                    keep(_trial(project, mv, a, alpha, max_cycles, tick=tick))
+                except _Interrupted:
+                    break
+            return done
+
+        while True:
+            if cancelled():
+                stopped = tr("中止しました")
+                break
+            if out_of_time():
+                stopped = tr("時間の上限 {budget:.0f} 秒に達しました", budget=time_budget)
+                break
+            if rounds >= max_rounds:
+                stopped = tr("手を採る回数の上限 {rounds} に達しました", rounds=max_rounds)
+                break
+            hard = [i for i in a.issues if i.hard]
+            if hard:
+                listed = "; ".join(i.message for i in hard[:4]) + ("…" if len(hard) > 4 else "")
+                say(tr("問題: {problems}", problems=listed))
+            moves = _filter(project, propose(project, a))
+            if not moves:
+                stopped = tr("試す手が残っていません")
+                break
+            if pool is not None and len(moves) > 1:
+                say(
+                    tr(
+                        "{n} 個の手を試します({jobs} 個ずつ同時に)",
+                        n=len(moves),
+                        jobs=min(pool.jobs, len(moves)),
+                    )
+                )
+            else:
+                say(tr("{n} 個の手を試します", n=len(moves)))
+            trials = run_moves(moves)
+            ok = [t for t in trials if t.verdict.accepted and t.clone is not None]
+            if not ok and not stop():
+                combo = _combo(trials)
+                if combo is not None and combo.key not in combo_tried:
+                    combo_tried.add(combo.key)
+                    extra = run_moves([combo])
+                    trials += extra
+                    ok = [t for t in extra if t.verdict.accepted and t.clone is not None]
+            if not ok:
+                if cancelled():
+                    stopped = tr("中止しました")
+                elif out_of_time():
+                    stopped = tr("時間の上限 {budget:.0f} 秒に達しました", budget=time_budget)
+                else:
+                    stopped = tr("どの手でも有意に良くならないので止めました")
+                break
+            best = _choose(ok)
+            assert best.clone is not None and best.after is not None
+            caution = _po_ambiguity(best, trials, a, alpha)
+            for s in reversed(steps):
+                if s.move is best.move and s.round == rounds:
+                    s.adopted = True
+                    if on_step is not None:
+                        on_step(s)
+                    break
+            _adopt(project, best.clone)
+            a = best.after
+            rounds += 1
+            say(
+                tr(
+                    "採用: {title}(Rwp {rwp:.2f}%、変数 {n_free})",
+                    title=best.move.title,
+                    rwp=100 * a.rwp,
+                    n_free=a.n_free,
+                )
+            )
+            if caution:
+                notes.append(caution)
+                say(caution)
+        aborted = cancelled() or out_of_time()
+    finally:
+        if pool is not None:
+            # 止めたときは、走っている試行を待たない
+            if aborted:
+                pool.abort()
+            else:
+                pool.close()
+    final = assess(project)
+    if any(s.adopted for s in steps):
+        caution = _correlation_caution(project, first, final)
         if caution:
             notes.append(caution)
             say(caution)
-    final = assess(project)
-    result = SearchResult(first, final, steps, stopped, time.perf_counter() - t0, notes)
+    conditions = SearchConditions(
+        initial=initial,
+        recipe_options=tuple(sorted(dict(recipe_options or {}).items())),
+        time_budget=float(time_budget),
+        max_rounds=int(max_rounds),
+        max_cycles=int(max_cycles),
+        alpha=float(alpha),
+        jobs=max(1, int(jobs)),
+    )
+    result = SearchResult(first, final, steps, stopped, time.perf_counter() - t0, notes, conditions)
     say(stopped)
     return result
 

@@ -5,7 +5,8 @@ GUI で作ったプロジェクトファイル(*.kaisetsu.json)を端末から�
 
     kaisetsu refine   PROJECT [--out OUT] [--csv ...] [--reflections ...] [--unexplained ...]
                       [--cif ...]
-    kaisetsu search   PROJECT [--budget 秒] [--initial standard|current]   じっくり自動探索
+    kaisetsu search   PROJECT [--budget 秒] [--jobs 数] [--initial standard|current] [--record ...]
+                                                      じっくり自動探索
     kaisetsu calc     PROJECT [--csv ...]            精密化せずに計算と R 因子だけ
     kaisetsu lattice  DATA... --cif CIF [--inst TEMPLATE | --preset NAME] [--csv ...]
     kaisetsu sequence PROJECT DATA... [--csv ...]    連続データ(温度・時間系列)の逐次精密化
@@ -274,7 +275,7 @@ def cmd_refine(args: argparse.Namespace) -> int:
 
 def cmd_search(args: argparse.Namespace) -> int:
     from kaisetsu.io.project import load_project, save_project
-    from kaisetsu.refine.search import auto_search
+    from kaisetsu.refine.search import auto_search, default_jobs
 
     path = Path(args.project)
     project = load_project(path)
@@ -299,9 +300,13 @@ def cmd_search(args: argparse.Namespace) -> int:
         recipe_options={"coordinates": not args.no_coordinates, "adp": not args.no_adp},
         time_budget=args.budget,
         max_rounds=args.rounds,
+        jobs=args.jobs if args.jobs > 0 else default_jobs(),
         progress=None if args.quiet else (lambda s: print(s, flush=True)),
     )
     print(res.summary())
+    if args.record:
+        Path(args.record).write_text(res.record(), encoding="utf-8")
+        print(tr("探索の記録: {path}", path=args.record))
     _report(project, args.quiet)
     out = _out_path(path, args.out)
     save_project(project, out)
@@ -448,7 +453,7 @@ def cmd_presets(_args: argparse.Namespace) -> int:
 def cmd_selftest(_args: argparse.Namespace) -> int:
     from kaisetsu.selftest import quick_check
 
-    print(quick_check())
+    print(quick_check(children=True))
     return 0
 
 
@@ -556,6 +561,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--budget", type=float, default=600.0, help=tr("時間の上限 [秒](既定 600)"))
     p.add_argument("--rounds", type=int, default=20, help=tr("手を採る回数の上限(既定 20)"))
+    p.add_argument(
+        "--record",
+        help=tr("探索の記録(条件、試した手の全部と採否の理由)を書き出すテキストファイル"),
+    )
+    p.add_argument(
+        "--jobs",
+        type=int,
+        default=0,
+        help=tr(
+            "候補を同時に試すプロセスの数(既定は計算機に合わせて決める。1 なら順に試す。結果は同じ)"
+        ),
+    )
     p.add_argument(
         "--no-coordinates", action="store_true", help=tr("(standard)原子座標を動かさない")
     )

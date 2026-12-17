@@ -5,23 +5,36 @@
     from kaisetsu.refine.search import auto_search
     res = auto_search(project, progress=print)
     print(res.summary())
+
+候補を別々のプロセスで同時に試すなら `auto_search(project, jobs=default_jobs())`(スクリプトでは
+`if __name__ == "__main__":` の中から呼ぶ)。
 """
 
 from kaisetsu.refine.search.assess import Assessment, Issue, assess
 from kaisetsu.refine.search.criteria import Verdict, judge
-from kaisetsu.refine.search.engine import SearchResult, SearchStep, auto_search
+from kaisetsu.refine.search.engine import (
+    SearchCancelled,
+    SearchConditions,
+    SearchResult,
+    SearchStep,
+    auto_search,
+)
 from kaisetsu.refine.search.moves import Move, apply_move, propose
+from kaisetsu.refine.search.parallel import default_jobs
 
 __all__ = [
     "Assessment",
     "Issue",
     "Move",
+    "SearchCancelled",
+    "SearchConditions",
     "SearchResult",
     "SearchStep",
     "Verdict",
     "apply_move",
     "assess",
     "auto_search",
+    "default_jobs",
     "judge",
     "propose",
 ]

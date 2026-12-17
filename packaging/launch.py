@@ -20,4 +20,9 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # じっくり自動探索の子プロセスは、この exe を起動し直して作られる。そのときはここで子の仕事に
+    # 入り、アプリ本体は立ち上げない(ほかの処理より先に呼ぶ)
+    import multiprocessing
+
+    multiprocessing.freeze_support()
     sys.exit(main())
