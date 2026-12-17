@@ -213,7 +213,7 @@ class SearchDialog(QDialog):
         self.jobs.setToolTip(
             tr(
                 "候補を別々のプロセスで同時に試す数です。多いほど速く終わりますが、1 つあたり"
-                "数百 MB のメモリを使います。1 にすると順に試します。結果は変わりません"
+                " 200 MB ほどのメモリを使います。1 にすると順に試します。結果は変わりません"
             )
         )
         limits = QHBoxLayout()

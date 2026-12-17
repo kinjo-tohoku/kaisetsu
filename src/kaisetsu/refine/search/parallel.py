@@ -19,7 +19,8 @@ from typing import Any
 
 from kaisetsu.i18n import current_language, set_language, tr
 
-#: 並列数の既定の上限(プロセス 1 つが数百 MB を使うので、コアが多くても増やしすぎない)
+#: 並列数の既定の上限(プロセス 1 つが 200 MB ほど使うので、コアが多くても増やしすぎない。
+#: PbSO4 の試行のあとのワーキングセットが 176 MB)
 MAX_DEFAULT_JOBS = 8
 
 
