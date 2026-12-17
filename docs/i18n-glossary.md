@@ -58,6 +58,12 @@ kaisetsu の表示文字列(`kaisetsu.i18n.tr`)と利用者ガイドの訳語は
 | 反射 | reflection | 反射(布拉格反射) |
 | 多重度 | multiplicity | 多重度 |
 | 構造因子 | structure factor | 结构因子 |
+| 磁気構造 | magnetic structure | 磁结构 |
+| 磁気モーメント | magnetic moment | 磁矩 |
+| 磁気空間群 / 磁気対称操作 | magnetic space group / magnetic symmetry operation | 磁空间群 / 磁对称操作 |
+| 時間反転 | time reversal | 时间反演 |
+| 磁気形状因子 | magnetic form factor | 磁形状因子 |
+| ランデの g 因子 | Landé g factor | 朗德 g 因子 |
 | 装置 / 試料 | instrument / sample | 仪器 / 样品 |
 | 放射線 / 波長 | radiation / wavelength | 辐射 / 波长 |
 | 実験室 X 線 / 放射光 / 中性子 | laboratory X-ray / synchrotron / neutron | 实验室 X 射线 / 同步辐射 / 中子 |

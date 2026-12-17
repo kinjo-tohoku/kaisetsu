@@ -113,6 +113,7 @@ def generate_reflections(
     d_max: float = math.inf,
     include_absent: bool = False,
     max_candidates: int = MAX_HKL_CANDIDATES,
+    magnetic: bool = False,
 ) -> ReflectionList:
     """d_min ≤ d ≤ d_max の独立反射を生成する。
 
@@ -123,6 +124,8 @@ def generate_reflections(
         d_max: 最大面間隔 [Å](既定は無限大)
         include_absent: 真なら消滅則で消える反射も含める(Le Bail 等で使うことは無いが検証用)
         max_candidates: hkl の候補の上限。超えたら `PatternSizeError`(格子定数の発散)
+        magnetic: 真なら磁気反射も残す(核の消滅則ではなく、磁気の格子の中心化による消滅だけで
+            落とす。`SpaceGroup.is_absent_magnetic`)。中性子で磁気モーメントのある構造に使う
     """
     if d_min <= 0:
         raise ValueError(tr("d_min は正でなければなりません: {d_min}", d_min=d_min))
@@ -179,7 +182,8 @@ def generate_reflections(
     mult = len(laue) // stabilizer[is_rep]
 
     if not include_absent:
-        present = ~spacegroup.is_absent(hkl)
+        absent = spacegroup.is_absent_magnetic(hkl) if magnetic else spacegroup.is_absent(hkl)
+        present = ~absent
         hkl = hkl[present]
         mult = mult[present]
 

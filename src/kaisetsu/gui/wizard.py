@@ -168,7 +168,7 @@ class PhasePage(_FilePage):
         super().__init__(
             tr("2. 結晶構造(CIF)"),
             tr("試料に含まれる相の結晶構造を CIF ファイルで指定します。"),
-            "CIF (*.cif);;" + tr("すべて") + " (*)",
+            "CIF (*.cif *.mcif);;" + tr("すべて") + " (*)",
             parent,
         )
         #: 調べて読めなかった CIF のパス(選び直すまで「次へ」を押せなくする)

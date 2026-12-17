@@ -80,6 +80,9 @@ class Step:
     #: "position_trial"(ピーク位置の補正をゼロ点のみ / 試料変位のみ / 両方で試して採る)、
     #: "cell_scan"(格子定数の初期値を振って谷を見つける。精密化はしない)
     kind: str = "refine"
+    #: 真なら、対象のパラメータが無いプロジェクトでは段階そのものが無いものとして扱う
+    #: (磁気モーメントのように、ほとんどのプロジェクトには無い量の段階。`Recipe.steps_for`)
+    optional: bool = False
 
 
 @dataclass
@@ -176,6 +179,18 @@ class Recipe:
             )
         )
 
+    def steps_for(self, project: Project) -> list[Step]:
+        """このプロジェクトで通る段階(対象のパラメータが無い optional な段階を除いたもの)。"""
+
+        def has_target(step: Step) -> bool:
+            return any(
+                step.filter is None or step.filter(project, p)
+                for pat in step.patterns
+                for p in project.params.select(pat)
+            )
+
+        return [s for s in self.steps if not s.optional or has_target(s)]
+
     def run(
         self,
         project: Project,
@@ -206,10 +221,11 @@ class Recipe:
         lb_cycles = 3 if _has_le_bail(project) else 0
         lb_initialized = False
         results: list[FitResult] = []
-        refine_steps = [i for i, s in enumerate(self.steps) if s.kind == "refine"]
+        steps = self.steps_for(project)
+        refine_steps = [i for i, s in enumerate(steps) if s.kind == "refine"]
         last_refine = refine_steps[-1] if refine_steps else -1
         last_refined: tuple[Step, FitResult] | None = None
-        for index, step in enumerate(self.steps):
+        for index, step in enumerate(steps):
             if step_started is not None:
                 step_started(step)
             if step.kind == "width_start":
@@ -1416,6 +1432,18 @@ def _is_phase_param(project: Project, p: Parameter) -> bool:
     return ph is not None and not (ph.le_bail or ph.pawley)
 
 
+def _is_moment_seen_by_neutrons(project: Project, p: Parameter) -> bool:
+    """磁気モーメントの成分のうち、動かせて、その相が中性子のヒストグラムに入っているもの。
+
+    磁気散乱は中性子の強度にしか入らないので、X 線のデータだけではモーメントが決まらない
+    (動かすと特異になる)。対称性で 0 に決まる成分と、ほかの成分に従う成分も対象外。
+    """
+    if not _is_phase_param(project, p) or p.locked or p.tie is not None:
+        return False
+    head = p.name.split(":", 1)[0]
+    return any(h.is_neutron and head in h.contributions for h in project.histograms)
+
+
 def _occupancy_is_refinable(project: Project, p: Parameter) -> bool:
     """占有率を動かす価値があるサイトか。
 
@@ -1606,6 +1634,15 @@ def standard_recipe(
         r.add("非対称(放射光)", [f"{hist}:inst:sh_l"], 10, filter=_is_synchrotron)
     if preferred_orientation:
         r.add("選択配向", [f"{hist}:{phase}:md_r"], 10)
+    # 磁気モーメント(磁気構造の相があるときだけ対象がある)。磁気反射の強度はスケール因子と
+    # ピークの形が決まってからでないと合わせられないので、原子座標の前に置く
+    r.add(
+        "磁気モーメント",
+        [f"{phase}:*:mx", f"{phase}:*:my", f"{phase}:*:mz"],
+        15,
+        filter=_is_moment_seen_by_neutrons,
+        optional=True,
+    )
     if coordinates:
         r.add(
             "原子座標",

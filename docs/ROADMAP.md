@@ -14,7 +14,7 @@
 | Phase 4 GUI | v2 (2026-10-11) | PySide6: プロジェクトツリー・パターン図・パラメータ表・ログ、装置プリセット、精密化スレッド(中止可)、標準レシピ、ウィザード、保存・CSV/CIF 出力。v2 で追加: PDF 表示と読み込み/変換/標準手順、MEM ダイアログ(断面、VESTA 出力、MPF)、相の設定(Le Bail/Pawley、選択配向軸、異方性 U、Brindley)、構造 3D 表示(QPainter)、χ² 推移、図の PNG/SVG 保存、背景の種類(Chebyshev/固定点)とハンプ、Kβ。PyInstaller の spec と build スクリプト(`packaging/`)。`docs/user-guide/getting-started.md`。逐次精密化のダイアログ、英語 UI(`--lang en`、主要メニューのみ辞書翻訳)、.npz 分離保存。v0.1.14: 未保存の確認と変更フラグ、保存失敗のダイアログとアトミック書き込み、excepthook とファイルログ、実行中のガード、逐次精密化はプロジェクトのコピーで走らせ「結果をメインに反映」、ウィザード 2 回目の確認、Ctrl+Z の記録の破棄、読み込みの誤判定(RIETAN、BOM、UTF-16、小数点カンマ)、CSV の utf-8-sig、CIF の注意表示。残課題: 身内での試用、説明文の英語化、`tr()` の囲み漏れ。2026-10-18 の外部レビュー: 残差の点検・レシピ完了後の表に新しい ParameterSet を渡す、残差の点検の変更を未保存の印に、TOF 装置ダイアログの丸め、Kα2 比 0 の復活、I(Q)→G(r) のプレビューの破棄、逐次精密化の反映失敗の表示、TOF のハンプの範囲、PDF の r 範囲、Le Bail 一括処理の中止、更新ダイアログを閉じた後の完了(`docs/validation/review_2026-10-18.md`) |
 | Phase 5 PDF | 完了 (2026-10-11) | 5b 実空間フィット(PDFfit2 の定式化: δ1/δ2、Q_damp/Q_broad、球状粒子、Q_max 終端効果、異方性 U)は diffpy.pdffit2 1.6.0 と Ni の X 線・中性子で全パラメータ 0.2σ 以内、Rw 一致。5a I(Q)→G(r) は PDFgetX3 型のアドホック多項式補正(容器差引・偏光・吸収・Lorch 窓)。Rietveld と同じ `Project` / `ParameterSet` に `g{i}:` のデータセットとして入り、粉末との同時精密化も可。記録: `docs/validation/phase5_pdf.md`。v0.1.14: Q_max をデータの上限で切り、Lorch 窓をモデルにも掛け(`PDFEntry.lorch`)、U = 0 のサイトの面積を erf 積分で保つ。残課題: Compton 散乱の明示的な補正(表が必要)、GSAS-II の PDF 出力との比較 |
 | Phase 6 MEM | 完了 (2026-10-11) | `kaisetsu.mem`: FFT で F を計算する MEM(L-BFGS、変数 v = 2√m、λ は割線法で C = 1 に合わせる)、Sakata-Sato の ZSPA(検算用)、負の散乱長の 2 チャンネル(正負エントロピーで 1 変数に還元)、対称操作で反射を展開、CCP4/XPLOR/VESTA grd 書き出し、断面・線分。Rietveld 分配の F_obs と σ から MEM を作る `mem_from_project`、MPF(`run_mpf`: MEM の |F| を固定した表でパターンフィッティング→再分配→再 MEM)。Pawley 法(`start_pawley`: 残差評価ごとに強度を非負線形最小二乗で解く、完全重なりは現在比で分配、σ と相関)。検証: NaCl・ルチルの合成 F で原子位置の極大と電子数を回収、PbSO4 実データで Pb に最大密度。記録: `docs/validation/phase6_mem.md`。重なり反射の G 拘束(`overlap_groups`、GUI の選択肢)も実装。2026-10-17: λ の探索で、目標の近くでは C が落ち着くまで内側の L-BFGS を続ける(反復上限で打ち切った C は λ について単調でなく、macOS の CI で C = 1.08 のまま探索上限に達した。内側の予算を 400 に減らしても再現)。v0.1.14: 打ち切った C を lo / hi に使わず収束した解だけで区間を決める(予算 150〜2000 の 27 ケースすべてで C = 1 ± 0.05)。X 線の F_obs から f′, f″ を除き F000 = Σf0 と整合(PbSO4 で Pb の電子数 −4% が解消)。残課題: Dysnomia との数値比較 |
-| Phase 7(将来項目) | 一部完了 (2026-10-12) | TOF 中性子(GSAS 型プロファイル、numba 一括計算、波長依存吸収、POWGEN NAC の精密化で GSAS-II と Rwp 8.40 vs 8.47%・全パラメータ 3σ 以内、`docs/validation/phase7_tof.md`)、Sabine 消衰補正(GSAS-II と一致)、Stephens 異方的歪み、一軸異方的な結晶子サイズ(GSAS-II の uniaxial と同じ)、球面調和関数の集合組織(円筒対称、ラウエ群不変な調和関数を射影で自動生成)、逐次精密化、英語 UI(主要メニュー)を実装。Windows インストーラ(Inno Setup、`--smoke-test` による起動確認付き)と GitHub Actions の CI / Release も整備(2026-10-12)。Z-Rietveld の Type0m プロファイル(iMATERIA BS・SE の計算曲線から逆算、時定数の単位 = 擬 Voigt の FWHM、2026-10-13)、opXRD リーダーと spglib による対称性検出、公開データ 13 本での「一発の標準解析」と「真面目な解析」の比較(`docs/validation/opxrd_cases.md`、2026-10-13。Le Bail 分配の背景混入を修正。格子定数・ピーク幅が発散したときに hkl 候補とピーク窓の点数の上限で止める `PatternSizeError`、格子定数の範囲は初期値の 0.5〜2 倍)。Le Bail で格子定数だけを速く出す入口(`refine.lattice`、GUI の「Le Bail で格子定数だけ」、装置テンプレート *.kaisetsu-inst.json、一括処理 + CSV、Fit2D .chi。放射光マイクロ XRD 向け、合成データで a を 1e-4 Å、距離ずれ 0.1 mm を回収、2026-10-14)。アプリ内の更新確認(`kaisetsu.update`: GitHub Releases の最新版を 1 日 1 回確認、レート制限時はリダイレクト先のタグだけ読む。GUI はヘルプ → 更新を確認、インストーラ版はダウンロードして終了 → インストーラ起動、zip 版・Python 版は案内のみ、2026-10-15)。標準手順の改善(ウィザードの背景 12 項、Kα2 なしの自動試行、重原子が支配する相の軽原子 U_iso 共通化、放射光で SH/L、対象の無い段階の省略、残差の点検 `refine.residual` + `gui.residual_dialog`(未同定ピーク・こぶの候補、自動除外はしない)、ウィザードの Le Bail 並走、2026-10-15)。残差の広いこぶを背景のガウスのハンプにして試す段階と pdCIF リーダー(COD 2240592 の Ba(ClO4)2 で Rwp 11.5 → 7.0%、公表 6.0%。`docs/validation/baclo4_cod2240592.md`、2026-10-15)。ヘルプ → 利用者ガイド(同梱の説明書を窓で表示)。未着手: 磁気構造、2D 画像積分(pyFAI)、コード署名 |
+| Phase 7(将来項目) | 一部完了 (2026-10-12) | TOF 中性子(GSAS 型プロファイル、numba 一括計算、波長依存吸収、POWGEN NAC の精密化で GSAS-II と Rwp 8.40 vs 8.47%・全パラメータ 3σ 以内、`docs/validation/phase7_tof.md`)、Sabine 消衰補正(GSAS-II と一致)、Stephens 異方的歪み、一軸異方的な結晶子サイズ(GSAS-II の uniaxial と同じ)、球面調和関数の集合組織(円筒対称、ラウエ群不変な調和関数を射影で自動生成)、逐次精密化、英語 UI(主要メニュー)を実装。Windows インストーラ(Inno Setup、`--smoke-test` による起動確認付き)と GitHub Actions の CI / Release も整備(2026-10-12)。Z-Rietveld の Type0m プロファイル(iMATERIA BS・SE の計算曲線から逆算、時定数の単位 = 擬 Voigt の FWHM、2026-10-13)、opXRD リーダーと spglib による対称性検出、公開データ 13 本での「一発の標準解析」と「真面目な解析」の比較(`docs/validation/opxrd_cases.md`、2026-10-13。Le Bail 分配の背景混入を修正。格子定数・ピーク幅が発散したときに hkl 候補とピーク窓の点数の上限で止める `PatternSizeError`、格子定数の範囲は初期値の 0.5〜2 倍)。Le Bail で格子定数だけを速く出す入口(`refine.lattice`、GUI の「Le Bail で格子定数だけ」、装置テンプレート *.kaisetsu-inst.json、一括処理 + CSV、Fit2D .chi。放射光マイクロ XRD 向け、合成データで a を 1e-4 Å、距離ずれ 0.1 mm を回収、2026-10-14)。アプリ内の更新確認(`kaisetsu.update`: GitHub Releases の最新版を 1 日 1 回確認、レート制限時はリダイレクト先のタグだけ読む。GUI はヘルプ → 更新を確認、インストーラ版はダウンロードして終了 → インストーラ起動、zip 版・Python 版は案内のみ、2026-10-15)。標準手順の改善(ウィザードの背景 12 項、Kα2 なしの自動試行、重原子が支配する相の軽原子 U_iso 共通化、放射光で SH/L、対象の無い段階の省略、残差の点検 `refine.residual` + `gui.residual_dialog`(未同定ピーク・こぶの候補、自動除外はしない)、ウィザードの Le Bail 並走、2026-10-15)。残差の広いこぶを背景のガウスのハンプにして試す段階と pdCIF リーダー(COD 2240592 の Ba(ClO4)2 で Rwp 11.5 → 7.0%、公表 6.0%。`docs/validation/baclo4_cod2240592.md`、2026-10-15)。ヘルプ → 利用者ガイド(同梱の説明書を窓で表示)。磁気構造(中性子)の第 1 段階(magCIF、モーメントの精密化、GSAS-II との磁気 F² の比較。2026-12-17、`docs/validation/magnetic_structure.md`)。未着手: 2D 画像積分(pyFAI)、コード署名 |
 
 ---
 
@@ -227,7 +227,16 @@ Python: `requires-python >= 3.12`。ローカル開発は 3.14(全依存が解�
 ### Phase 7 以降(将来)
 
 - TOF 中性子: 実装済み(`pattern/tof.py`、`profile/tof_profile.py`。GSAS type 3 相当の閉形式、GSAS-II の POWGEN データで積分強度 1% 一致。記録: `docs/validation/phase7_tof.md`)。波長依存の円筒吸収(μR ∝ λ)と Sabine 消衰(CW でも使える、GSAS-II の `GetPwdrExt` と一致)も実装済み。複数バンクの一括読み込み(GUI の「すべてのバンク」)も可能。
-- 磁気構造(中性子)。
+- 磁気構造(中性子): 第 1 段階を実装(2026-12-17)。磁気空間群で書かれた整合な磁気構造を magCIF から
+  読み(時間反転つきの対称操作 `SpaceGroup.from_magnetic_symops`、モーメントは結晶軸の向きの成分)、
+  磁気構造因子の散乱ベクトルに垂直な成分 `reflections/magnetic.py` を中性子の強度に足す(CW と TOF)。
+  モーメントの成分 `相:サイト:mx|my|mz` は対称性で自動的に固定・拘束し、標準の手順に「磁気モーメント」の
+  段階を入れた。磁気形状因子は ⟨j0⟩ + (2/g − 1)⟨j2⟩(`scattering/magnetic.py`。価数の無い元素記号には
+  よくある磁性イオンを選び、希土類の g はフント則の値。GUI は「データ → 磁気形状因子の設定」)。
+  軸が直交する 4 ケースで GSAS-II の磁気 F² と丸めの範囲で一致。斜交軸は GSAS-II 5.7.4 の値が手計算と
+  合わないので、手計算のテストで確かめた。記録: `docs/validation/magnetic_structure.md`。
+  未実装: 磁気形状因子の係数の表の同梱、伝播ベクトルでの記述、非整合の構造、磁気構造の候補の生成、
+  既知の磁気構造の実データでの確認。
 - 微細構造: 歪みの異方性(Stephens 型)は実装済み(`profile/stephens.py`、ラウエ群の拘束は射影で自動)。
   結晶子サイズの一軸異方性も実装済み(`PhaseContribution.size_axis` / `size_axial_um`、
   1/p(φ) = sqrt(sin²φ/p_i² + cos²φ/p_a²)、CW と TOF の両方)。楕円体モデル、Williamson-Hall は未実装。
@@ -344,8 +353,9 @@ Phase 0〜6 は完了(進捗表参照)。この先の優先順位:
 
 1. 身内 2〜3 名での試用と、つまずいた点の修正(入門ガイドの改訂)。研究室の回折装置のファイルを 1 つ受け取って
    リーダーを確認する(Bruker RAW4.00 は合成テストのみ)。
-2. TOF 中性子は実装済み(吸収・消衰・複数バンク・GSAS-II との精密化比較も)。残りは磁気構造など。
-3. Dysnomia との MEM の数値比較(例題データが要る)。磁気構造。結晶子サイズの楕円体モデル。
+2. TOF 中性子は実装済み(吸収・消衰・複数バンク・GSAS-II との精密化比較も)。磁気構造は第 1 段階を実装
+   (5 節 Phase 7 以降)。残りは磁気形状因子の係数の表と、既知の磁気構造の実データでの確認。
+3. Dysnomia との MEM の数値比較(例題データが要る)。結晶子サイズの楕円体モデル。
 4. 説明文・ダイアログ本文の英語化(主要メニューは `--lang en` で済んでいる)。GitHub に push 済み。Release は
    `v0.1.0`(2026-10-12)、`v0.1.1`(2026-10-13: Type0m、opXRD、Le Bail 分配の修正、発散ガード)、
    `v0.1.2`(2026-10-13: Type0m τ=Γ、Chebyshev 背景の定義域)、`v0.1.3`(2026-10-15: Le Bail 格子定数、

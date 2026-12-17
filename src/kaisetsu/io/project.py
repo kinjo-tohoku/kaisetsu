@@ -84,6 +84,15 @@ def structure_to_dict(st: Structure) -> dict[str, Any]:
             "symbol": st.spacegroup.symbol,
             "number": st.spacegroup.number,
             "symops": [op.triplet for op in st.spacegroup.operations],
+            # 磁気空間群の時間反転(磁気でなければ全部 +1 なので書かない)と名前
+            **(
+                {
+                    "time_reversal": [int(op.time_reversal) for op in st.spacegroup.operations],
+                    "magnetic_name": st.spacegroup.magnetic_name,
+                }
+                if st.spacegroup.has_time_reversal or st.spacegroup.magnetic_name
+                else {}
+            ),
         },
         "sites": [
             {
@@ -93,6 +102,15 @@ def structure_to_dict(st: Structure) -> dict[str, Any]:
                 "occupancy": float(s.occupancy),
                 "u_iso": float(s.u_iso),
                 "u_aniso": None if s.u_aniso is None else [float(v) for v in s.u_aniso],
+                **(
+                    {
+                        "moment": [float(v) for v in s.moment],
+                        "magnetic_form": s.magnetic_form,
+                        "lande_g": float(s.lande_g),
+                    }
+                    if s.moment is not None
+                    else {}
+                ),
             }
             for s in st.sites
         ],
@@ -102,11 +120,20 @@ def structure_to_dict(st: Structure) -> dict[str, Any]:
 def structure_from_dict(d: dict[str, Any]) -> Structure:
     lat = Lattice.from_parameters(d["lattice"])
     sgd = d["spacegroup"]
-    sg = (
-        SpaceGroup.from_symops(sgd["symops"])
-        if sgd.get("symops")
-        else SpaceGroup.from_symbol(sgd["symbol"])
-    )
+    if sgd.get("time_reversal"):
+        sg = SpaceGroup.from_magnetic_symops(
+            [
+                f"{t},{int(theta):+d}"
+                for t, theta in zip(sgd["symops"], sgd["time_reversal"], strict=True)
+            ],
+            name=str(sgd.get("magnetic_name") or ""),
+        )
+    else:
+        sg = (
+            SpaceGroup.from_symops(sgd["symops"])
+            if sgd.get("symops")
+            else SpaceGroup.from_symbol(sgd["symbol"])
+        )
     sites: list[AtomSite] = []
     for s in d["sites"]:
         occ = float(s.get("occupancy", 1.0))
@@ -123,6 +150,10 @@ def structure_from_dict(d: dict[str, Any]) -> Structure:
             None if s.get("u_aniso") is None else np.asarray(s["u_aniso"], dtype=float),
         )
         site.occupancy = occ
+        if s.get("moment") is not None:
+            site.moment = np.asarray(s["moment"], dtype=float).reshape(3)
+            site.magnetic_form = s.get("magnetic_form") or None
+            site.lande_g = float(s.get("lande_g", 2.0))
         sites.append(site)
     return Structure(lat, sg, sites, name=d.get("name", ""))
 

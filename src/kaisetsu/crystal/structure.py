@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import gemmi
 import numpy as np
@@ -15,7 +15,7 @@ import numpy.typing as npt
 
 from kaisetsu.crystal.atoms import AtomSite
 from kaisetsu.crystal.lattice import Lattice
-from kaisetsu.crystal.spacegroup import DISTANCE_TOL, SpaceGroup
+from kaisetsu.crystal.spacegroup import DISTANCE_TOL, SpaceGroup, _within_tolerance
 from kaisetsu.i18n import tr
 
 AVOGADRO = 6.02214076e23  # 1/mol
@@ -39,6 +39,10 @@ class ExpandedAtoms:
         beta: (N, 3, 3) 異方性温度因子 β_ij(T = exp(-h^T β h))。等方性原子では 0。
         is_anisotropic: (N,) 真なら beta を、偽なら u_iso を使う
         multiplicity: 独立サイトごとの多重度 (n_sites,)
+        moments: (N, 3) 磁気モーメント [μB](直交座標の成分。非磁性の原子は 0)
+        magnetic_forms: 磁気形状因子のイオンの名前(重複なし)
+        magnetic_form_index: (N,) 各原子の magnetic_forms 内の添字(非磁性は −1)
+        lande_g: (N,) ランデの g 因子
     """
 
     positions: FloatArray
@@ -50,9 +54,17 @@ class ExpandedAtoms:
     beta: FloatArray
     is_anisotropic: BoolArray
     multiplicity: IntArray
+    moments: FloatArray = field(default_factory=lambda: np.zeros((0, 3)))
+    magnetic_forms: tuple[str, ...] = ()
+    magnetic_form_index: IntArray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
+    lande_g: FloatArray = field(default_factory=lambda: np.zeros(0))
 
     def __len__(self) -> int:
         return len(self.positions)
+
+    @property
+    def is_magnetic(self) -> bool:
+        return bool(len(self.magnetic_forms))
 
 
 class Structure:
@@ -96,6 +108,33 @@ class Structure:
     @property
     def n_sites(self) -> int:
         return len(self.sites)
+
+    @property
+    def is_magnetic(self) -> bool:
+        """磁気モーメントを持つサイトがあるか。"""
+        return any(s.moment is not None for s in self.sites)
+
+    def image_moments(self, site: AtomSite, positions: FloatArray, tol: float) -> FloatArray:
+        """サイトの各像(positions、分率座標)の磁気モーメント [μB](直交座標の成分)。
+
+        像に重なる全部の操作で M' = θ det(R) R M を作って平均する。特殊位置では複数の操作が同じ
+        像を作るので、平均はサイト対称で許される成分への射影になる(対称性と合わない成分は消える)。
+        """
+        assert site.moment is not None
+        sg, lat = self.spacegroup, self.lattice
+        lengths = np.array([lat.a, lat.b, lat.c])
+        m_frac = site.moment / lengths  # 格子ベクトルを基底にした成分
+        all_pos = sg.rotations @ site.position + sg.translations
+        dets = np.round(np.linalg.det(sg.rotations))
+        sign = sg.time_reversals * dets
+        all_m = sign[:, None] * (sg.rotations @ m_frac)
+        out = np.zeros((len(positions), 3))
+        for i, p in enumerate(positions):
+            d = all_pos - p
+            d -= np.round(d)
+            mask = _within_tolerance(d, tol, lat)
+            out[i] = lat.cartesian(all_m[mask].mean(axis=0))
+        return out
 
     def site(self, label: str) -> AtomSite:
         for s in self.sites:
@@ -215,12 +254,25 @@ class Structure:
         beta: list[FloatArray] = []
         aniso: list[bool] = []
         mult: list[int] = []
+        moments: list[FloatArray] = []
+        forms: list[str] = []
+        form_idx: list[int] = []
+        lande: list[float] = []
         for i, s in enumerate(self.sites):
             positions, op_index = self.spacegroup.equivalent_positions(
                 s.position, tol, lattice=self.lattice
             )
             m = len(positions)
             mult.append(m)
+            if s.moment is not None:
+                if s.magnetic_ion not in forms:
+                    forms.append(s.magnetic_ion)
+                moments.extend(self.image_moments(s, positions, tol))
+                form_idx.extend([forms.index(s.magnetic_ion)] * m)
+            else:
+                moments.extend(np.zeros((m, 3)))
+                form_idx.extend([-1] * m)
+            lande.extend([float(s.lande_g)] * m)
             u_mat = s.u_matrix() if s.is_anisotropic else None
             for p, k in zip(positions, op_index, strict=True):
                 pos_list.append(p)
@@ -247,6 +299,10 @@ class Structure:
             beta=np.array(beta, dtype=np.float64).reshape(n, 3, 3),
             is_anisotropic=np.array(aniso, dtype=bool),
             multiplicity=np.array(mult, dtype=np.int64),
+            moments=np.array(moments, dtype=np.float64).reshape(n, 3),
+            magnetic_forms=tuple(forms),
+            magnetic_form_index=np.array(form_idx, dtype=np.int64),
+            lande_g=np.array(lande, dtype=np.float64),
         )
 
     def copy(self) -> Structure:

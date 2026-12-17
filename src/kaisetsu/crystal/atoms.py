@@ -71,6 +71,10 @@ class AtomSite:
         occupancy: 占有率(0-1)。サイト多重度は含めない。
         u_iso: 等方性変位パラメータ U_iso [Å^2]
         u_aniso: 異方性変位パラメータ (U11, U22, U33, U12, U13, U23) [Å^2]。None なら等方性。
+        moment: 磁気モーメント (mx, my, mz) [μB]。結晶軸 a, b, c の向きの単位ベクトルに沿った成分
+            (magCIF の _atom_site_moment.crystalaxis_x, y, z と同じ)。None なら非磁性。
+        magnetic_form: 磁気形状因子を引くイオンの名前(例 'Mn2+')。None なら species を使う。
+        lande_g: ランデの g 因子(磁気形状因子の ⟨j2⟩ の項の重み。スピンだけなら 2)。
     """
 
     label: str
@@ -79,10 +83,23 @@ class AtomSite:
     occupancy: float = 1.0
     u_iso: float = 0.0
     u_aniso: FloatArray | None = field(default=None)
+    moment: FloatArray | None = field(default=None)
+    magnetic_form: str | None = None
+    lande_g: float = 2.0
 
     def __post_init__(self) -> None:
         self.position = np.asarray(self.position, dtype=np.float64).reshape(3)
         self.species = normalize_species(self.species)
+        if self.moment is not None:
+            self.moment = np.asarray(self.moment, dtype=np.float64).reshape(3)
+            if not np.all(np.isfinite(self.moment)):
+                raise ValueError(
+                    tr(
+                        "{label}: 磁気モーメントが数値になっていません {values}",
+                        label=self.label,
+                        values=self._fmt(self.moment),
+                    )
+                )
         if self.u_aniso is not None:
             self.u_aniso = np.asarray(self.u_aniso, dtype=np.float64).reshape(6)
         # CIF の '1/3' や '?' は gemmi が NaN で返す。NaN のまま通すと多重度が群の位数になり
@@ -149,6 +166,15 @@ class AtomSite:
         return self.u_aniso is not None
 
     @property
+    def is_magnetic(self) -> bool:
+        return self.moment is not None
+
+    @property
+    def magnetic_ion(self) -> str:
+        """磁気形状因子を引くイオンの名前(指定が無ければ散乱種)。"""
+        return self.magnetic_form or self.species
+
+    @property
     def b_iso(self) -> float:
         """B_iso = 8π^2 U_iso [Å^2]。"""
         return EIGHT_PI2 * self.u_iso
@@ -172,6 +198,8 @@ class AtomSite:
         out.position = self.position.copy()
         if self.u_aniso is not None:
             out.u_aniso = self.u_aniso.copy()
+        if self.moment is not None:
+            out.moment = self.moment.copy()
         return out
 
     def __repr__(self) -> str:

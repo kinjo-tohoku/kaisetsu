@@ -666,12 +666,58 @@ to the pdCIF).
 In a script: `project.add_distance_restraint("PbSO4", "S", "O1", target=1.48, sigma=0.02)` and
 `project.add_angle_restraint("PbSO4", "O1", "S", "O2", target=109.47, sigma=2.0)`.
 
+## 7m. Refining a magnetic structure (neutrons)
+
+Neutrons are scattered by magnetic moments as well as by nuclei, so the neutron pattern of a magnetically
+ordered sample contains magnetic reflections in addition to the nuclear ones. kaisetsu reads a magnetic
+structure described by a magnetic space group (a magCIF with magnetic symmetry operations and moments) and
+refines the moments together with the nuclear structure.
+
+1. Prepare a magCIF (.mcif) of the magnetic structure. Known structures from MAGNDATA on the Bilbao
+   Crystallographic Server, candidates made with ISODISTORT or k-SUBGROUPSMAG, and files exported by GSAS-II,
+   FullProf or Jana can be used. Read it with **Data → Add phase from CIF**.
+2. The parameter table shows the moment components `<phase>:<site>:mx|my|mz` (in μB). The components are
+   along the crystal axes a, b and c, as in the magCIF. Components that symmetry fixes at zero or ties to
+   another component are fixed or constrained automatically. The **Magnetic** button above the table shows
+   only the moments.
+3. Check the ion (valence) used for the magnetic form factor. When the element symbol in the CIF has no
+   valence, a usual magnetic ion of that element is chosen (Mn2+ for Mn) and reported in the notes of the
+   import. If it is different in your sample, choose another one in **Data → Magnetic form factors**. For
+   rare earths the Landé g factor is set to the ground-state value of the ion.
+4. **Refine with standard recipe** contains a "Magnetic moments" stage only when a magnetic phase is in
+   neutron data. When refining by hand, tick the moment components after the scale factor and the peak
+   widths fit.
+5. **Refine → Show summary** lists the size of the moment of each site with its standard uncertainty and
+   the components. **File → Export phase as CIF** writes a magCIF, and the pdCIF contains the magnetic
+   symmetry operations and the table of moments.
+
+Things to know:
+
+- The magnetic intensity of a powder depends on the component of the moment perpendicular to the scattering
+  vector. For a collinear magnetic structure in a tetragonal, hexagonal or trigonal crystal, the angle between
+  the moment and the principal axis can be determined, but the direction around that axis cannot be determined
+  from powder data. In a cubic crystal the direction of the moment cannot be determined.
+- The size of the moment correlates with the magnetic form factor (valence) and with the scale factor.
+  Checking the nuclear structure first with data measured above the ordering temperature lets the nuclear
+  reflections fix the scale factor.
+- Magnetic scattering is not added to X-ray data. A magnetic phase can be used in a joint X-ray and neutron
+  refinement (the moments are determined by the neutron data only).
+- Only commensurate magnetic structures described in the magnetic unit cell can be read. The description
+  with the nuclear cell and a propagation vector, and incommensurate structures, cannot be read. There is no
+  function that generates candidate magnetic structures.
+- MEM cannot be used for neutron data of a magnetic phase (the nuclear part cannot be separated from the
+  observed intensities).
+
+In a script: read with `Structure.from_cif("x.mcif")`, refine with `project.vary("<phase>:Mn1:mz")`, and get
+the sizes and standard uncertainties with `project.moment_magnitudes("<phase>")`.
+
 ## 8. Parameter naming
 
 ```
 <phase>:cell:a|b|c|alpha|beta|gamma      lattice parameters (constrained by the crystal system automatically)
 <phase>:<site>:x|y|z                     fractional coordinates (special-position constraints are automatic)
 <phase>:<site>:occ, uiso, u11..u23       occupancy, displacement parameters
+<phase>:<site>:mx|my|mz                  magnetic moment components (μB, along the crystal axes; magnetic phases only)
 h0:inst:zero|u|v|w|x|y|sh_l|pol          instrument (h0 is the first data set; advanced: p, z)
 h0:sample:displacement|transparency|disp_x|disp_y|mu_r   sample
 h0:bkg:0,1,2,…                           background (Chebyshev coefficients; heights of fixed points for interpolation)

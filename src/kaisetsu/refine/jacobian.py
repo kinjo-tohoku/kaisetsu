@@ -42,7 +42,9 @@ if TYPE_CHECKING:
 
 FloatArray = npt.NDArray[np.float64]
 
-_SITE_TAGS = frozenset({"x", "y", "z", "occ", "uiso", "u11", "u22", "u33", "u12", "u13", "u23"})
+_SITE_TAGS = frozenset(
+    {"x", "y", "z", "occ", "uiso", "u11", "u22", "u33", "u12", "u13", "u23", "mx", "my", "mz"}
+)
 _HIST_RE = re.compile(r"^h(\d+):(.+)$")
 
 

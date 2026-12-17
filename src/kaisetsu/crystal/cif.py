@@ -119,7 +119,22 @@ def read_structure(
 
     formula_value = cif_block.find_value("_chemical_formula_sum")
     formula = _formula_counts(gemmi.cif.as_string(formula_value)) if formula_value else {}
-    spacegroup = _resolve_spacegroup(st, lattice, sites, raw.multiplicity, notes, formula)
+    magnetic = _magnetic_spacegroup(cif_block, notes)
+    if magnetic is not None:
+        # magCIF: 磁気の単位胞と磁気対称操作(時間反転つき)。原子の位置には時間反転を無視した
+        # 操作が効くので、核の構造もこの操作で展開する
+        spacegroup = magnetic
+        _read_moments(cif_block, sites, notes)
+    else:
+        spacegroup = _resolve_spacegroup(st, lattice, sites, raw.multiplicity, notes, formula)
+        if _first_values(cif_block, _MOMENT_LABEL_TAGS):
+            notes.warn(
+                tr(
+                    "磁気モーメントの表がありますが、磁気対称操作"
+                    "(_space_group_symop_magn_operation.xyz)が書かれていないので、磁気構造としては"
+                    "読みませんでした(核の構造だけを読みました)"
+                )
+            )
     _check_multiplicities(spacegroup, lattice, sites, raw.multiplicity, notes)
 
     name = cif_block.name
@@ -572,6 +587,137 @@ def _species_of(site: gemmi.SmallStructure.Site, has_type_symbol: bool, notes: _
     return el
 
 
+#: magCIF の磁気対称操作のタグ(辞書の版で書き方が違う)
+_MAGN_OPERATION_TAGS = (
+    "_space_group_symop_magn_operation.xyz",
+    "_space_group_symop.magn_operation_xyz",
+    "_space_group_symop_magn_operation_xyz",
+)
+_MAGN_CENTERING_TAGS = (
+    "_space_group_symop_magn_centering.xyz",
+    "_space_group_symop.magn_centering_xyz",
+    "_space_group_symop_magn_centering_xyz",
+)
+_MAGN_NAME_TAGS = (
+    "_space_group_magn.name_BNS",
+    "_space_group.magn_name_BNS",
+    "_space_group_magn_name_BNS",
+)
+_MOMENT_LABEL_TAGS = ("_atom_site_moment.label", "_atom_site_moment_label")
+_MOMENT_AXIS_TAGS = (
+    "_atom_site_moment.crystalaxis_{axis}",
+    "_atom_site_moment_crystalaxis_{axis}",
+    "_atom_site_moment.crystalaxis_m{axis}",
+    "_atom_site_moment_crystalaxis_m{axis}",
+)
+
+
+def _first_values(block: gemmi.cif.Block, tags: tuple[str, ...]) -> list[str]:
+    for tag in tags:
+        values = [gemmi.cif.as_string(v) for v in block.find_values(tag)]
+        if values:
+            return values
+    return []
+
+
+def _magnetic_spacegroup(block: gemmi.cif.Block, notes: _Notes) -> SpaceGroup | None:
+    """magCIF の磁気対称操作から磁気空間群を作る。磁気対称操作が無ければ None。"""
+    operations = _first_values(block, _MAGN_OPERATION_TAGS)
+    if not operations:
+        return None
+    centerings = _first_values(block, _MAGN_CENTERING_TAGS)
+    names = _first_values(block, _MAGN_NAME_TAGS)
+    name = names[0].strip() if names and names[0].strip() not in ("?", ".") else ""
+    try:
+        return SpaceGroup.from_magnetic_symops(operations, centerings, name=name)
+    except ValueError as exc:
+        raise ValueError(tr("CIF {name}: {message}", name=notes.fname, message=exc)) from exc
+
+
+def _read_moments(block: gemmi.cif.Block, sites: list[AtomSite], notes: _Notes) -> None:
+    """magCIF の磁気モーメント(結晶軸の向きの成分 [μB])をサイトに入れる。"""
+    from kaisetsu.scattering.magnetic import resolve_magnetic_ion
+
+    labels = _first_values(block, _MOMENT_LABEL_TAGS)
+    if not labels:
+        notes.warn(tr("磁気対称操作はありますが、磁気モーメントの表がありません"))
+        return
+    columns: list[list[str]] = []
+    for axis in "xyz":
+        tags = tuple(t.format(axis=axis) for t in _MOMENT_AXIS_TAGS)
+        values = _first_values(block, tags)
+        if len(values) != len(labels):
+            notes.warn(
+                tr(
+                    "磁気モーメントは結晶軸の向きの成分(_atom_site_moment.crystalaxis_x, y, z)で"
+                    "書かれたものだけ読めます。このファイルのモーメントは読みませんでした"
+                )
+            )
+            return
+        columns.append(values)
+    by_label = {s.label: s for s in sites}
+    for k, label in enumerate(labels):
+        site = by_label.get(label)
+        if site is None:
+            notes.warn(tr("磁気モーメントの表のサイト {label} が原子の表にありません", label=label))
+            continue
+        moment = np.array([gemmi.cif.as_number(col[k]) for col in columns], dtype=np.float64)
+        if not np.all(np.isfinite(moment)):
+            notes.warn(tr("サイト {label} の磁気モーメントが数値ではありません", label=label))
+            continue
+        if not np.any(moment) and resolve_magnetic_ion(site.species) is None:
+            # 全部の原子をモーメント 0 で並べるファイルがある。磁気形状因子の無い元素(O など)の
+            # 0 は非磁性の意味なので、磁性サイトにしない
+            continue
+        site.moment = moment
+        _choose_magnetic_form(site, notes)
+
+
+def _choose_magnetic_form(site: AtomSite, notes: _Notes) -> None:
+    """モーメントのあるサイトの、磁気形状因子のイオンとランデの g 因子の既定値を決める。
+
+    CIF の元素記号に価数が無い('Mn')か、その価数の係数が表に無いときは、表にあるイオンから選んで
+    知らせる(磁気形状因子は価数で変わり、モーメントの大きさに効く)。希土類は g をフント則の
+    基底状態の値にする。
+    """
+    # 散乱の表は結晶のモジュールを読むので、ここで読み込む(循環を避ける)
+    from kaisetsu.scattering.magnetic import default_lande_g, parse_ion, resolve_magnetic_ion
+
+    ion = resolve_magnetic_ion(site.species)
+    if ion is None:
+        notes.warn(
+            tr(
+                "{label}: {species} の磁気形状因子の係数がありません(このままでは磁気散乱を"
+                "計算できません)",
+                label=site.label,
+                species=site.species,
+            )
+        )
+        return
+    parsed = parse_ion(site.species)
+    if parsed is None or parsed[1] is None or ion != site.species:
+        site.magnetic_form = ion
+        notes.warn(
+            tr(
+                "{label}: 磁気形状因子は {ion} のものを使います(価数が違うときは、"
+                "データ → 磁気形状因子の設定 で選び直してください)",
+                label=site.label,
+                ion=ion,
+            )
+        )
+    g = default_lande_g(ion)
+    if abs(g - 2.0) > 1e-9:
+        site.lande_g = g
+        notes.warn(
+            tr(
+                "{label}: ランデの g 因子を {g:.4f}({ion} の基底状態の値)にしました",
+                label=site.label,
+                g=g,
+                ion=ion,
+            )
+        )
+
+
 def _resolve_spacegroup(
     st: gemmi.SmallStructure,
     lattice: Lattice,
@@ -1010,7 +1156,13 @@ def _fmt_xyz(xyz: np.ndarray) -> str:
 
 
 def write_structure(structure: Structure, path: str | Path) -> None:
-    """結晶構造を簡易な CIF に書き出す(対称操作・原子・ADP を含む)。"""
+    """結晶構造を簡易な CIF に書き出す(対称操作・原子・ADP を含む)。
+
+    磁気モーメントのある構造は magCIF の形(磁気対称操作と時間反転、モーメントの表)で書く。
+    """
+    if structure.is_magnetic or structure.spacegroup.has_time_reversal:
+        _write_magnetic_structure(structure, path)
+        return
     lat = structure.lattice
     sg = structure.spacegroup
     lines = [
@@ -1067,6 +1219,76 @@ def write_structure(structure: Structure, path: str | Path) -> None:
         for s in aniso_sites:
             assert s.u_aniso is not None
             lines.append(s.label + " " + " ".join(f"{v:.5f}" for v in s.u_aniso))
+    Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _write_magnetic_structure(structure: Structure, path: str | Path) -> None:
+    """磁気構造を magCIF に書く(磁気の単位胞、時間反転つきの全操作、モーメント)。"""
+    lat = structure.lattice
+    sg = structure.spacegroup
+    q = gemmi.cif.quote
+    lines = [
+        f"data_{_safe_name(structure.name).strip('_') or 'phase'}",
+        f"_pd_phase_name {q(structure.name or 'phase')}",
+    ]
+    if sg.magnetic_name:
+        lines.append(f"_space_group_magn.name_BNS {q(sg.magnetic_name)}")
+    lines += [
+        f"_cell_length_a {lat.a:.6f}",
+        f"_cell_length_b {lat.b:.6f}",
+        f"_cell_length_c {lat.c:.6f}",
+        f"_cell_angle_alpha {lat.alpha:.5f}",
+        f"_cell_angle_beta {lat.beta:.5f}",
+        f"_cell_angle_gamma {lat.gamma:.5f}",
+        f"_cell_volume {lat.volume:.4f}",
+        "loop_",
+        "_space_group_symop_magn_operation.id",
+        "_space_group_symop_magn_operation.xyz",
+    ]
+    lines += [
+        f"{i} {op.triplet},{op.time_reversal:+d}" for i, op in enumerate(sg.operations, start=1)
+    ]
+    lines += [
+        "loop_",
+        "_space_group_symop_magn_centering.id",
+        "_space_group_symop_magn_centering.xyz",
+        "1 x,y,z,+1",
+        "loop_",
+        "_atom_site_label",
+        "_atom_site_type_symbol",
+        "_atom_site_fract_x",
+        "_atom_site_fract_y",
+        "_atom_site_fract_z",
+        "_atom_site_occupancy",
+        "_atom_site_adp_type",
+        "_atom_site_U_iso_or_equiv",
+    ]
+    for s in structure.sites:
+        x, y, z = s.position
+        adp = "Uani" if s.is_anisotropic else "Uiso"
+        u = _u_equiv(s, lat) if s.is_anisotropic else s.u_iso
+        lines.append(
+            f"{s.label} {s.species} {x:.6f} {y:.6f} {z:.6f} {s.occupancy:.4f} {adp} {u:.5f}"
+        )
+    aniso_sites = [s for s in structure.sites if s.is_anisotropic]
+    if aniso_sites:
+        lines += ["loop_", "_atom_site_aniso_label"]
+        lines += [f"_atom_site_aniso_U_{ij}" for ij in ("11", "22", "33", "12", "13", "23")]
+        for s in aniso_sites:
+            assert s.u_aniso is not None
+            lines.append(s.label + " " + " ".join(f"{v:.5f}" for v in s.u_aniso))
+    magnetic = [s for s in structure.sites if s.moment is not None]
+    if magnetic:
+        lines += [
+            "loop_",
+            "_atom_site_moment.label",
+            "_atom_site_moment.crystalaxis_x",
+            "_atom_site_moment.crystalaxis_y",
+            "_atom_site_moment.crystalaxis_z",
+        ]
+        for s in magnetic:
+            assert s.moment is not None
+            lines.append(s.label + " " + " ".join(f"{v:.5f}" for v in s.moment))
     Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 

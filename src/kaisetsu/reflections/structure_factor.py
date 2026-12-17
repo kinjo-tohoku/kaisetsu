@@ -185,9 +185,13 @@ def powder_structure_factor_squared(
     anomalous: Mapping[str, complex] | None = None,
     f0_override: Mapping[str, npt.ArrayLike] | None = None,
     override: Mapping[str, npt.ArrayLike] | None = None,
+    magnetic_form_override: Mapping[str, npt.ArrayLike] | None = None,
     chunk: int = 2048,
 ) -> FloatArray:
     """粉末の反射強度に使う |F|²: Friedel 対 (hkl) と (-h-k-l) の |F|² の平均。
+
+    中性子で、構造に磁気モーメントがあれば、磁気散乱 |F_M⊥|² を足す(非偏極中性子では核と
+    磁気の干渉項が消えるので単純な和。`kaisetsu.reflections.magnetic`)。
 
     粉末では hkl と -h-k-l が同じ 2θ に重なり、ラウエ群の多重度は両方を数える。
     非中心対称構造では異常分散(f'')のため |F(h)|² ≠ |F(-h)|²(Friedel 則の破れ)なので、
@@ -212,4 +216,11 @@ def powder_structure_factor_squared(
         override=override,
         chunk=chunk,
     )
-    return np.asarray(np.abs(a) ** 2 + np.abs(b) ** 2, dtype=np.float64)
+    f2 = np.asarray(np.abs(a) ** 2 + np.abs(b) ** 2, dtype=np.float64)
+    if radiation.is_neutron and structure.is_magnetic:
+        from kaisetsu.reflections.magnetic import magnetic_structure_factor_squared
+
+        f2 = f2 + magnetic_structure_factor_squared(
+            structure, hkl, expanded=expanded, form_override=magnetic_form_override, chunk=chunk
+        )
+    return f2

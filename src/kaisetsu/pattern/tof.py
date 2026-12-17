@@ -402,7 +402,9 @@ def calculate_pattern_tof(
     n_window = 0
     for ph in phases:
         st = ph.structure
-        refl = generate_reflections(st.lattice, st.spacegroup, dmin, dmax)
+        refl = generate_reflections(
+            st.lattice, st.spacegroup, dmin, dmax, magnetic=rad.is_neutron and st.is_magnetic
+        )
         yp = np.zeros_like(xa)
         if len(refl) == 0:
             y_phases.append(yp)
