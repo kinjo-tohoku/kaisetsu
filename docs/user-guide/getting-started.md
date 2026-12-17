@@ -422,6 +422,7 @@ kaisetsu-cli refine   sample.kaisetsu.json --csv out.csv --reflections refl.csv 
 kaisetsu-cli calc     sample.kaisetsu.json --unexplained peaks.csv   説明できないピークの一覧(d 値付き)
 kaisetsu-cli refine   sample.kaisetsu.json --recipe current --cycles 20   いまチェックの入っている量だけ
 kaisetsu-cli search   sample.kaisetsu.json                 じっくり自動探索(標準手順のあとに候補を試して、効いたものだけを採る)
+kaisetsu-cli scan     sample.kaisetsu.json Si:Si:uiso      値を固定して残りを精密化し直す(その量がどこまで決まっているか)
 kaisetsu-cli calc     sample.kaisetsu.json                 精密化せずに R 因子と診断だけ
 kaisetsu-cli lattice  map_*.xy --cif CeO2.cif --inst bl.json --csv cells.csv   Le Bail 格子定数(多数のデータ)
 kaisetsu-cli sequence start.kaisetsu.json T100.xy T200.xy T300.xy --csv seq.csv   連続データの逐次精密化
@@ -477,6 +478,31 @@ Ctrl+Shift+F9)は、そうした候補を 1 つずつ実際に試し、効いた
 
 コマンドラインでは `kaisetsu-cli search sample.kaisetsu.json`(`--budget 秒`、`--jobs 数`、
 `--initial current`)です。
+
+## 7j. 値を固定して決まり具合を調べる
+
+表の esd は、残差が互いに独立で、最小の近くが放物線だと仮定した幅です。実際の粉末パターンでは隣り合う点の
+残差が相関していて、占有率と変位パラメータのように組でしか決まらない量もあるので、esd は実際に動かせる
+範囲より狭く出ることがあります。「精密化 → 値を固定して決まり具合を調べる」は、選んだパラメータを
+いくつかの値に固定して残りを精密化し直し、残差がどれだけ増えるかを図にします。
+
+1. 精密化を済ませ、調べたいパラメータを表で選んでからメニューを開きます(開いたあとでも選べます)。
+   動かしている量のほか、固定してある量も選べます(占有率を 1 に固定してあるサイトなど)。
+2. 「実行」を押します。振る幅は空のままで構いません(esd の 8 倍から始め、端まで残差が増えなければ
+   自動で広げます)。
+3. 図の横軸は固定した値、縦軸は残差の増加(%)です。緑の点線より下が「1σ 相当の範囲」、赤の点線より下が
+   「残差の増加が有意でない範囲(有意水準 1%)」です。青い帯は値 ± esd です。
+
+結果の文には、1σ 相当の範囲が esd の何倍か、そのうち残差の相関による分がどれだけかが出ます。片側が
+「走査した範囲では増えない」と出たら、その向きにはデータで決まっていません。残差が最小になる値が
+走査の前の値と違うときは、固定してあった値が合っていないか、精密化が別の谷に止まっていました。
+
+付属の LaB6(じっくり自動探索のあと)では、格子定数 a = 4.156807 ± 0.000017 Å に対して 1σ 相当の範囲は
+4.156768〜4.156846 Å(esd の 2.3 倍。残差の相関から見込まれる倍率と同じ)、La の U_iso = 0.0126 ± 0.0017 Å²
+に対して 0.0105〜0.0166 Å² です。固定してある選択配向の r は、0.94〜1.07 のどこでも残差がほぼ変わりません。
+
+メインウィンドウのプロジェクトは変わりません。コマンドラインでは
+`kaisetsu-cli scan sample.kaisetsu.json LaB6:La:uiso --csv scan.csv` です。
 
 ## 8. パラメータ名の規則
 

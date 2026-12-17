@@ -7,6 +7,8 @@ GUI で作ったプロジェクトファイル(*.kaisetsu.json)を端末から�
                       [--cif ...]
     kaisetsu search   PROJECT [--budget 秒] [--jobs 数] [--initial standard|current] [--record ...]
                                                       じっくり自動探索
+    kaisetsu scan     PROJECT NAME [--span 幅] [--points 数] [--jobs 数] [--csv ...]
+                                                      値を固定して残りを精密化し直す(決まり具合)
     kaisetsu calc     PROJECT [--csv ...]            精密化せずに計算と R 因子だけ
     kaisetsu lattice  DATA... --cif CIF [--inst TEMPLATE | --preset NAME] [--csv ...]
     kaisetsu sequence PROJECT DATA... [--csv ...]    連続データ(温度・時間系列)の逐次精密化
@@ -315,6 +317,31 @@ def cmd_search(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_scan(args: argparse.Namespace) -> int:
+    from kaisetsu.io.project import load_project
+    from kaisetsu.refine.profile_scan import profile_scan
+    from kaisetsu.refine.search import default_jobs
+
+    project = load_project(Path(args.project))
+    try:
+        res = profile_scan(
+            project,
+            args.name,
+            span=args.span,
+            n_points=args.points,
+            jobs=args.jobs if args.jobs > 0 else default_jobs(),
+            progress=None if args.quiet else (lambda s: print(s, flush=True)),
+        )
+    except ValueError as exc:
+        print(exc)
+        return 2
+    print(res.summary())
+    if args.csv:
+        res.to_csv(args.csv)
+        print(tr("保存: {path}", path=args.csv))
+    return 0
+
+
 def cmd_calc(args: argparse.Namespace) -> int:
     from kaisetsu.io.project import load_project
 
@@ -579,6 +606,29 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-adp", action="store_true", help=tr("(standard)変位パラメータを動かさない"))
     _add_output_options(p)
     p.set_defaults(func=cmd_search)
+
+    p = sub.add_parser(
+        "scan",
+        help=tr(
+            "パラメータ 1 つをいくつかの値に固定して残りを精密化し直し、残差がほとんど変わらない"
+            "範囲を出す"
+        ),
+    )
+    p.add_argument("project", help=tr("プロジェクトファイル(*.kaisetsu.json)"))
+    p.add_argument("name", help=tr("パラメータの名前(例: Si:Si:uiso、h0:Si:scale)"))
+    p.add_argument(
+        "--span", type=float, help=tr("振る幅(今の値 ± 幅)。省略すると esd の 8 倍から自動で決める")
+    )
+    p.add_argument("--points", type=int, default=11, help=tr("点の数(既定 11)"))
+    p.add_argument(
+        "--jobs",
+        type=int,
+        default=0,
+        help=tr("同時に精密化するプロセスの数(既定は計算機に合わせて決める。1 なら順に)"),
+    )
+    p.add_argument("--csv", help=tr("値ごとの残差の表を書き出す CSV"))
+    p.add_argument("-q", "--quiet", action="store_true", help=tr("経過を出さない"))
+    p.set_defaults(func=cmd_scan)
 
     p = sub.add_parser("calc", help=tr("精密化せずにパターンを計算して R 因子と診断を出す"))
     p.add_argument("project", help=tr("プロジェクトファイル(*.kaisetsu.json)"))

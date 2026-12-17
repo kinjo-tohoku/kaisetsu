@@ -314,4 +314,11 @@ T: dict[str, str] = {
     "子プロセスを起こせませんでした": "Could not start a child process",
     "探索の記録: {path}": "Search record: {path}",
     "探索の記録(条件、試した手の全部と採否の理由)を書き出すテキストファイル": "Text file for the search record (conditions, every move tried and why it was adopted or rejected)",
+    # ---- 値を固定して残りを精密化し直す走査(profile_scan、profile_dialog、cli scan)
+    "パラメータ 1 つをいくつかの値に固定して残りを精密化し直し、残差がほとんど変わらない範囲を出す": "Fix one parameter at several values, refine the rest again and report the range over which the residual hardly changes",
+    "パラメータの名前(例: Si:Si:uiso、h0:Si:scale)": "Parameter name (e.g. Si:Si:uiso, h0:Si:scale)",
+    "振る幅(今の値 ± 幅)。省略すると esd の 8 倍から自動で決める": "Half width of the scan (current value ± width). If omitted it is chosen automatically, starting from 8 times the esd",
+    "点の数(既定 11)": "Number of points (default 11)",
+    "同時に精密化するプロセスの数(既定は計算機に合わせて決める。1 なら順に)": "Number of processes refining at the same time (default: chosen for this computer; 1 runs them one by one)",
+    "値ごとの残差の表を書き出す CSV": "CSV file for the table of residuals at each value",
 }

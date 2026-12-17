@@ -487,6 +487,15 @@ class MainWindow(QMainWindow):
                 "選んだものを除外領域や背景のハンプにできます(自動では除外しません)"
             )
         )
+        self.act_profile = self._add_action(
+            m_ref, tr("値を固定して決まり具合を調べる…"), self.open_profile_scan
+        )
+        self.act_profile.setToolTip(
+            tr(
+                "パラメータを 1 つ選び、いくつかの値に固定して残りを精密化し直します。残差がほとんど"
+                "変わらない範囲(その量がデータで決まっている範囲)を esd と並べて示します"
+            )
+        )
         self.act_width_penalty = self._add_action(
             m_ref, tr("ピーク幅が負にならないよう拘束する(罰則)"), self._toggle_width_penalty
         )
@@ -795,6 +804,7 @@ class MainWindow(QMainWindow):
         self.act_pdf_recipe.setEnabled(bool(self.project.phases and self.project.pdf_datasets))
         self.act_mem.setEnabled(bool(self.project.phases and self.project.histograms))
         self.act_search.setEnabled(bool(self.project.phases and self.project.histograms))
+        self.act_profile.setEnabled(bool(self.project.phases and self.project.histograms))
         self.act_undo.setEnabled(self._undo_values is not None or self._undo_project is not None)
 
     def _show_live_curves(self) -> None:
@@ -902,7 +912,7 @@ class MainWindow(QMainWindow):
             self.act_range, self.act_isotopes, self.act_phase, self.act_lattice, self.act_load_pdf,
             self.act_transform, self.act_wizard, self.act_sequence,
             self.act_calc, self.act_refine, self.act_recipe, self.act_pdf_recipe,
-            self.act_search,
+            self.act_search, self.act_profile,
             self.act_fix_all, self.act_undo, self.act_reset, self.act_residual,
             self.act_summary, self.act_width_penalty, self.act_mem,
             self.btn_vary_shown, self.btn_fix_shown, self.btn_reset_shown,
@@ -2100,6 +2110,30 @@ class MainWindow(QMainWindow):
                 if note in message:
                     continue  # 未収束の注意は「完了」の 2 行目に出ている
                 self.log(tr("注意: {note}", note=note))
+
+    def open_profile_scan(self) -> None:
+        """値を固定して残りを精密化し直す走査(その量がどこまで決まっているか)。"""
+        if not (self.project.phases and self.project.histograms):
+            self._inform(
+                tr("値を固定して決まり具合を調べる"),
+                tr("先に粉末データと相を読み込み、精密化をしてください"),
+            )
+            return
+        if self._running:
+            self._inform(
+                tr("値を固定して決まり具合を調べる"), tr("精密化の実行中は使えません(Esc で中止)")
+            )
+            return
+        from kaisetsu.gui.profile_dialog import ProfileScanDialog
+
+        # 表で選んでいる行のパラメータを最初に選んでおく
+        name: str | None = None
+        index = self.table.currentIndex()
+        if index.isValid():
+            src = self.param_filter.mapToSource(index)
+            name = self.param_model.parameter(src.row()).name
+        dlg = ProfileScanDialog(self.project, self, name=name)
+        dlg.exec()
 
     def open_residual_dialog(self) -> None:
         """残差の点検(未同定ピーク・こぶの候補)。"""
