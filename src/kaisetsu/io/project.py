@@ -364,6 +364,8 @@ def project_to_dict(proj: Project) -> dict[str, Any]:
         },
         "last_fit": _fit_to_dict(proj.last_fit),
         "penalize_negative_widths": bool(proj.penalize_negative_widths),
+        "restraints": [r.to_dict() for r in proj.restraints],
+        "restraint_weight": _f(float(proj.restraint_weight)),
         "log": list(proj.log),
     }
 
@@ -587,6 +589,10 @@ def project_from_dict(d: dict[str, Any]) -> Project:
     proj.last_fit = _fit_from_dict(d.get("last_fit"), proj)
     proj.log = list(d.get("log", []))
     proj.penalize_negative_widths = bool(d.get("penalize_negative_widths", False))
+    from kaisetsu.refine.restraints import Restraint
+
+    proj.restraints = [Restraint.from_dict(r) for r in d.get("restraints", [])]
+    proj.restraint_weight = float(d.get("restraint_weight", 1.0))
     return proj
 
 

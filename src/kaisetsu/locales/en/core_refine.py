@@ -428,4 +428,17 @@ T: dict[str, str] = {
     "同じ残差に戻っても、値が esd より大きくばらつく変数が {n} 個あります(データで決まっていません):": "Even among the runs that returned to the same residual, {n} variable(s) scatter by more than the esd (the data do not determine them):",
     "{title}: Rwp {rwp:.3f}%(残差の増減 {increase:+.2f}%、変数 {delta:+d})、{status}": "{title}: Rwp {rwp:.3f}% (residual change {increase:+.2f}%, variables {delta:+d}), {status}",
     "{k}. {status}: Rwp {rwp:.3f}%(残差の増減 {increase:+.3f}%)": "{k}. {status}: Rwp {rwp:.3f}% (residual change {increase:+.3f}%)",
+    # ---- ソフト拘束(restraints、restraint_dialog)
+    "ソフト拘束 {name} が目標から {deviation:.1f}σ ずれています(今の値 {value}、目標 {target} ± {sigma})。回折データがこの拘束と合わないか、目標値が違います": "The soft restraint {name} is {deviation:.1f}σ away from its target (current value {value}, target {target} ± {sigma}). The diffraction data do not agree with this restraint, or the target is wrong",
+    "{kind} {name}({phase}): {value} {unit}(目標 {target} ± {sigma}、ずれ {deviation:+.1f}σ)": "{kind} {name} ({phase}): {value} {unit} (target {target} ± {sigma}, deviation {deviation:+.1f}σ)",
+    "サイト {label} の像が近くに見つかりません": "No image of site {label} was found nearby",
+    "ソフト拘束 {n} 個(重み {weight:g}): 回折データの残差二乗和 {data:.4g}、拘束の残差二乗和 {restraints:.3g}": "{n} soft restraint(s) (weight {weight:g}): sum of squared residuals of the diffraction data {data:.4g}, of the restraints {restraints:.3g}",
+    "拘束の対称操作の番号 {symop} が空間群にありません": "Symmetry operation number {symop} of the restraint is not in the space group",
+    "拘束の種類は distance か angle です: {kind!r}": "The restraint kind must be distance or angle: {kind!r}",
+    "拘束の原子の数が違います({n} 個要ります)": "Wrong number of atoms for the restraint ({n} are needed)",
+    "拘束の標準偏差は正の数にしてください: {sigma}": "The standard deviation of a restraint must be positive: {sigma}",
+    "拘束の目標値が数ではありません: {target}": "The target of the restraint is not a number: {target}",
+    "結合角の拘束 {name} の原子が重なっています": "The atoms of the angle restraint {name} coincide",
+    "拘束 {name} の相 {phase} がありません": "Phase {phase} of the restraint {name} does not exist",
+    "拘束 {name} の原子が相 {phase} にありません": "An atom of the restraint {name} is not in phase {phase}",
 }

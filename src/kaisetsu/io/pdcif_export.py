@@ -4,7 +4,8 @@
 
 - 全体のブロック: 作成したソフト、R 因子、変数・拘束の数、精密化の条件と拘束の一覧(本文)、
   ほかのブロックへの参照
-- 相ごとのブロック: 格子定数・原子座標・占有率・変位パラメータ(標準不確かさ付き)、対称操作
+- 相ごとのブロック: 格子定数・原子座標・占有率・変位パラメータ(標準不確かさ付き)、対称操作、
+  距離・結合角のソフト拘束
 - ヒストグラムごとのブロック: 放射線と波長、フィットの範囲と除外領域、背景・プロファイル・
   選択配向の関数、相の重量分率、点ごとの観測強度・重み・背景・計算強度、反射ごとの hkl と F²
 
@@ -118,6 +119,25 @@ def _special_details(project: Project) -> list[str]:
         lines.append(f"  {_ascii(p.name)} = {offset}{terms}")
     if not ties:
         lines.append("  (none)")
+    if project.restraints:
+        report = project.restraint_report()
+        lines += [
+            "",
+            f"Restraints (weight factor {report.weight:g}; residual of each restraint is",
+            "(calculated - target) / su; they are not included in the R factors):",
+        ]
+        for row in report.rows:
+            r = row.restraint
+            digits = 4 if r.kind == "distance" else 2
+            lines.append(
+                f"  {r.kind} {_ascii(r.phase)} {' - '.join(_ascii(a.text()) for a in r.atoms)}: "
+                f"{row.value:.{digits}f} (target {r.target:.{digits}f}, su {r.sigma:g}, "
+                f"deviation {row.deviation:+.2f} su)"
+            )
+        lines.append(
+            f"  sum of squared deviations of the restraints: {report.ssq_restraints:.4g}; "
+            f"of the diffraction data: {report.ssq_data:.6g}"
+        )
     fit = project.last_fit
     if fit is not None:
         lines += [
@@ -143,7 +163,7 @@ def _overall(project: Project, date: str, ids: dict[str, str]) -> list[str]:
         "_refine_ls_weighting_scheme sigma",
         "_refine_ls_weighting_details 'w = 1/sigma(Y_obs)^2'",
         f"_refine_ls_number_parameters {rf.n_params}",
-        "_refine_ls_number_restraints 0",
+        f"_refine_ls_number_restraints {len(project.restraints)}",
         f"_refine_ls_number_constraints {n_ties}",
         f"_refine_ls_goodness_of_fit_all {rf.gof:.4f}",
         f"_pd_proc_ls_prof_R_factor {rf.rp:.5f}",
@@ -220,6 +240,7 @@ def _phase_block(project: Project, name: str, ids: dict[str, str]) -> list[str]:
         else:
             adp, u = "Uiso", _value(project, f"{name}:{s.label}:uiso", s.u_iso, 5)
         lines.append(f"{q(s.label)} {s.species} {x} {y} {z} {occ} {adp} {u} {m}")
+    lines += _restraint_loops(project, name)
     aniso = [s for s in st.sites if s.is_anisotropic]
     if aniso:
         lines += ["loop_", "_atom_site_aniso_label"]
@@ -233,6 +254,50 @@ def _phase_block(project: Project, name: str, ids: dict[str, str]) -> list[str]:
                 for k, v in zip(keys, s.u_aniso, strict=True)
             ]
             lines.append(f"{q(s.label)} " + " ".join(vals))
+    return lines
+
+
+def _restraint_loops(project: Project, phase: str) -> list[str]:
+    """相のソフト拘束の表(cif_core の _restr_distance_* と _restr_angle_*)。無ければ空。
+
+    対称操作の符号 n_klm の n は、この相のブロックの _space_group_symop_id と同じ番号。
+    """
+    q = gemmi.cif.quote
+    mine = [r for r in project.restraints if r.phase == phase]
+    if not mine:
+        return []
+    st = project.phases[phase].structure
+    lines: list[str] = []
+    distances = [r for r in mine if r.kind == "distance"]
+    if distances:
+        lines += [
+            "loop_",
+            "_restr_distance_atom_site_label_1",
+            "_restr_distance_atom_site_label_2",
+            "_restr_distance_site_symmetry_1",
+            "_restr_distance_site_symmetry_2",
+            "_restr_distance_target",
+            "_restr_distance_target_weight_param",
+            "_restr_distance_diff",
+        ]
+        for r in distances:
+            a, b = r.atoms
+            lines.append(
+                f"{q(a.label)} {q(b.label)} {a.code()} {b.code()} {r.target:.4f} {r.sigma:g} "
+                f"{r.value(st) - r.target:.4f}"
+            )
+    angles = [r for r in mine if r.kind == "angle"]
+    if angles:
+        lines += ["loop_"]
+        lines += [f"_restr_angle_atom_site_label_{k}" for k in (1, 2, 3)]
+        lines += [f"_restr_angle_site_symmetry_{k}" for k in (1, 2, 3)]
+        lines += ["_restr_angle_target", "_restr_angle_target_weight_param", "_restr_angle_diff"]
+        for r in angles:
+            a, b, c = r.atoms
+            lines.append(
+                f"{q(a.label)} {q(b.label)} {q(c.label)} {a.code()} {b.code()} {c.code()} "
+                f"{r.target:.2f} {r.sigma:g} {r.value(st) - r.target:.2f}"
+            )
     return lines
 
 
