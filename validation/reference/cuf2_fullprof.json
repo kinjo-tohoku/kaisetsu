@@ -1,0 +1,106 @@
+{
+ "source": "FullProf Suite の例題 cuf1k(CuF2、1 K、D1A)を fp2k で精密化した結果",
+ "fullprof_version": "Version 8.50 - Jun2026-ILL JRC",
+ "wavelength": 1.9845,
+ "nuclear_cell": [
+  4.59681,
+  4.54775,
+  3.29465,
+  90.0,
+  96.41866,
+  90.0
+ ],
+ "nuclear_cell_esd": [
+  0.00017,
+  0.00017,
+  0.00013,
+  0.0,
+  0.00042,
+  0.0
+ ],
+ "f_position": [
+  0.2944,
+  0.2984,
+  0.03883
+ ],
+ "f_position_esd": [
+  0.00015000000000000001,
+  0.00013000000000000002,
+  0.00019
+ ],
+ "moment_b": 0.757,
+ "moment_b_esd": 0.01,
+ "moment_size": 0.7573,
+ "moment_size_esd": 0.01,
+ "magnetic_r_factor": 15.9,
+ "copper_in_magnetic_cell": [
+  {
+   "position": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "sign": 1
+  },
+  {
+   "position": [
+    0.0,
+    0.0,
+    0.5
+   ],
+   "sign": -1
+  },
+  {
+   "position": [
+    0.5,
+    0.0,
+    0.0
+   ],
+   "sign": -1
+  },
+  {
+   "position": [
+    0.5,
+    0.0,
+    0.5
+   ],
+   "sign": 1
+  },
+  {
+   "position": [
+    0.25,
+    0.5,
+    0.25
+   ],
+   "sign": -1
+  },
+  {
+   "position": [
+    0.25,
+    0.5,
+    0.75
+   ],
+   "sign": 1
+  },
+  {
+   "position": [
+    0.75,
+    0.5,
+    0.25
+   ],
+   "sign": 1
+  },
+  {
+   "position": [
+    0.75,
+    0.5,
+    0.75
+   ],
+   "sign": -1
+  }
+ ],
+ "rp": 4.15,
+ "rwp": 5.26,
+ "rexp": 2.59,
+ "chi2": 4.13
+}

@@ -656,6 +656,7 @@ def _read_moments(block: gemmi.cif.Block, sites: list[AtomSite], notes: _Notes) 
             return
         columns.append(values)
     by_label = {s.label: s for s in sites}
+    magnetic: list[AtomSite] = []
     for k, label in enumerate(labels):
         site = by_label.get(label)
         if site is None:
@@ -670,48 +671,66 @@ def _read_moments(block: gemmi.cif.Block, sites: list[AtomSite], notes: _Notes) 
             # 0 は非磁性の意味なので、磁性サイトにしない
             continue
         site.moment = moment
-        _choose_magnetic_form(site, notes)
+        magnetic.append(site)
+    _choose_magnetic_forms(magnetic, notes)
 
 
-def _choose_magnetic_form(site: AtomSite, notes: _Notes) -> None:
+def _choose_magnetic_forms(sites: list[AtomSite], notes: _Notes) -> None:
     """モーメントのあるサイトの、磁気形状因子のイオンとランデの g 因子の既定値を決める。
 
     CIF の元素記号に価数が無い('Mn')か、その価数の係数が表に無いときは、表にあるイオンから選んで
     知らせる(磁気形状因子は価数で変わり、モーメントの大きさに効く)。希土類は g をフント則の
-    基底状態の値にする。
+    基底状態の値にする。同じ知らせは、サイトをまとめて 1 回にする(磁気原子を全部並べた P1 の
+    magCIF では、同じ元素のサイトが何十もある)。
     """
     # 散乱の表は結晶のモジュールを読むので、ここで読み込む(循環を避ける)
     from kaisetsu.scattering.magnetic import default_lande_g, parse_ion, resolve_magnetic_ion
 
-    ion = resolve_magnetic_ion(site.species)
-    if ion is None:
+    missing: dict[str, list[str]] = {}
+    chosen: dict[str, list[str]] = {}
+    with_g: dict[tuple[str, float], list[str]] = {}
+    for site in sites:
+        ion = resolve_magnetic_ion(site.species)
+        if ion is None:
+            missing.setdefault(site.species, []).append(site.label)
+            continue
+        parsed = parse_ion(site.species)
+        if parsed is None or parsed[1] is None or ion != site.species:
+            site.magnetic_form = ion
+            chosen.setdefault(ion, []).append(site.label)
+        g = default_lande_g(ion)
+        if abs(g - 2.0) > 1e-9:
+            site.lande_g = g
+            with_g.setdefault((ion, g), []).append(site.label)
+
+    def names(labels: list[str]) -> str:
+        if len(labels) <= 4:
+            return ", ".join(labels)
+        return tr("{first} など {n} サイト", first=labels[0], n=len(labels))
+
+    for species, labels in missing.items():
         notes.warn(
             tr(
                 "{label}: {species} の磁気形状因子の係数がありません(このままでは磁気散乱を"
                 "計算できません)",
-                label=site.label,
-                species=site.species,
+                label=names(labels),
+                species=species,
             )
         )
-        return
-    parsed = parse_ion(site.species)
-    if parsed is None or parsed[1] is None or ion != site.species:
-        site.magnetic_form = ion
+    for ion, labels in chosen.items():
         notes.warn(
             tr(
                 "{label}: 磁気形状因子は {ion} のものを使います(価数が違うときは、"
                 "データ → 磁気形状因子の設定 で選び直してください)",
-                label=site.label,
+                label=names(labels),
                 ion=ion,
             )
         )
-    g = default_lande_g(ion)
-    if abs(g - 2.0) > 1e-9:
-        site.lande_g = g
+    for (ion, g), labels in with_g.items():
         notes.warn(
             tr(
                 "{label}: ランデの g 因子を {g:.4f}({ion} の基底状態の値)にしました",
-                label=site.label,
+                label=names(labels),
                 g=g,
                 ion=ion,
             )

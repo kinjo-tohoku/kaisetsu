@@ -14,7 +14,8 @@
 - 外部ソフトとの突き合わせ: GSAS-II 5.7.4(Rietveld)
   [Phase 1](validation/phase1_structure_factors.md)、[Phase 2](validation/phase2_pattern.md)、
   [Phase 3](validation/phase3_refinement.md)、diffpy.pdffit2 1.6.0(PDF)
-  [Phase 5](validation/phase5_pdf.md)、MEM の合成・実データ検証 [Phase 6](validation/phase6_mem.md)
+  [Phase 5](validation/phase5_pdf.md)、MEM の合成・実データ検証 [Phase 6](validation/phase6_mem.md)、
+  GSAS-II と FullProf.2k 8.50(磁気構造)[磁気構造](validation/magnetic_structure.md)
 - 実行例: `uv run python examples/refine_sample_data.py fap|lab6|garnet|nac|ni_pdf`、
   `uv run python examples/mem_pbso4.py --mpf 2`
 
@@ -27,6 +28,8 @@ uv run kaisetsu-gui --lang en # 英語の表示(zh で中国語。表示 → 言
 uv run pytest                 # テスト(GSAS-II 参照値があれば突き合わせも実行)
 uv run ruff check . ; uv run ruff format --check . ; uv run mypy
 uv run python validation/gsas2/run_gsas2.py   # GSAS-II で参照値を再生成(gsas2main が必要)
+uv run python validation/fullprof/magnetic_reference.py   # FullProf で磁気 F² の参照値を再生成
+                              # (FullProf Suite が必要。場所は KAISETSU_FULLPROF_DIR)
 ./packaging/build_windows.ps1 # PyInstaller + Inno Setup でインストーラと zip を作る(dist/)
 ```
 
@@ -128,5 +131,5 @@ uv run python tools/make_demo.py --lang ja --mp4  # ffmpeg があれば dist/dem
 ## ライセンス
 
 MIT([LICENSE](../LICENSE))。依存ライブラリはすべて商用利用可能なライセンス(BSD / MIT / MPL / LGPL / PSF)の
-ものに限定している。散乱因子テーブルは cctbx(BSD-3)から出典を明記して取り込んだ(`tools/gen_scattering_tables.py`)。
+ものに限定している。散乱因子テーブルは cctbx(BSD-3)から出典を明記して取り込んだ(`tools/gen_scattering_tables.py`。配布物のライセンス一覧には `packaging/licenses/cctbx-LICENSE.txt` が入る)。
 磁気形状因子の係数は periodictable(パブリックドメイン)から取り込んだ(`tools/gen_magnetic_form_factors.py`)。
