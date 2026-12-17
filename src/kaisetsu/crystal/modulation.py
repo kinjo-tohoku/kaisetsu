@@ -274,6 +274,79 @@ def parse_superspace_operation(text: str) -> SuperSymOp:
     )
 
 
+#: 並進と x4 の並進を整数に直すときの分母。1〜16 の最小公倍数なので、1/3 や 1/6 が割り切れる
+#: (1e-6 の刻みでは 1/3 を 3 回足しても 0 に戻らず、積で群が閉じない)
+_UNIT = 720_720
+#: 生成元から作る群の操作の数の上限(中心化と時間反転の対を含む。これを超えたら群になっていない)
+_MAX_GROUP_ORDER = 1000
+
+
+def _close_group(ops: list[SuperSymOp]) -> list[SuperSymOp]:
+    """操作の積で閉じるまで操作を足す(生成元だけでも、全部の操作でも同じ群になる)。
+
+    g1 g2(g2 を先に掛ける)は R = R1 R2、v = R1 v2 + v1、ε = ε1 ε2、n = ε1 n2 + n1 R2、
+    τ = ε1 τ2 + τ1 + n1·v2、θ = θ1 θ2。並進と τ は 1 を法として比べる。
+    """
+    identity = SuperSymOp(SymOp(np.eye(3, dtype=np.int64), np.zeros(3)), 1, 0.0, 1)
+
+    def encode(group: list[SuperSymOp]) -> IntArray:
+        rows = [
+            [
+                *o.op.rot.ravel(),
+                *(np.round(np.mod(o.op.trans, 1.0) * _UNIT).astype(np.int64) % _UNIT),
+                o.epsilon,
+                round((o.tau % 1.0) * _UNIT) % _UNIT,
+                o.time_reversal,
+                *o.mixing,
+            ]
+            for o in group
+        ]
+        return np.unique(np.array(rows, dtype=np.int64), axis=0)
+
+    table = encode([identity, *ops])
+    while True:
+        rot = table[:, :9].reshape(-1, 3, 3)
+        trans = table[:, 9:12] / _UNIT
+        eps, tau, theta, mix = table[:, 12], table[:, 13] / _UNIT, table[:, 14], table[:, 15:18]
+        n = len(table)
+        prod_rot = np.einsum("aij,bjk->abik", rot, rot).reshape(n * n, 9)
+        prod_trans = (np.einsum("aij,bj->abi", rot, trans) + trans[:, None, :]).reshape(n * n, 3)
+        prod_mix = (
+            eps[:, None, None] * mix[None, :, :] + np.einsum("ai,bij->abj", mix, rot)
+        ).reshape(n * n, 3)
+        prod_tau = (
+            eps[:, None] * tau[None, :] + tau[:, None] + np.einsum("ai,bi->ab", mix, trans)
+        ).ravel()
+        product = np.column_stack(
+            [
+                prod_rot,
+                np.round(np.mod(prod_trans, 1.0) * _UNIT).astype(np.int64) % _UNIT,
+                np.outer(eps, eps).ravel(),
+                np.round(np.mod(prod_tau, 1.0) * _UNIT).astype(np.int64) % _UNIT,
+                np.outer(theta, theta).ravel(),
+                prod_mix,
+            ]
+        ).astype(np.int64)
+        merged = np.unique(np.vstack([table, product]), axis=0)
+        if len(merged) == n:
+            break
+        if len(merged) > _MAX_GROUP_ORDER:
+            raise ValueError(
+                tr("対称操作ごとの x4 の並進が、操作の積と合いません(超空間群になっていません)")
+            )
+        table = merged
+    return [
+        SuperSymOp(
+            SymOp(row[:9].reshape(3, 3).copy(), row[9:12] / _UNIT),
+            int(row[12]),
+            float(row[13] / _UNIT),
+            int(row[14]),
+            (int(row[15]), int(row[16]), int(row[17])),
+        )
+        for row in table
+    ]
+
+
 def _same_x4(a: SuperSymOp, b: SuperSymOp, shift: float = 0.0) -> bool:
     """x4 の並進が(shift だけずらして)1 を法として同じか。"""
     d = (a.tau - b.tau - shift) % 1.0
@@ -290,8 +363,9 @@ def superspace_group(
 ) -> tuple[SpaceGroup, Modulation]:
     """超空間の対称操作の一覧から、基本構造の空間群と `Modulation` を作る。
 
-    操作は全部書く(生成元だけではだめ)。centerings(中心化の並進。magCIF の
-    `_space_group_symop_magn_ssg_centering.algebraic`)があれば operations の各操作と掛け合わせる。
+    操作は生成元だけ書けばよい(全部書いてもよい。操作の積で閉じるまで足す)。centerings(中心化の
+    並進。magCIF の `_space_group_symop_magn_ssg_centering.algebraic`)があれば operations の各操作と
+    掛け合わせる。
     5 つ目の項(時間反転)が 1 つでもあれば磁気の群にする。時間反転と x4 の半周期の並進の組
     'x1,x2,x3,x4+1/2,-1' を含む群は、θ = +1 の操作を残して `time_reversal_shift` を真にする。
     """
@@ -310,23 +384,8 @@ def superspace_group(
             raise ValueError(tr("中心化の並進として解釈できません: {text}", text=text))
     magnetic = any(len(t.split(",")) == 5 for t in texts + center_texts)
     members: dict[object, list[SuperSymOp]] = {}
-    for c in centers or [SuperSymOp(SymOp(np.eye(3, dtype=np.int64), np.zeros(3)), 1, 0.0, 1)]:
-        for p in base:
-            product = SuperSymOp(
-                SymOp(p.op.rot, np.mod(p.op.trans + c.op.trans, 1.0)),
-                p.epsilon,
-                (p.tau + c.tau) % 1.0,
-                p.time_reversal * c.time_reversal,
-                p.mixing,
-            )
-            found = members.setdefault(_op_key(product.op), [])
-            if not any(
-                m.epsilon == product.epsilon
-                and m.time_reversal == product.time_reversal
-                and _same_x4(m, product)
-                for m in found
-            ):
-                found.append(product)
+    for product in _close_group([*base, *centers]):
+        members.setdefault(_op_key(product.op), []).append(product)
     counts = {len(v) for v in members.values()}
     paired = counts == {2} and all(
         a.epsilon == b.epsilon and a.time_reversal == -b.time_reversal and _same_x4(a, b, 0.5)
