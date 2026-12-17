@@ -386,6 +386,24 @@ class SpaceGroup:
         """全操作の時間反転 (N,)。磁気空間群でなければ全部 +1。"""
         return np.array([op.time_reversal for op in self._ops], dtype=np.int64)
 
+    @cached_property
+    def polar_axes(self) -> tuple[int, ...]:
+        """原点が対称性で決まらない軸(0 = a、1 = b、2 = c)。
+
+        全部の操作の回転部分が軸の向きを変えない(R e_i = e_i)とき、全部の原子をその軸に沿って
+        同じだけずらしても同じ構造になる(極性の空間群。P1 は 3 軸とも、Pm は鏡映面内の 2 軸、
+        P2₁ は b 軸、P6₃mc・P4mm・R3c(六方軸)は c 軸)。その軸の座標は原子どうしの差だけが
+        決まるので、精密化ではどれか 1 つを固定する。
+
+        軸に沿わない極性の向き(菱面体軸で書いた R3 の [111])は含めない。
+        出典: International Tables for Crystallography A (2016) 1.6.2 節(極性の点群)、
+        8 章の各空間群の "origin" の記述。
+        """
+        eye = np.eye(3, dtype=np.int64)
+        return tuple(
+            i for i in range(3) if all(np.array_equal(op.rot[:, i], eye[:, i]) for op in self._ops)
+        )
+
     @property
     def has_time_reversal(self) -> bool:
         """時間反転を伴う操作(θ = −1)があるか。"""

@@ -2841,13 +2841,13 @@ class Project:
                     )
             for group in fit.degenerate:
                 if all(n in free_names for n in group):
-                    notes.append(
-                        tr(
-                            "{names} はこのデータでは組み合わせでしか決まりません"
-                            "(最小二乗の行列が特異)。どれか 1 つを固定してください。",
-                            names=", ".join(group),
-                        )
+                    text = tr(
+                        "{names} はこのデータでは組み合わせでしか決まりません"
+                        "(最小二乗の行列が特異)。どれか 1 つを固定してください。",
+                        names=", ".join(group),
                     )
+                    hint = self._polar_origin_hint(group)
+                    notes.append(f"{text} {hint}" if hint else text)
         from kaisetsu.refine.width_check import width_violations
 
         for v in width_violations(self):
@@ -2957,6 +2957,26 @@ class Project:
             ),
             volume=np.array([st.lattice.volume for st in structures], dtype=np.float64),
             radius=np.array([r * 1.0e-4 for r in radii], dtype=np.float64),
+        )
+
+    def _polar_origin_hint(self, names: Sequence[str]) -> str:
+        """組み合わせでしか決まらない変数が、極性の空間群の原点方向の座標なら、その説明。違えば空。"""
+        parts = [n.split(":") for n in names]
+        if len(parts) < 2 or any(len(p) != 3 or p[2] not in ("x", "y", "z") for p in parts):
+            return ""
+        phase, tag = parts[0][0], parts[0][2]
+        if any(p[0] != phase or p[2] != tag for p in parts) or phase not in self.phases:
+            return ""
+        axis = "xyz".index(tag)
+        if axis not in self.phases[phase].structure.spacegroup.polar_axes:
+            return ""
+        return tr(
+            "相 {phase} は {axis} 軸の向きの原点が対称性で決まらない空間群(極性)なので、"
+            "その向きの座標は原子どうしの差しか決まりません。"
+            "いちばん重い原子の {tag} を固定するのがふつうです(標準の手順は自動で固定します)。",
+            phase=phase,
+            axis="abc"[axis],
+            tag=tag,
         )
 
     def _linear_dependence(
