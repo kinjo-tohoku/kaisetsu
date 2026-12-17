@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-
 import numpy as np
-import pytest
 
 from kaisetsu.api import (
     AtomSite,
@@ -20,17 +17,6 @@ from kaisetsu.api import (
 )
 from kaisetsu.pattern.instrument import GeometryKind
 from kaisetsu.refine.recipe import standard_recipe
-from kaisetsu.scattering import magnetic as magff
-
-
-@pytest.fixture(autouse=True)
-def _test_ion() -> Iterator[None]:
-    before = dict(magff._TABLE)
-    # テスト用の係数(実在のイオンの値ではない)
-    magff.register_magnetic_form_factor("Mn2+", (0.4, 12.0, 0.6, 5.0, 0.0, 0.0, 0.0))
-    yield
-    magff._TABLE.clear()
-    magff._TABLE.update(before)
 
 
 def _structure(a: float, moment: float, z_oxygen: float) -> Structure:

@@ -118,6 +118,7 @@ RietveldProgram/
 | CIF・空間群・異常分散 | gemmi | MPL-2.0 | `read_small_structure`, `SpaceGroup.operations()`, `cromer_liberman(z, energy)` を実機確認済み |
 | 対称性(補助) | spglib | BSD-3 | 対称性検出・標準化が必要になった場合 |
 | 原子散乱因子 f0 | 自前テーブル | - | Waasmaier-Kirfel (1995) / Cromer-Mann 係数を BSD 系ソース(cctbx 等)から出典明記で取り込む。gemmi 0.7.5 の Python API には IT92 テーブルが露出していないため |
+| 磁気形状因子 | 自前テーブル | - | Brown の ⟨j0⟩・⟨j2⟩ の係数(International Tables C 4.4.5)を、periodictable(パブリックドメイン)の表から出典明記で取り込む(`tools/gen_magnetic_form_factors.py`)。GSAS-II の表はライセンスの都合で使わない |
 | 中性子散乱長 | 自前テーブル | - | Sears (1992) 表を取り込む(periodictable(BSD/PD)からの転載も可) |
 | GUI | PySide6 | LGPL-3 | 動的リンクなので商用利用可。必要なら商用ライセンスもある |
 | 高速プロット | pyqtgraph | MIT | 数万点のパターン描画・ズーム |
@@ -235,7 +236,9 @@ Python: `requires-python >= 3.12`。ローカル開発は 3.14(全依存が解�
   よくある磁性イオンを選び、希土類の g はフント則の値。GUI は「データ → 磁気形状因子の設定」)。
   軸が直交する 4 ケースで GSAS-II の磁気 F² と丸めの範囲で一致。斜交軸は GSAS-II 5.7.4 の値が手計算と
   合わないので、手計算のテストで確かめた。記録: `docs/validation/magnetic_structure.md`。
-  未実装: 磁気形状因子の係数の表の同梱、伝播ベクトルでの記述、非整合の構造、磁気構造の候補の生成、
+  磁気形状因子の係数の表(Brown、97 イオン)は `scattering/tables/brown_magnetic.py`
+  (`tools/gen_magnetic_form_factors.py` で periodictable から生成。GSAS-II が使った値と 1.4 × 10⁻³ 以内)。
+  未実装: 5d(Ir、Os)の係数、伝播ベクトルでの記述、非整合の構造、磁気構造の候補の生成、
   既知の磁気構造の実データでの確認。
 - 微細構造: 歪みの異方性(Stephens 型)は実装済み(`profile/stephens.py`、ラウエ群の拘束は射影で自動)。
   結晶子サイズの一軸異方性も実装済み(`PhaseContribution.size_axis` / `size_axial_um`、
@@ -354,7 +357,7 @@ Phase 0〜6 は完了(進捗表参照)。この先の優先順位:
 1. 身内 2〜3 名での試用と、つまずいた点の修正(入門ガイドの改訂)。研究室の回折装置のファイルを 1 つ受け取って
    リーダーを確認する(Bruker RAW4.00 は合成テストのみ)。
 2. TOF 中性子は実装済み(吸収・消衰・複数バンク・GSAS-II との精密化比較も)。磁気構造は第 1 段階を実装
-   (5 節 Phase 7 以降)。残りは磁気形状因子の係数の表と、既知の磁気構造の実データでの確認。
+   (5 節 Phase 7 以降)。残りは既知の磁気構造の実データでの確認。
 3. Dysnomia との MEM の数値比較(例題データが要る)。結晶子サイズの楕円体モデル。
 4. 説明文・ダイアログ本文の英語化(主要メニューは `--lang en` で済んでいる)。GitHub に push 済み。Release は
    `v0.1.0`(2026-10-12)、`v0.1.1`(2026-10-13: Type0m、opXRD、Le Bail 分配の修正、発散ガード)、

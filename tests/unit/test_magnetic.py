@@ -47,6 +47,7 @@ from kaisetsu.scattering.magnetic import (
 from kaisetsu.scattering.magnetic import (
     MagneticFormFactor,
     default_lande_g,
+    known_magnetic_ions,
     magnetic_form_factor,
     magnetic_ions_of,
     register_magnetic_form_factor,
@@ -335,8 +336,52 @@ def test_form_factor() -> None:
     np.testing.assert_allclose(ratio, magnetic_form_factor(TEST_ION).value(s_hkl) ** 2)
 
 
+def test_bundled_table_of_form_factors() -> None:
+    """同梱の表(Brown, International Tables C 4.4.5)。"""
+    ions = known_magnetic_ions()
+    assert len(ions) == 97 + 2  # 表の 97 イオン + このファイルの fixture が足した 2 つ
+    # 取り込んだ係数が変わっていないこと(Mn2+ と Fe3+ の ⟨j0⟩)
+    assert magnetic_form_factor("Mn2+").j0 == (
+        0.422,
+        17.684,
+        0.5948,
+        6.005,
+        0.0043,
+        -0.609,
+        -0.0219,
+    )
+    assert magnetic_form_factor("Fe3+").j0 == (
+        0.3972, 13.2442, 0.6295, 4.9034, -0.0314, 0.3496, 0.0044,
+    )  # fmt: skip
+    s = np.linspace(0.0, 0.5, 51)
+    for ion in ions:
+        if ion in (TEST_ION, "Flat"):
+            continue
+        ff = magnetic_form_factor(ion)
+        g = default_lande_g(ion)
+        f = ff.value(s, g)
+        assert f[0] == pytest.approx(1.0, abs=0.01), ion  # s = 0 で 1
+        # f⁵(Sm3+、Pu3+ など)はスピンと軌道のモーメントが打ち消し合うので、途中で増えて 1 を超える
+        if abs(g - 2 / 7) > 1e-9:
+            # 4d の中性の原子は動径関数の節のため、s = 0.5 Å⁻¹ あたりでわずかに負になる
+            assert -0.05 < f[-1] < 1.0, ion
+            assert np.all(np.diff(f) < 2e-3), ion
+        assert (ff.j2 is None) == (ion in ("Ce3+", "Pr3+")), ion
+    # 元素記号だけのときに選ぶイオン
+    usual = {"Mn": "Mn2+", "Fe": "Fe3+", "Co": "Co2+", "Ni": "Ni2+", "Cu": "Cu2+", "Cr": "Cr3+"}
+    usual |= {"Ce": "Ce3+", "Nd": "Nd3+", "Eu": "Eu2+", "Gd": "Gd3+", "Ho": "Ho3+", "U": "U4+"}
+    usual |= {"Ru": "Ru1+", "Y": "Y0", "Ir": None, "O": None, "Zn": None}
+    assert {el: resolve_magnetic_ion(el) for el in usual} == usual
+    assert resolve_magnetic_ion("Ru4+") == "Ru1+"  # 4d は中性と 1 価だけ: いちばん近い価数
+    assert magnetic_ions_of("Mn") == ("Mn0", "Mn1+", "Mn2+", "Mn3+", "Mn4+")
+    # 希土類の双極子近似: Ho3+ は軌道の寄与で ⟨j0⟩ だけより広がりが小さい(減り方が遅い)
+    ho = magnetic_form_factor("Ho3+")
+    assert ho.value(0.3, default_lande_g("Ho3+")) > ho.value(0.3, 2.0) + 0.05
+
+
 def test_ion_without_valence_resolves_to_a_usual_ion() -> None:
-    for name in ("Mn0", "Mn2+", "Mn3+", "Mn4+", "Fe2+", "Fe3+", "Cu0", "Ho3+"):
+    magff._TABLE.clear()  # 選び方の規則だけを見る(fixture があとで表を戻す)
+    for name in ("Mn0", "Mn2+", "Mn3+", "Mn4+", "Fe2+", "Fe3+", "Cu0", "Ho3+", TEST_ION):
         register_magnetic_form_factor(name, TEST_J0)
     assert magnetic_ions_of("Mn") == ("Mn0", "Mn2+", "Mn3+", "Mn4+")
     expected = {
@@ -372,6 +417,8 @@ def test_default_lande_g_follows_hunds_rules_for_rare_earths() -> None:
         "Eu3+": 2.0, "Sm2+": 2.0,  # 4f⁶ は J = 0(g が決まらない)
         "La3+": 2.0, "Lu3+": 2.0, "Yb2+": 2.0, "Ce4+": 2.0,  # 4f⁰ と 4f¹⁴
         "Ho0": 5 / 4, "Gd0": 2.0, "Eu0": 2.0, "Yb0": 2.0,  # 金属: Eu と Yb は 2 価、ほかは 3 価
+        "U4+": 4 / 5, "U3+": 8 / 11, "Np3+": 3 / 5, "Pu3+": 2 / 7,  # アクチノイド(5f² 〜 5f⁵)
+        "Am3+": 2.0, "Am2+": 2.0, "U0": 2.0, "U6+": 2.0,  # 5f⁶ は J = 0、5f⁷、金属、5f⁰
         "Mn2+": 2.0, "Fe3+": 2.0, "Fe0": 2.0, "Ho": 2.0, "Ho1+": 2.0, TEST_ION: 2.0,
     }  # fmt: skip
     for ion, g in table.items():
@@ -447,10 +494,10 @@ def test_magcif_round_trip(tmp_path: Path) -> None:
             assert any(f"磁気形状因子は {ion} のものを使います" in t for t in told)
         assert any("ランデの g 因子を 1.2500" in t for t in told) == (symbol == "Ho")
     # 係数の無い元素: 読み込めるが、計算できないことを知らせる
-    (tmp_path / "co.mcif").write_text(old.replace("Mn Mn 0 0 0", "Mn Co 0 0 0") + "\n", "utf-8")
+    (tmp_path / "ir.mcif").write_text(old.replace("Mn Mn 0 0 0", "Mn Ir 0 0 0") + "\n", "utf-8")
     told = []
-    assert Structure.from_cif(str(tmp_path / "co.mcif"), warnings=told).is_magnetic
-    assert any("Co の磁気形状因子の係数がありません" in t for t in told)
+    assert Structure.from_cif(str(tmp_path / "ir.mcif"), warnings=told).is_magnetic
+    assert any("Ir の磁気形状因子の係数がありません" in t for t in told)
     # 全部の原子をモーメント 0 で並べるファイル: 磁気形状因子の無い元素の 0 は非磁性
     with_oxygen = old.replace("Mn Mn 0 0 0", "Mn Mn 0 0 0\nO1 O 0.3 0.2 0.1") + "\nO1 0 0 0"
     (tmp_path / "zeros.mcif").write_text(with_oxygen + "\n", encoding="utf-8")
