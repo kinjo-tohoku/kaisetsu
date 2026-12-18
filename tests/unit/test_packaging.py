@@ -182,10 +182,13 @@ def test_build_scripts_sync_without_dev_groups() -> None:
     release = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert sync in release
     assert "--draft" in release and "--draft=false" in release
-    # Release の前に速いテストを走らせる(組に分けて同時に。tools/pytest_shards.py)
-    assert 'tools/pytest_shards.py -- -q -m "not slow"' in release
+    # Release の前に速いテストを走らせる(組に分けて同時に。tools/pytest_shards.py)。
+    # 止まったまま終わらないときに打ち切れるよう、時間切れを付ける
+    assert 'tools/pytest_shards.py --timeout 20 -- -q -m "not slow"' in release
+    assert "timeout-minutes:" in release
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert sync in ci
+    assert ci.count("tools/pytest_shards.py --timeout ") == 2
 
 
 def test_iss_does_not_delete_whole_app_dir() -> None:
