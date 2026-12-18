@@ -15,6 +15,7 @@ jobs:
   test:
     name: ${{ matrix.os }} / Python ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -56,19 +57,22 @@ jobs:
           uv run ruff format --check .
           uv run mypy
 
-      # テストは組に分けて同時に走らせる(tools/pytest_shards.py。組の数は CPU の数、最大 4)
+      # テストは組に分けて同時に走らせる(tools/pytest_shards.py。組の数は CPU の数、最大 4)。
+      # 止まったまま終わらないときは --timeout の分数で打ち切り、止まった組の出力を出す
+      # (ふだんは高速が 3 分、全部が 12 分ほど)
       - name: pytest(高速)
         if: ${{ !matrix.full }}
-        run: uv run python tools/pytest_shards.py -- -m "not slow" -q
+        run: uv run python tools/pytest_shards.py --timeout 20 -- -m "not slow" -q
 
       - name: pytest(全部)
         if: ${{ matrix.full }}
-        run: uv run python tools/pytest_shards.py -- -q
+        run: uv run python tools/pytest_shards.py --timeout 40 -- -q
 
   # テストと同時に走らせる(以前はテストのあとに走らせていて、その分だけ全体が長かった)
   build-check:
     name: Windows 配布物のビルド確認
     runs-on: windows-latest
+    timeout-minutes: 45
     env:
       PYTHONUTF8: "1"
     steps:
