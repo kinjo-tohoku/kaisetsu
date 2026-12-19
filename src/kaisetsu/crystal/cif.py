@@ -754,36 +754,141 @@ def _harmonic_numbers(block: gemmi.cif.Block, q: FloatArray) -> dict[str, int]:
     return out
 
 
-def _fourier_table(
-    block: gemmi.cif.Block, prefix: str, harmonics: dict[str, int], notes: _Notes, what: str
-) -> dict[str, tuple[FloatArray, FloatArray]]:
-    """サイトの変調の表(ラベル、軸 x/y/z、波数の番号、余弦と正弦の係数)を読む。
+def _first_tag(block: gemmi.cif.Block, tags: tuple[str, ...]) -> str:
+    """候補のうち、ブロックにある最初のタグ。どれも無ければ最初の候補(探しても見つからない)。"""
+    for tag in tags:
+        if len(block.find_values(tag)):
+            return tag
+    return tags[0]
 
-    戻り値はラベル → (余弦 (N, 3), 正弦 (N, 3))。変調は Σ_n [cos の係数 cos(2π n x4) +
-    sin の係数 sin(2π n x4)]、x4 = q·r(msCIF / magCIF の約束)。
+
+def _table_cells(table: gemmi.cif.Table) -> list[list[str]]:
+    """表の行を、引用符を外した文字列の並びにする。その表に無い列(省略可で探した列)は空文字。"""
+    present = [table.has_column(i) for i in range(table.width())]
+    return [[row.str(i) if here else "" for i, here in enumerate(present)] for row in table]
+
+
+def _id_list(ids: list[str], limit: int = 5) -> str:
+    """知らせに並べる ID(同じものは 1 回、多ければ先頭だけ)。"""
+    unique = list(dict.fromkeys(ids))
+    return ", ".join(unique[:limit]) + (", …" if len(unique) > limit else "")
+
+
+def _fourier_rows(
+    block: gemmi.cif.Block, prefix: str, notes: _Notes, what: str
+) -> list[tuple[str, str, str, str, str]] | None:
+    """サイトの変調の表の行(ラベル、軸、波数の番号、余弦、正弦)を、項と係数を対応づけて返す。
+
+    msCIF / magCIF では、変調の項(…_Fourier: ラベル、軸、波数の番号)と係数(…_Fourier_param:
+    余弦、正弦)は別のカテゴリーで、係数の …_Fourier_param_id は項の …_Fourier_id と一致させる
+    決まり(msCIF の辞書の _atom_site_displace_Fourier_param_id。International Tables for
+    Crystallography G, 4.3 章)。ファイルの書き方は 2 つある。
+
+    - 項と係数を 1 つの loop_ に並べる: 同じ行がそのまま対応する(ID は無くてもよい)。
+    - 2 つの loop_ に分ける: ID で対応づける。行の順は意味を持たないので、行の数が同じでも
+      行の順では対応づけない。
+
+    対応が決まらないとき(分けてあるのに ID が無い、ID が重複している、片方の表にしか無い、
+    同じ行の 2 つの ID が違う)は、その表を全部読まずに知らせる。一部だけ読むと、ファイルのモデル
+    とも変調なしとも違うものになるため。表が無ければ空のリスト、読まなかったときは None。
     """
 
-    def column(item: str, param: bool = False) -> list[str]:
+    def tag(item: str, param: bool = False) -> str:
         head = f"{prefix}_param" if param else prefix
-        return _first_values(block, (f"{head}.{item}", f"{head}_{item}"))
+        return _first_tag(block, (f"{head}.{item}", f"{head}_{item}"))
 
-    labels = column("atom_site_label")
-    if not labels:
-        return {}
-    axes, seqs = column("axis"), column("wave_vector_seq_id")
-    cos, sin = column("cos", param=True), column("sin", param=True)
-    if not (len(axes) == len(seqs) == len(cos) == len(sin) == len(labels)):
+    label_tag = tag("atom_site_label")
+    if not len(block.find_values(label_tag)):
+        return []
+    term_tags = [label_tag, tag("axis"), tag("wave_vector_seq_id")]
+    param_tags = [tag("cos", param=True), tag("sin", param=True)]
+    # "?" を付けたタグは、同じ表にあれば列になり、無くても表は見つかる(gemmi の Block.find)
+    term_id, param_id = "?" + tag("id"), "?" + tag("id", param=True)
+
+    def refuse_ids(problems: list[str]) -> None:
         notes.warn(
             tr(
-                "{what}の表は、余弦と正弦の係数(…_param_cos、…_param_sin)が同じ表に並んだもの"
-                "だけ読めます。このファイルの{what}は読みませんでした",
+                "{what}の表で、ラベル・軸・波数の番号と係数を結ぶ ID(…Fourier_id と "
+                "…Fourier_param_id)が合いません({problems})。このファイルの{what}は"
+                "読みませんでした",
+                what=what,
+                problems="; ".join(problems),
+            )
+        )
+
+    # Block.find は、全部のタグが同じ loop_ にあるとき(1 行だけなら loop_ なしで並んでいるとき)
+    # だけ表を返す。列の長さが同じでも、別の loop_ なら空の表になる
+    one = block.find([*term_tags, *param_tags, term_id, param_id])
+    if len(one):
+        cells = _table_cells(one)
+        if one.has_column(5) and one.has_column(6):
+            clash = [f"{r[5]} / {r[6]}" for r in cells if r[5].strip() != r[6].strip()]
+            if clash:
+                refuse_ids([tr("同じ行の 2 つの ID が違う: {ids}", ids=_id_list(clash))])
+                return None
+        return [(r[0], r[1], r[2], r[3], r[4]) for r in cells]
+
+    terms = block.find([*term_tags, term_id])
+    params = block.find([*param_tags, param_id])
+    if not len(terms) or not len(params):
+        notes.warn(
+            tr(
+                "{what}の表は、ラベル・軸・波数の番号と、余弦と正弦の係数(…_param_cos、"
+                "…_param_sin)がそろったものだけ読めます。このファイルの{what}は読みませんでした",
                 what=what,
             )
         )
-        return {}
+        return None
+    if not (terms.has_column(3) and params.has_column(2)):
+        notes.warn(
+            tr(
+                "{what}の係数が、ラベル・軸・波数の番号とは別の表(loop_)に書かれていますが、"
+                "2 つの表の行を結ぶ ID(…Fourier_id と …Fourier_param_id)がありません。"
+                "行の順では対応を決められないので、このファイルの{what}は読みませんでした",
+                what=what,
+            )
+        )
+        return None
+    term_cells, param_cells = _table_cells(terms), _table_cells(params)
+    term_ids = [r[3].strip() for r in term_cells]
+    param_ids = [r[2].strip() for r in param_cells]
+    problems: list[str] = []
+    if "" in term_ids or "" in param_ids:
+        problems.append(tr("ID が空の行がある"))
+    repeated = [i for ids in (term_ids, param_ids) for i, n in Counter(ids).items() if i and n > 1]
+    if repeated:
+        problems.append(tr("同じ ID が 2 回以上ある: {ids}", ids=_id_list(repeated)))
+    term_set, param_set = set(term_ids), set(param_ids)
+    no_param = [i for i in term_ids if i and i not in param_set]
+    if no_param:
+        problems.append(tr("係数の表に無い ID: {ids}", ids=_id_list(no_param)))
+    no_term = [i for i in param_ids if i and i not in term_set]
+    if no_term:
+        problems.append(tr("係数の表にだけある ID: {ids}", ids=_id_list(no_term)))
+    if problems:
+        refuse_ids(problems)
+        return None
+    coefficients = {key: (r[0], r[1]) for key, r in zip(param_ids, param_cells, strict=True)}
+    return [
+        (r[0], r[1], r[2], *coefficients[key]) for key, r in zip(term_ids, term_cells, strict=True)
+    ]
+
+
+def _fourier_table(
+    block: gemmi.cif.Block, prefix: str, harmonics: dict[str, int], notes: _Notes, what: str
+) -> dict[str, tuple[FloatArray, FloatArray]] | None:
+    """サイトの変調の表(ラベル、軸 x/y/z、波数の番号、余弦と正弦の係数)を読む。
+
+    戻り値はラベル → (余弦 (N, 3), 正弦 (N, 3))。変調は Σ_n [cos の係数 cos(2π n x4) +
+    sin の係数 sin(2π n x4)]、x4 = q·r(msCIF / magCIF の約束)。項と係数の対応は
+    `_fourier_rows`。表はあるが対応が決まらず読まなかったときは None。
+    """
+    table = _fourier_rows(block, prefix, notes, what)
+    if table is None:
+        return None
     rows: dict[str, dict[int, tuple[FloatArray, FloatArray]]] = {}
     skipped = False
-    for label, axis, seq, c_text, s_text in zip(labels, axes, seqs, cos, sin, strict=True):
+    for label, axis, seq, c_text, s_text in table:
         k = "xyz".find(axis.strip().lower())
         n = harmonics.get(seq.strip()) if harmonics else _as_int(seq)
         if k < 0 or len(axis.strip()) != 1 or n is None or n < 1:
@@ -819,8 +924,11 @@ def _read_modulation_waves(
     """サイトの変位の変調とモーメントの変調(Fourier 係数)を読んでサイトに入れる。"""
     harmonics = _harmonic_numbers(block, modulation.q)
     by_label = {s.label: s for s in sites}
-    displace = _fourier_table(block, _DISPLACE_FOURIER, harmonics, notes, tr("位置の変調"))
-    moment = _fourier_table(block, _MOMENT_FOURIER, harmonics, notes, tr("モーメントの変調"))
+    read_displace = _fourier_table(block, _DISPLACE_FOURIER, harmonics, notes, tr("位置の変調"))
+    read_moment = _fourier_table(block, _MOMENT_FOURIER, harmonics, notes, tr("モーメントの変調"))
+    # None は「表はあるが読まなかった」(理由は知らせてある)
+    refused = read_displace is None or read_moment is None
+    displace, moment = read_displace or {}, read_moment or {}
     newly_magnetic: list[AtomSite] = []
     for table, magnetic in ((displace, False), (moment, True)):
         for label, (c_all, s_all) in table.items():
@@ -843,7 +951,7 @@ def _read_modulation_waves(
     modulation.max_order = max(
         1, max((len(c) for c, _ in [*displace.values(), *moment.values()]), default=1)
     )
-    if not displace and not moment:
+    if not displace and not moment and not refused:
         notes.warn(
             tr("変調ベクトルと超空間の対称操作はありますが、変調の表(Fourier 係数)がありません")
         )

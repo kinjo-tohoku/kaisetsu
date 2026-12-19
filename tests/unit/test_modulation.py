@@ -676,6 +676,294 @@ def test_cif_reads_older_tag_spellings_and_wave_vector_table(tmp_path: Path) -> 
     assert any("Mn2+" in n for n in notes)
 
 
+#: 位置の変調の項(ラベル、軸、波数の番号)と係数(余弦、正弦)の表を後ろに付けて使う、対称操作が
+#: 恒等操作だけの msCIF。項は Nb1 の z と Te1 の x
+TERMS_AND_COEFFICIENTS_HEAD = """data_test
+_cell_length_a 4.2
+_cell_length_b 5.1
+_cell_length_c 6.3
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+_cell_modulation_dimension 1
+_space_group_ssg_name 'P1(00g)'
+loop_
+_cell_wave_vector_seq_id
+_cell_wave_vector_x
+_cell_wave_vector_y
+_cell_wave_vector_z
+1 0 0 0.283
+loop_
+_space_group_symop_ssg_id
+_space_group_symop_ssg_operation_algebraic
+1 'x1,x2,x3,x4'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+_atom_site_occupancy
+_atom_site_U_iso_or_equiv
+Nb1 Nb 0.1 0.2 0.3 1 0.005
+Te1 Te 0.4 0.1 0.2 1 0.006
+loop_
+_atom_site_Fourier_wave_vector_seq_id
+_atom_site_Fourier_wave_vector_x
+_atom_site_Fourier_wave_vector_y
+_atom_site_Fourier_wave_vector_z
+1 0 0 0.283
+"""
+TERM_LOOP = """loop_
+_atom_site_displace_Fourier_id
+_atom_site_displace_Fourier_atom_site_label
+_atom_site_displace_Fourier_axis
+_atom_site_displace_Fourier_wave_vector_seq_id
+"""
+COEFFICIENT_LOOP = """loop_
+_atom_site_displace_Fourier_param_id
+_atom_site_displace_Fourier_param_cos
+_atom_site_displace_Fourier_param_sin
+"""
+
+
+def _terms_and_coefficients_structure() -> Structure:
+    """TERMS_AND_COEFFICIENTS_HEAD に Nb1 z (0, 0.039)、Te1 x (−0.013, 0) を付けたのと同じ構造。"""
+    sg, mod = superspace_group(["x1,x2,x3,x4"], [0.0, 0.0, 0.283], name="P1(00g)")
+    return Structure(
+        Lattice.from_parameters([4.2, 5.1, 6.3, 90, 90, 90]),
+        sg,
+        [
+            AtomSite(
+                "Nb1",
+                "Nb",
+                [0.1, 0.2, 0.3],
+                u_iso=0.005,
+                displacement_cos=[[0.0, 0.0, 0.0]],
+                displacement_sin=[[0.0, 0.0, 0.039]],
+            ),
+            AtomSite(
+                "Te1",
+                "Te",
+                [0.4, 0.1, 0.2],
+                u_iso=0.006,
+                displacement_cos=[[-0.013, 0.0, 0.0]],
+                displacement_sin=[[0.0, 0.0, 0.0]],
+            ),
+        ],
+        modulation=mod,
+    )
+
+
+def _assert_terms_and_coefficients(st: Structure) -> None:
+    """係数が Nb1 の z (0, 0.039)、Te1 の x (−0.013, 0) で、|F|² が手で組んだ構造と同じ。"""
+    nb, te = st.site("Nb1"), st.site("Te1")
+    assert nb.displacement_cos is not None and nb.displacement_sin is not None
+    assert te.displacement_cos is not None and te.displacement_sin is not None
+    np.testing.assert_array_equal(nb.displacement_cos, [[0.0, 0.0, 0.0]])
+    np.testing.assert_array_equal(nb.displacement_sin, [[0.0, 0.0, 0.039]])
+    np.testing.assert_array_equal(te.displacement_cos, [[-0.013, 0.0, 0.0]])
+    np.testing.assert_array_equal(te.displacement_sin, [[0.0, 0.0, 0.0]])
+    rad = Radiation.xray(1.5406)
+    # 衛星反射 (0 0 1) + q。係数を行の順で入れ違えると 3.82258656 になる
+    one = modulated_powder_f2(st, np.array([[0, 0, 1]]), np.array([1]), rad)
+    assert one[0] == pytest.approx(33.65415375, rel=1e-8)
+    expected = _terms_and_coefficients_structure()
+    refl = generate_modulated_reflections(expected, 1.0)
+    assert refl.satellite is not None and np.any(refl.satellite != 0)
+    f2 = modulated_powder_f2(st, refl.hkl, refl.satellite, rad)
+    f2_expected = modulated_powder_f2(expected, refl.hkl, refl.satellite, rad)
+    np.testing.assert_allclose(f2, f2_expected, rtol=1e-12, atol=1e-12 * f2_expected.max())
+
+
+@pytest.mark.parametrize(
+    "terms", ["a Nb1 z 1\nb Te1 x 1\n", "b Te1 x 1\na Nb1 z 1\n"], ids=["terms a b", "terms b a"]
+)
+@pytest.mark.parametrize(
+    "coefficients",
+    ["a 0 0.039\nb -0.013 0\n", "b -0.013 0\na 0 0.039\n"],
+    ids=["coefficients a b", "coefficients b a"],
+)
+def test_cif_matches_coefficients_to_terms_by_id(
+    terms: str, coefficients: str, tmp_path: Path
+) -> None:
+    """項と係数が別の loop_ にあるときは ID で対応づける。どちらの表の行の順も結果を変えない。"""
+    path = tmp_path / "split.cif"
+    path.write_text(
+        TERMS_AND_COEFFICIENTS_HEAD + TERM_LOOP + terms + COEFFICIENT_LOOP + coefficients,
+        encoding="utf-8",
+    )
+    notes: list[str] = []
+    st = read_structure(path, warnings=notes)
+    assert notes == []
+    assert st.modulation is not None
+    np.testing.assert_allclose(st.modulation.q, [0, 0, 0.283])
+    _assert_terms_and_coefficients(st)
+
+
+def test_cif_matches_moment_coefficients_to_terms_by_id(tmp_path: Path) -> None:
+    """モーメントの変調(magCIF、ドットのタグ)も同じ。ID は引用符の有無によらず同じものとみなす。"""
+    head = OLD_STYLE_MCIF.split("loop_\n_atom_site_moment_Fourier_atom_site_label")[0]
+    assert "_atom_site_moment_Fourier" not in head
+    path = tmp_path / "split.mcif"
+    path.write_text(
+        head
+        + """loop_
+_atom_site_moment_Fourier.id
+_atom_site_moment_Fourier.atom_site_label
+_atom_site_moment_Fourier.axis
+_atom_site_moment_Fourier.wave_vector_seq_id
+m1 Mn1 x 2
+m2 Mn1 y 2
+'m 3' Mn1 z 2
+m4 Mn1 z 1
+loop_
+_atom_site_moment_Fourier_param.id
+_atom_site_moment_Fourier_param.cos
+_atom_site_moment_Fourier_param.sin
+m4 0.2 0.1
+"m 3" 0.5 0.0
+'m1' 1.5(1) 0.0
+m2 0.0 2.0(1)
+""",
+        encoding="utf-8",
+    )
+    notes: list[str] = []
+    st = read_structure(path, warnings=notes)
+    mn = st.site("Mn1")
+    assert mn.moment_cos is not None and mn.moment_sin is not None
+    # OLD_STYLE_MCIF(1 つの loop_)と同じ値
+    np.testing.assert_allclose(mn.moment_cos, [[1.5, 0.0, 0.5], [0, 0, 0], [0, 0, 0.2]])
+    np.testing.assert_allclose(mn.moment_sin, [[0.0, 2.0, 0.0], [0, 0, 0], [0, 0, 0.1]])
+    assert not any("ID" in n for n in notes)
+
+
+NO_ID_TERM_LOOP = TERM_LOOP.replace("_atom_site_displace_Fourier_id\n", "")
+NO_ID_COEFFICIENT_LOOP = COEFFICIENT_LOOP.replace("_atom_site_displace_Fourier_param_id\n", "")
+ONE_LOOP_WITH_BOTH_IDS = TERM_LOOP + COEFFICIENT_LOOP.replace("loop_\n", "")
+
+
+#: 項の表(ID が a, b)と、ID の列がある係数の表の見出し
+TERMS_A_B = TERM_LOOP + "a Nb1 z 1\nb Te1 x 1\n"
+NO_ID_LINK = "ID(…Fourier_id と …Fourier_param_id)がありません"
+
+
+@pytest.mark.parametrize(
+    ("tables", "reason"),
+    [
+        pytest.param(
+            TERMS_A_B + COEFFICIENT_LOOP + "a 0 0.039\na -0.013 0\n",
+            "2 回以上ある: a",
+            id="coefficient id twice",
+        ),
+        pytest.param(
+            TERM_LOOP + "a Nb1 z 1\na Te1 x 1\n" + COEFFICIENT_LOOP + "a 0 0.039\nb -0.013 0\n",
+            "2 回以上ある: a",
+            id="term id twice",
+        ),
+        pytest.param(
+            TERMS_A_B + COEFFICIENT_LOOP + "a 0 0.039\n",
+            "係数の表に無い ID: b",
+            id="term without coefficient",
+        ),
+        pytest.param(
+            TERMS_A_B + COEFFICIENT_LOOP + "a 0 0.039\nb -0.013 0\nc 0.01 0\n",
+            "係数の表にだけある ID: c",
+            id="coefficient without term",
+        ),
+        pytest.param(
+            TERMS_A_B + COEFFICIENT_LOOP + "x 0 0.039\ny -0.013 0\n",
+            "係数の表に無い ID: a, b",
+            id="same number of rows but other ids",
+        ),
+        pytest.param(
+            TERMS_A_B + COEFFICIENT_LOOP + "a 0 0.039\n? -0.013 0\n",
+            "ID が空の行がある",
+            id="empty id",
+        ),
+        pytest.param(
+            TERMS_A_B + NO_ID_COEFFICIENT_LOOP + "0 0.039\n-0.013 0\n",
+            NO_ID_LINK,
+            id="no id column in the coefficient loop",
+        ),
+        pytest.param(
+            NO_ID_TERM_LOOP + "Nb1 z 1\nTe1 x 1\n" + NO_ID_COEFFICIENT_LOOP + "0 0.039\n-0.013 0\n",
+            NO_ID_LINK,
+            id="no id column in either loop",
+        ),
+        pytest.param(
+            ONE_LOOP_WITH_BOTH_IDS + "a Nb1 z 1 b 0 0.039\nb Te1 x 1 a -0.013 0\n",
+            "同じ行の 2 つの ID が違う: a / b, b / a",
+            id="one loop with two different ids in a row",
+        ),
+    ],
+)
+def test_cif_does_not_fall_back_to_row_order_for_broken_ids(
+    tables: str, reason: str, tmp_path: Path
+) -> None:
+    """項と係数の対応が ID で決まらない表は、行の順で読まずに、読まなかったことを知らせる。"""
+    path = tmp_path / "broken.cif"
+    path.write_text(TERMS_AND_COEFFICIENTS_HEAD + tables, encoding="utf-8")
+    notes: list[str] = []
+    st = read_structure(path, warnings=notes)
+    # 基本構造と変調ベクトルは読む。位置の変調は 1 つも入れない
+    assert st.modulation is not None
+    np.testing.assert_allclose(st.modulation.q, [0, 0, 0.283])
+    for site in st.sites:
+        assert site.displacement_cos is None and site.displacement_sin is None
+    refused = [n for n in notes if "位置の変調は読みませんでした" in n]
+    assert len(refused) == 1 and reason in refused[0]
+    assert not any("変調の表(Fourier 係数)がありません" in n for n in notes)
+
+
+ONE_LOOP_NO_IDS = NO_ID_TERM_LOOP + NO_ID_COEFFICIENT_LOOP.replace("loop_\n", "")
+#: 項の ID だけがある 1 つの表(このプログラムの書き出しと同じ)
+ONE_LOOP_TERM_ID = TERM_LOOP + NO_ID_COEFFICIENT_LOOP.replace("loop_\n", "")
+
+
+@pytest.mark.parametrize(
+    "tables",
+    [
+        pytest.param(ONE_LOOP_NO_IDS + "Te1 x 1 -0.013 0\nNb1 z 1 0 0.039\n", id="no ids"),
+        pytest.param(ONE_LOOP_TERM_ID + "1 Nb1 z 1 0 0.039\n2 Te1 x 1 -0.013 0\n", id="term id"),
+        pytest.param(
+            ONE_LOOP_WITH_BOTH_IDS + "a Nb1 z 1 a 0 0.039\nb Te1 x 1 b -0.013 0\n", id="both ids"
+        ),
+    ],
+)
+def test_cif_reads_terms_and_coefficients_in_one_loop(tables: str, tmp_path: Path) -> None:
+    """項と係数が 1 つの loop_ に並んだ表は、同じ行をそのまま対応づける(ID は無くてもよい)。"""
+    path = tmp_path / "one.cif"
+    path.write_text(TERMS_AND_COEFFICIENTS_HEAD + tables, encoding="utf-8")
+    notes: list[str] = []
+    st = read_structure(path, warnings=notes)
+    assert notes == []
+    _assert_terms_and_coefficients(st)
+
+
+def test_cif_reads_a_single_term_written_without_a_loop(tmp_path: Path) -> None:
+    """項が 1 つだけで、loop_ を使わずに項目を並べた書き方。"""
+    path = tmp_path / "pairs.cif"
+    path.write_text(
+        TERMS_AND_COEFFICIENTS_HEAD
+        + """_atom_site_displace_Fourier_atom_site_label Nb1
+_atom_site_displace_Fourier_axis z
+_atom_site_displace_Fourier_wave_vector_seq_id 1
+_atom_site_displace_Fourier_param_cos 0
+_atom_site_displace_Fourier_param_sin 0.039
+""",
+        encoding="utf-8",
+    )
+    notes: list[str] = []
+    st = read_structure(path, warnings=notes)
+    assert notes == []
+    nb, te = st.site("Nb1"), st.site("Te1")
+    assert nb.displacement_cos is not None and nb.displacement_sin is not None
+    np.testing.assert_array_equal(nb.displacement_cos, [[0.0, 0.0, 0.0]])
+    np.testing.assert_array_equal(nb.displacement_sin, [[0.0, 0.0, 0.039]])
+    assert te.displacement_cos is None and te.displacement_sin is None
+
+
 CIF_WITHOUT_OPERATIONS = """data_test
 _cell_length_a 4.2
 _cell_length_b 5.1
