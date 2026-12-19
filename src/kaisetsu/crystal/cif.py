@@ -22,6 +22,7 @@ import math
 import re
 from collections import Counter
 from pathlib import Path
+from typing import cast
 
 import gemmi
 import numpy as np
@@ -90,7 +91,8 @@ def read_structure(
     if not path.exists():
         raise FileNotFoundError(tr("CIF ファイルが見つかりません: {path}", path=path))
     skipped: list[tuple[str, str]] = []
-    doc = read_cif_document(path, skipped)
+    remarks: list[str] = []
+    doc = read_cif_document(path, skipped, remarks)
     cif_block = _structure_block(doc) if block is None else doc.find_block(block)
     if skipped and (cif_block is None or len(cif_block.find_values("_atom_site_fract_x")) == 0):
         # 読めたブロックに構造が無い: 飛ばしたブロック(書式の崩れ)が読みたかったもの
@@ -104,8 +106,12 @@ def read_structure(
         )
     if cif_block is None:
         raise ValueError(tr("CIF にブロック {block!r} がありません", block=block))
-    st = gemmi.make_small_structure_from_block(cif_block)
     notes = _Notes(path.name, warnings)
+    for remark in remarks:
+        notes.warn(remark)
+    if _add_missing_labels(cif_block):
+        notes.warn(tr("原子の表にラベル(_atom_site_label)が無いので、元素記号と番号で付けました"))
+    st = gemmi.make_small_structure_from_block(cif_block)
     for name, reason in skipped:
         notes.warn(
             tr(
@@ -186,6 +192,8 @@ def read_structure(
                 )
             )
     _check_multiplicities(spacegroup, lattice, sites, raw.multiplicity, notes)
+    if modulation is None:
+        sites = _merge_duplicated_sites(spacegroup, lattice, sites, notes)
 
     name = cif_block.name
     for tag in ("_pd_phase_name", "_chemical_name_mineral", "_chemical_name_common"):
@@ -206,7 +214,31 @@ def read_structure(
             name = _formula_name(formula)
     structure = Structure(lattice, spacegroup, sites, name=name, modulation=modulation)
     _check_overlapping_images(structure, notes)
+    _check_overlapping_sites(structure, notes)
     return structure
+
+
+def _add_missing_labels(block: gemmi.cif.Block) -> bool:
+    """原子の表に座標はあるがラベルの列が無いとき、ラベルの列を足す(足したら True)。
+
+    ラベルは元素記号と通し番号('In1'、'O2')。元素記号の列も無ければ 'X1' から。gemmi の原子の表の
+    読み込みはラベルの列を前提にしていて、無いと原子が 1 つも読まれない。
+    """
+    if len(block.find_values("_atom_site_label")) or not len(
+        block.find_values("_atom_site_fract_x")
+    ):
+        return False
+    column = block.find_loop("_atom_site_fract_x")
+    loop = column.get_loop() if column else None
+    if loop is None:
+        return False
+    loop.add_columns(["_atom_site_label"], "?", 0)
+    table = block.find(["_atom_site_label", "?_atom_site_type_symbol"])
+    has_symbol = table.has_column(1)
+    for k, row in enumerate(table, start=1):
+        symbol = re.sub(r"[^A-Za-z]", "", row.str(1)) if has_symbol else ""
+        row[0] = f"{symbol or 'X'}{k}"
+    return True
 
 
 class _RawSites:
@@ -338,6 +370,11 @@ def _read_sites(
     sites: list[AtomSite] = []
     for i, s in enumerate(st.sites):
         row = raw.row_for(i, s.label)
+        if not s.label.strip() and all(
+            (row.get(f"fract_{axis}") or "?").strip() in ("?", ".") for axis in "xyz"
+        ):
+            # ラベルも座標も ? の行: 座標が登録されていない(COD の古い登録にある)
+            continue
         species = _species_of(s, has_type_symbol, notes)
         aniso = None
         if s.aniso.nonzero():
@@ -556,8 +593,9 @@ def _rename_duplicate_blocks(text: str) -> str:
     """同じ名前のデータブロックが複数あるとき、2 つ目以降の名前に番号を付ける(global_2 など)。
 
     FullProf が書く CIF は、相が 2 つ以上あると `data_global`(中身は空)を相ごとに繰り返す。gemmi は
-    同じ名前のブロックがあるファイルを読まないので、名前を付け直して読めるようにする。セミコロンで
-    囲んだ文章の中の行は見出しとみなさない。
+    同じ名前のブロックがあるファイルを読まないので、名前を付け直して読めるようにする。見出しの名前に
+    空白や引用符がある書き方(`data_xxx.res in Pbca`、`data_'CIF file for …'`)は、引用符を外して
+    空白を下線にする。セミコロンで囲んだ文章の中の行は見出しとみなさない。
     """
     seen: set[str] = set()
     out: list[str] = []
@@ -569,6 +607,16 @@ def _rename_duplicate_blocks(text: str) -> str:
             m = _DATA_HEADING_RE.match(line)
             if m is not None:
                 name = m.group(2)
+                body = line.rstrip("\r\n")
+                words = body[m.end() :].split()
+                if words and not any(
+                    w.startswith(("_", "#")) or w.lower() == "loop_" for w in words
+                ):
+                    # 見出しの後ろに語が続く: 名前に空白が入っている
+                    name = "_".join([name, *words]).replace("'", "").replace('"', "")
+                    line = m.group(1) + name + line[len(body) :]
+                    m = _DATA_HEADING_RE.match(line)
+                    assert m is not None
                 if name.lower() in seen:
                     k = 2
                     while f"{name}_{k}".lower() in seen:
@@ -657,6 +705,102 @@ def _drop_valueless_items(text: str) -> str:
     return "".join(line for line, k in zip(lines, keep, strict=True) if k)
 
 
+_PAIR_LINE_RE = re.compile(r"^(\s*_\S+\s+)(\S.*?)(\s*)$")
+
+
+def _quote_multiword_values(text: str) -> str:
+    """項目の値が引用符の無い複数の語になっている行を、引用符で囲む。
+
+    `_chemical_name_systematic  catena-(bis(…)-nickel(II) heptahydrate)` のような行。CIF では
+    空白を含む値は引用符で囲むので、gemmi は 2 つ目の語で読むのをやめる。`loop_` の中の行や、
+    同じ行に次の項目がある書き方には触らない。
+    """
+    out: list[str] = []
+    in_text_field = False
+    for line in text.splitlines(keepends=True):
+        if line.startswith(";"):
+            in_text_field = not in_text_field
+        elif not in_text_field:
+            body = line.rstrip("\r\n")
+            m = _PAIR_LINE_RE.match(body)
+            if m is not None:
+                value = re.split(r"\s#", m.group(2), maxsplit=1)[0].rstrip()
+                words = value.split()
+                # 引用符で始まる値、注釈だけ(値は次の行)、同じ行に次の項目がある書き方は触らない
+                plain = value[:1] not in ("'", '"', ";", "#") and not any(
+                    w.startswith("_") for w in words
+                )
+                if len(words) >= 2 and plain:
+                    quote = '"' if '"' not in value else ("'" if "'" not in value else "")
+                    if quote:
+                        rest = m.group(2)[len(value) :]
+                        line = (
+                            f"{m.group(1)}{quote}{value}{quote}{rest}{m.group(3)}"
+                            + line[len(body) :]
+                        )
+        out.append(line)
+    return "".join(out)
+
+
+#: 重複していたら値を選べない項目の頭(構造そのものを決める)
+_STRUCTURAL_TAG_PREFIXES = ("_cell_", "_symmetry", "_space_group", "_atom_site", "_atom_type")
+
+
+def _drop_duplicate_items(text: str, remarks: list[str] | None) -> gemmi.cif.Document | None:
+    """同じ項目が 2 回書かれたファイルを、最初の値だけ残して読む。読めなければ None。
+
+    JANA2020 が書く電子回折の CIF は `_diffrn_radiation_monochromator` を 2 回書く。gemmi は重複の
+    あるファイルを読まない。構造を決める項目(格子、対称性、原子)が違う値で 2 回あるときは、どちらが
+    正しいか決められないので読まない。
+    """
+    try:
+        doc = gemmi.cif.read_string(text, check_level=0)
+    except (ValueError, RuntimeError):
+        return None
+    dropped: list[str] = []
+    for block in doc:
+        seen: dict[str, str] = {}
+        for item in list(block):
+            if item.pair is None:
+                continue
+            pair = cast("list[str]", item.pair)  # gemmi の型の定義では object
+            tag, value = pair[0], gemmi.cif.as_string(pair[1]).strip()
+            key = tag.lower()
+            if key not in seen:
+                seen[key] = value
+                continue
+            if seen[key] != value and key.startswith(_STRUCTURAL_TAG_PREFIXES):
+                return None
+            item.erase()
+            dropped.append(tag)
+    if not dropped:
+        return None
+    try:
+        doc.check_for_duplicates()
+        doc.check_for_missing_values()
+    except (ValueError, RuntimeError):
+        return None
+    if remarks is not None:
+        remarks.append(
+            tr(
+                "同じ項目が 2 回書かれているので、最初の値を使いました: {tags}",
+                tags=", ".join(dict.fromkeys(dropped)),
+            )
+        )
+    return doc
+
+
+def _parse_leniently(text: str, remarks: list[str] | None) -> gemmi.cif.Document:
+    """gemmi で読む。重複した項目だけが理由で読めないときは、最初の値を残して読む。"""
+    try:
+        return gemmi.cif.read_string(text)
+    except (ValueError, RuntimeError):
+        doc = _drop_duplicate_items(text, remarks)
+        if doc is None:
+            raise
+        return doc
+
+
 def _split_data_blocks(text: str) -> list[str]:
     """`data_` の見出しごとに文字列を分ける(最初の見出しより前の行は最初のブロックに付ける)。"""
     starts: list[int] = []
@@ -675,7 +819,9 @@ def _split_data_blocks(text: str) -> list[str]:
     return pieces
 
 
-def _salvage_blocks(text: str, skipped: list[tuple[str, str]]) -> gemmi.cif.Document | None:
+def _salvage_blocks(
+    text: str, skipped: list[tuple[str, str]], remarks: list[str] | None
+) -> gemmi.cif.Document | None:
     """ブロックごとに読んで、読めたブロックだけの文書を返す。飛ばしたブロックは skipped に足す。
 
     読めるブロックが無いか、ブロックが 1 つだけなら None。FullProf は、磁気の相のブロックに行の無い
@@ -689,7 +835,7 @@ def _salvage_blocks(text: str, skipped: list[tuple[str, str]]) -> gemmi.cif.Docu
     dropped: list[tuple[str, str]] = []
     for piece in pieces:
         try:
-            gemmi.cif.read_string(piece)
+            _parse_leniently(piece, None)
         except (ValueError, RuntimeError) as exc:
             m = next(
                 (h for h in map(_DATA_HEADING_RE.match, piece.splitlines()) if h is not None), None
@@ -702,7 +848,7 @@ def _salvage_blocks(text: str, skipped: list[tuple[str, str]]) -> gemmi.cif.Docu
     if not good or not dropped:
         return None
     try:
-        doc = gemmi.cif.read_string("".join(good))
+        doc = _parse_leniently("".join(good), remarks)
     except (ValueError, RuntimeError):
         return None
     skipped.extend(dropped)
@@ -710,16 +856,22 @@ def _salvage_blocks(text: str, skipped: list[tuple[str, str]]) -> gemmi.cif.Docu
 
 
 def read_cif_document(
-    path: Path, skipped: list[tuple[str, str]] | None = None
+    path: Path,
+    skipped: list[tuple[str, str]] | None = None,
+    remarks: list[str] | None = None,
 ) -> gemmi.cif.Document:
     """CIF を gemmi で読む。`data_` 見出しの無いファイル(一部のソフトが書き出す)は見出しを補う。
 
-    そのままでは読めないファイルは、直せる崩れを直して読む: 同じ名前のデータブロック
-    (`_rename_duplicate_blocks`)、名前に付いた「?」(`_separate_glued_unknowns`)、値の無い項目
-    (`_drop_valueless_items`)。それでも読めなければ、
-    書式の崩れたブロックを飛ばして残りを読む(`_salvage_blocks`。飛ばしたブロックの名前と理由を
-    skipped に足す)。文字コードは `_decode_cif` で判定する。pdCIF の粉末データの読み込み
-    (`io.readers.pdcif`)も使う。
+    そのままでは読めないファイルは、直せる崩れを直して読む(正しい書式のファイルの読み方は変わらない)。
+
+    - ブロックの見出し: 同じ名前、名前の中の空白や引用符(`_rename_duplicate_blocks`)
+    - 名前に付いた「?」(`_separate_glued_unknowns`)、値の無い項目と見出しだけの `loop_`
+      (`_drop_valueless_items`)、引用符の無い複数の語の値(`_quote_multiword_values`)
+    - 同じ項目の重複(`_drop_duplicate_items`。知らせを remarks に足す)
+
+    それでも読めなければ、書式の崩れたブロックを飛ばして残りを読む(`_salvage_blocks`。飛ばした
+    ブロックの名前と理由を skipped に足す)。文字コードは `_decode_cif` で判定する。pdCIF の
+    粉末データの読み込み(`io.readers.pdcif`)も使う。
     """
     text = _decode_cif(path.read_bytes())
     try:
@@ -727,16 +879,16 @@ def read_cif_document(
     except (ValueError, RuntimeError) as exc:
         if re.search(r"^\s*data_", text, flags=re.MULTILINE):
             error: Exception = exc
-            repaired = _drop_valueless_items(
-                _separate_glued_unknowns(_rename_duplicate_blocks(text))
+            repaired = _quote_multiword_values(
+                _drop_valueless_items(_separate_glued_unknowns(_rename_duplicate_blocks(text)))
             )
-            if repaired != text:
-                try:
-                    return gemmi.cif.read_string(repaired)
-                except (ValueError, RuntimeError) as exc_repaired:
+            try:
+                return _parse_leniently(repaired, remarks)
+            except (ValueError, RuntimeError) as exc_repaired:
+                if repaired != text:
                     error = exc_repaired
             dropped: list[tuple[str, str]] = []
-            doc = _salvage_blocks(repaired, dropped)
+            doc = _salvage_blocks(repaired, dropped, remarks)
             if doc is not None:
                 if skipped is not None:
                     skipped.extend(dropped)
@@ -762,6 +914,20 @@ def _known_element(species: str) -> bool:
     return 1 <= z <= _MAX_TABLE_Z
 
 
+def _element_from_label(label: str) -> str:
+    """ラベルの先頭の元素記号('OAl' → 'O'、'Si12' → 'Si')。読めなければ空文字。"""
+    m = re.match(r"[A-Za-z]+", label.strip())
+    if m is None:
+        return ""
+    word = m.group(0)
+    two = word[:2].capitalize()
+    if len(word) >= 2 and word[1].islower() and _known_element(two):
+        return two
+    if _known_element(word[0].upper()):
+        return word[0].upper()
+    return two if len(word) >= 2 and _known_element(two) else ""
+
+
 def _species_of(site: gemmi.SmallStructure.Site, has_type_symbol: bool, notes: _Notes) -> str:
     """サイトの散乱種を決める。
 
@@ -782,9 +948,14 @@ def _species_of(site: gemmi.SmallStructure.Site, has_type_symbol: bool, notes: _
             if m and _known_element(m.group(1)):
                 return m.group(1)
         el = site.element.name
-        if (el in ("", "X") or not _known_element(el)) and sym[1:].isalpha() and sym[1:].islower():
-            # 'Ow'(水の酸素)のような「元素記号 + 小文字の印」は先頭の 1 文字の元素とみなす
-            el = sym[0]
+        if el in ("", "X") or not _known_element(el):
+            if len(sym) == 2 and sym[1].islower() and _known_element(sym[0]):
+                # 'Ow'(水の酸素)のような「元素記号 + 小文字の印 1 文字」は先頭の元素とみなす
+                el = sym[0]
+            elif sym.isalpha() and len(sym) > 2:
+                # 'Unknown' のような語は元素を表していない(先頭の 1 文字で決めると U = ウランに
+                # なる)。ラベルの先頭の元素記号を使う。'NH4' のような基の式はここに来ない(エラー)
+                el = _element_from_label(site.label)
         if el in ("", "X") or not _known_element(el):
             raise ValueError(
                 tr(
@@ -1341,7 +1512,24 @@ def _resolve_spacegroup(
     `_choose_origin` で決める(レビュー 2026-10-17 物理 #3)。
     """
     if st.symops:
-        return SpaceGroup.from_symops(st.symops)
+        try:
+            return SpaceGroup.from_symops(st.symops)
+        except (ValueError, RuntimeError) as exc:
+            named = st.spacegroup_hm.strip() or st.spacegroup_hall.strip() or st.spacegroup_number
+            if not named:
+                raise ValueError(
+                    tr(
+                        "CIF {name}: 対称操作を解釈できません: {error}",
+                        name=notes.fname,
+                        error=exc,
+                    )
+                ) from exc
+            notes.warn(
+                tr(
+                    "対称操作を解釈できないので({error})、空間群の記号・番号を使います",
+                    error=exc,
+                )
+            )
     candidates = _spacegroup_candidates(st, notes)
     if len(candidates) == 1:
         return SpaceGroup.from_gemmi(candidates[0])
@@ -1405,12 +1593,9 @@ def _spacegroup_candidates(st: gemmi.SmallStructure, notes: _Notes) -> list[gemm
         # 三方晶の R 格子は格子定数から六方軸か菱面体軸かを決める
         by_cell = _find_by_name(found.hm, cell.alpha, cell.gamma)
         return [by_cell if by_cell is not None else found]
-    raise ValueError(
-        tr(
-            "CIF {name}: 空間群の情報(対称操作・H-M 記号・番号)がありません",
-            name=notes.fname,
-        )
-    )
+    # 対称性が何も書かれていない CIF(計算の出力、スーパーセルの書き出しに多い)は P 1 として読む
+    notes.warn(tr("空間群の情報(対称操作・H-M 記号・番号)が無いので、P 1 とみなしました"))
+    return [gemmi.SpaceGroup("P 1")]
 
 
 def _find_by_hm(hm: str, alpha: float, gamma: float) -> tuple[gemmi.SpaceGroup | None, bool]:
@@ -1758,6 +1943,113 @@ def _check_overlapping_images(structure: Structure, notes: _Notes) -> None:
                     multiplicity=m,
                 )
             )
+
+
+#: 同じ位置のサイトの占有率の合計がこれを超えたら、重なりとして扱う(丸めの分を見込む)
+_OVERLAP_OCCUPANCY_LIMIT = 1.05
+#: 対称操作で重なるサイトとみなす距離 [Å]
+_DUPLICATE_SITE_DISTANCE = 0.05
+#: 対称操作で重なるサイトを探す、サイトの数の上限
+_DUPLICATE_CHECK_MAX_SITES = 3000
+
+
+def _merge_duplicated_sites(
+    spacegroup: SpaceGroup, lattice: Lattice, sites: list[AtomSite], notes: _Notes
+) -> list[AtomSite]:
+    """対称操作で互いに重なる同じ散乱種のサイトを 1 つにまとめる(まとめたら知らせる)。
+
+    単位胞の原子を全部並べた表に、P 1 でない空間群の対称操作が付いた CIF がある(構造を描くソフトで
+    保存し直したファイル、計算の出力に多い)。そのまま対称操作を掛けると、同じ原子が 2 倍・4 倍に
+    なる。同じ位置で占有率の合計が 1 を超えることは無いので、後から出てくる重なったサイトを外す。
+    磁気モーメントのあるサイトと、散乱種の違うサイトはまとめない(後者は `_check_overlapping_sites`
+    が知らせる)。
+    """
+    if spacegroup.n_operations < 2 or not 2 <= len(sites) <= _DUPLICATE_CHECK_MAX_SITES:
+        return sites
+    g = lattice.metric_tensor
+    limit2 = _DUPLICATE_SITE_DISTANCE**2
+    kept: list[AtomSite] = []
+    images: list[FloatArray] = []  # kept と同じ並びの、対称操作で移した位置
+    merged: list[tuple[str, str]] = []
+    for site in sites:
+        duplicate_of: AtomSite | None = None
+        if site.moment is None:
+            for other, pos in zip(kept, images, strict=True):
+                if other.species != site.species or other.moment is not None:
+                    continue
+                if other.occupancy + site.occupancy <= _OVERLAP_OCCUPANCY_LIMIT:
+                    continue
+                d = pos - site.position
+                d -= np.round(d)
+                if float(np.einsum("ij,jk,ik->i", d, g, d).min()) < limit2:
+                    duplicate_of = other
+                    break
+        if duplicate_of is not None:
+            merged.append((site.label, duplicate_of.label))
+            continue
+        kept.append(site)
+        images.append(spacegroup.equivalent_positions(site.position, lattice=lattice)[0])
+    if merged:
+        shown = ", ".join(f"{a} (= {b})" for a, b in merged[:6])
+        notes.warn(
+            tr(
+                "対称操作で互いに重なるサイトが別々に書かれていたので、{n} 個を外して 1 つに"
+                "まとめました: {sites}。単位胞の原子を全部並べた表に、空間群の対称操作が付いた"
+                "ファイルです(P 1 の構造として保存されたものなら、空間群を P 1 に直してください)",
+                n=len(merged),
+                sites=shown + (", …" if len(merged) > 6 else ""),
+            )
+        )
+    return kept
+
+
+#: 違うサイトの重なりを調べる、単位胞の中の原子の数の上限(これより多い構造は調べない)
+_OVERLAP_CHECK_MAX_ATOMS = 4000
+
+
+def _check_overlapping_sites(structure: Structure, notes: _Notes) -> None:
+    """違うサイトが同じ位置を占めていて、占有率の合計が 1 を超える組を知らせる。
+
+    対称操作で互いに重なる原子を別のサイトとして 2 回書いた CIF(手で作ったファイルにある)は、
+    その原子が 2 倍あるものとして計算される。混合サイト(合計が 1 以下)は対象外。変調構造は、矩形波で
+    分けたサイトが重なるので調べない。
+    """
+    ex = structure.expand()
+    n = len(ex)
+    if structure.modulation is not None or not 2 <= n <= _OVERLAP_CHECK_MAX_ATOMS:
+        return
+    g = structure.lattice.metric_tensor
+    limit2 = OVERLAP_WARN_DISTANCE**2
+    closest: dict[tuple[int, int], float] = {}
+    for a in range(n - 1):
+        d = ex.positions[a + 1 :] - ex.positions[a]
+        d -= np.round(d)
+        dist2 = np.einsum("ij,jk,ik->i", d, g, d)
+        for b in np.nonzero(dist2 < limit2)[0]:
+            i, j = int(ex.site_index[a]), int(ex.site_index[a + 1 + int(b)])
+            if i != j:
+                key = (min(i, j), max(i, j))
+                closest[key] = min(closest.get(key, math.inf), math.sqrt(float(dist2[b])))
+    sites = structure.sites
+    pairs = [
+        (i, j, dist)
+        for (i, j), dist in sorted(closest.items())
+        if sites[i].occupancy + sites[j].occupancy > _OVERLAP_OCCUPANCY_LIMIT
+    ]
+    for i, j, dist in pairs[:5]:
+        notes.warn(
+            tr(
+                "サイト {a} と {b} が同じ位置にあり({distance:.2f} Å)、占有率の合計が "
+                "{total:.2f} です。対称操作で重なる原子を 2 回書いていないか、"
+                "占有率を確認してください",
+                a=sites[i].label,
+                b=sites[j].label,
+                distance=dist,
+                total=sites[i].occupancy + sites[j].occupancy,
+            )
+        )
+    if len(pairs) > 5:
+        notes.warn(tr("同じ位置にあるサイトの組は、ほかに {n} 組あります", n=len(pairs) - 5))
 
 
 def _fmt_xyz(xyz: np.ndarray) -> str:
