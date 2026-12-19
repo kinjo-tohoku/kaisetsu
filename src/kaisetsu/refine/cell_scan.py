@@ -15,7 +15,9 @@
 
 ±span の断面に谷(端でない最小で、断面の中央値より CELL_SCAN_VALLEY_DEPTH 以上低い)が無ければ、
 初期値が span より外れているとみて ±CELL_SCAN_WIDE_SPAN に広げる(文献と組成が違う、相転移で
-1% を超えて跳んだ、など)。谷の有無で決めるのは、走査が背景を合わせる前に走るので Rwp の大きさが
+1% を超えて跳んだ、など)。相が 2 つ以上あるときは、広げた範囲でも谷が無ければ(平ら、または端の
+浅い最小だけ)初期値のままにする(散乱の弱い相では、主相の残差に重なっただけの最小が出る)。
+谷の有無で決めるのは、走査が背景を合わせる前に走るので Rwp の大きさが
 当てにならないため(実データでの確認 2026-12-13、docs/validation/cell_scan.md 6 節)。
 広げたときは各軸の走査も広げた範囲の半分(±1.5%)で振る。
 
@@ -54,6 +56,13 @@ CELL_SCAN_GAIN = 0.002
 #: (実データでの確認 2026-12-13、docs/validation/cell_scan.md 6 節)
 CELL_SCAN_VALLEY_DEPTH = 0.1
 CELL_SCAN_WIDE_SPAN = 0.03
+#: 広げた範囲の最小が端(両端から 1 刻み以内)にあるときに、採るのに要る谷の深さ。端の最小は、
+#: 谷が範囲の外にある相の裾のこともあるが、散乱の弱い相(不純物)では、まだ合っていない主相の残差に
+#: その相のピークが重なっただけのこともある。Na2Ca3Al2F14 に CaF2 が少し混じった中性子のデータで、
+#: CaF2 の断面の最小が −3.1% の端にあり(深さ 0.12)、採ると格子定数が 5.464 から 5.296 Å に動いて、
+#: そのあとの精密化でも戻らなかった(5.345 Å、変位パラメータは負)。実データの本物の谷の深さは
+#: 0.24〜0.74(上の 14 本)
+CELL_SCAN_EDGE_DEPTH = 0.2
 #: 刻み = 高角端の Δd/d × この係数(谷の幅はピーク幅程度なので、半分以下の刻みなら必ず踏む)
 CELL_SCAN_STEP_FACTOR = 0.4
 #: 刻みの下限と点数の上限(放射光の極端に鋭いピークで走査が長くならないように)
@@ -285,20 +294,22 @@ def _scan_1d(
     return factors, rwp
 
 
-def _valley_index(rwp: np.ndarray) -> int | None:
+def _valley_index(rwp: np.ndarray, *, edge_depth: float | None = None) -> int | None:
     """断面の谷の底の添字。谷が無ければ None。
 
     谷は、両端から 1 刻み以内でない最小で、Rwp が断面の中央値より CELL_SCAN_VALLEY_DEPTH 以上
-    低いもの。端の最小は、谷が範囲の外にあって裾が掛かっているだけとみなす。
+    低いもの。端の最小は、谷が範囲の外にあって裾が掛かっているだけとみなす。edge_depth を与えると
+    (広げたあとの範囲)、端の最小も、深さがそれ以上なら採る。
     """
     n = len(rwp)
     k = int(np.argmin(rwp))
-    if k <= 1 or k >= n - 2:
-        return None
     median = float(np.median(rwp))
-    if not median > 0.0 or float(rwp[k]) > (1.0 - CELL_SCAN_VALLEY_DEPTH) * median:
+    if not median > 0.0:
         return None
-    return k
+    depth = 1.0 - float(rwp[k]) / median
+    if k <= 1 or k >= n - 2:
+        return k if edge_depth is not None and depth >= edge_depth else None
+    return k if depth >= CELL_SCAN_VALLEY_DEPTH else None
 
 
 def scan_cell(
@@ -327,7 +338,10 @@ def scan_cell(
     span_used = span
     step = 0.0
     # 等方。±span の断面に谷が無ければ ±CELL_SCAN_WIDE_SPAN に広げてもう一度(最初から広ければ
-    # 1 回だけ。同じ範囲を 2 回走査していた、GLM レビュー 2026-10-17 #6)。広げたあとは一番低い点
+    # 1 回だけ。同じ範囲を 2 回走査していた、GLM レビュー 2026-10-17 #6)。広げたあとは一番低い点を
+    # 採る。相が 2 つ以上あるときは、谷になっていること(端なら CELL_SCAN_EDGE_DEPTH 以上の深さ)を
+    # 条件にする(ほかの相の残差に重なっただけの最小を採らない)
+    several_phases = any(len(h.contributions) > 1 for h in project.histograms)
     spans = [span] if span >= CELL_SCAN_WIDE_SPAN else [span, CELL_SCAN_WIDE_SPAN]
     for sp in spans:
         # 刻みは実際に使った範囲のもの。広げたあとも各軸の走査とログが最初の範囲(±span/2、
@@ -337,7 +351,12 @@ def scan_cell(
         f_iso, rwp_iso = _scan_1d(project, params, step, half_sp, progress, frozen)
         n_points += len(f_iso)
         span_used = sp
-        valley = int(np.argmin(rwp_iso)) if sp == spans[-1] else _valley_index(rwp_iso)
+        if sp != spans[-1]:
+            valley = _valley_index(rwp_iso)
+        elif several_phases:
+            valley = _valley_index(rwp_iso, edge_depth=CELL_SCAN_EDGE_DEPTH)
+        else:
+            valley = int(np.argmin(rwp_iso))
         if valley is None:
             continue  # 谷が無い(平ら、または端に向かって下がるだけ): 広げる
         k = valley

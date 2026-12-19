@@ -218,3 +218,56 @@ def test_scan_all_cells_handles_le_bail_phase() -> None:
     results = scan_all_cells(proj)
     assert len(results) == 1 and results[0].adopted
     assert abs(proj.params["L:cell:a"].value - A_TRUE) < 1e-3
+
+
+def _two_phase_project() -> Project:
+    """LaB6 のデータに、LaB6 と、データには無い 2 つ目の相(同じ構造の写し)を入れたプロジェクト。"""
+    proj = Project("fit")
+    proj.add_phase(Structure.from_cif(str(LAB6_CIF)).copy(), name="L")
+    proj.add_phase(Structure.from_cif(str(LAB6_CIF)).copy(), name="W")
+    proj.add_histogram(
+        _synthetic(),
+        CWInstrument(Radiation.xray(1.54056, 1.5444, 0.5), **SHARP),
+        SampleGeometry(),
+        n_background=6,
+    )
+    proj.build_parameters()
+    return proj
+
+
+@pytest.mark.parametrize(
+    ("two_phases", "depth", "adopted"),
+    [(True, 0.11, False), (True, 0.3, True), (False, 0.11, True)],
+    ids=["two phases, shallow edge", "two phases, deep edge", "one phase, shallow edge"],
+)
+def test_shallow_minimum_at_the_edge_of_the_wide_scan(
+    two_phases: bool, depth: float, adopted: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """相が 2 つ以上あるとき、広げた範囲の端の浅い最小は採らない(2026-12-19)。
+
+    散乱の弱い相の断面には、まだ合っていない主相の残差にその相のピークが重なっただけの最小が出る。
+    実データ(Na2Ca3Al2F14 + 少量の CaF2、中性子)で、CaF2 の断面の最小が −3.1% の端(深さ 0.12)に
+    あり、採ると格子定数が 5.464 から 5.296 Å に動いて、精密化でも戻らなかった(5.345 Å、変位
+    パラメータは負)。1 相のときは今までどおり採る(谷が範囲のすぐ外にある場合の裾)。
+    """
+    from kaisetsu.refine import cell_scan as cs
+
+    proj = _two_phase_project() if two_phases else _project(_synthetic(), 1.0)
+    phase = "W" if two_phases else "L"
+    before = proj.params[f"{phase}:cell:a"].value
+    base = cs.analytic_rwp(proj)
+
+    def fake_scan(  # 断面: ±1% は平ら、±3% は左端だけが低い
+        _project: Project, _params: object, step: float, half: int, *_rest: object
+    ) -> tuple[np.ndarray, np.ndarray]:
+        f = 1.0 + step * np.arange(-half, half + 1)
+        rwp = np.full(len(f), base)
+        if step * half > 1.5 * cs.CELL_SCAN_SPAN:
+            rwp[0] = base * (1.0 - depth)
+        return f, rwp
+
+    monkeypatch.setattr(cs, "_scan_1d", fake_scan)
+    r = scan_cell(proj, phase)
+    assert r.adopted is adopted
+    after = proj.params[f"{phase}:cell:a"].value
+    assert (abs(after / before - 1.0) > 0.02) is adopted
