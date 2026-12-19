@@ -964,6 +964,49 @@ _atom_site_displace_Fourier_param_sin 0.039
     assert te.displacement_cos is None and te.displacement_sin is None
 
 
+def test_cif_reads_a_wave_vector_table_with_omitted_zero_columns(tmp_path: Path) -> None:
+    """波数の表で 0 の成分の列(ここでは x と y)が省かれた書き方。番号 2 が第 1 高調波。"""
+    full = """_atom_site_Fourier_wave_vector_x
+_atom_site_Fourier_wave_vector_y
+_atom_site_Fourier_wave_vector_z
+1 0 0 0.849
+2 0 0 0.283
+"""
+    assert OLD_STYLE_MCIF.count(full) == 1
+    path = tmp_path / "omitted.mcif"
+    path.write_text(
+        OLD_STYLE_MCIF.replace(full, "_atom_site_Fourier_wave_vector_z\n1 0.849\n2 0.283\n"),
+        encoding="utf-8",
+    )
+    mn = read_structure(path).site("Mn1")
+    assert mn.moment_cos is not None and mn.moment_sin is not None
+    np.testing.assert_allclose(mn.moment_cos, [[1.5, 0.0, 0.5], [0, 0, 0], [0, 0, 0.2]])
+    np.testing.assert_allclose(mn.moment_sin, [[0.0, 2.0, 0.0], [0, 0, 0], [0, 0, 0.1]])
+
+
+@pytest.mark.parametrize(
+    "subsystems",
+    [
+        "_cell_subsystems_number 2\n",
+        "loop_\n_cell_subsystem_description\n_cell_subsystem_matrix_W_1_1\n"
+        "_cell_subsystem_matrix_W_4_4\n'1-st subsystem' 1 1\n'2-nd subsystem' 1 0\n",
+    ],
+    ids=["number of subsystems", "table of W matrices"],
+)
+def test_cif_refuses_composite_crystals(subsystems: str, tmp_path: Path) -> None:
+    """複合結晶は、原子の座標が部分構造ごとの格子なので、1 つの格子の変調構造としては読まない。"""
+    path = tmp_path / "composite.cif"
+    path.write_text(
+        TERMS_AND_COEFFICIENTS_HEAD
+        + subsystems
+        + ONE_LOOP_NO_IDS
+        + "Nb1 z 1 0 0.039\nTe1 x 1 -0.013 0\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="複合結晶"):
+        read_structure(path)
+
+
 CIF_WITHOUT_OPERATIONS = """data_test
 _cell_length_a 4.2
 _cell_length_b 5.1

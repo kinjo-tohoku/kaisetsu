@@ -95,6 +95,23 @@ def read_structure(
         raise ValueError(tr("CIF にブロック {block!r} がありません", block=block))
     st = gemmi.make_small_structure_from_block(cif_block)
     notes = _Notes(path.name, warnings)
+    if block is None:
+        # 相が 2 つ以上入った CIF(複数相の精密化の書き出しなど)は、最初の相だけを読む
+        others = [
+            b.name
+            for b in doc
+            if b.name != cif_block.name and len(b.find_values("_atom_site_fract_x")) > 0
+        ]
+        if others:
+            notes.warn(
+                tr(
+                    "原子の表のあるデータブロックが {n} 個あります。最初の {name} だけを読みました"
+                    "(読んでいないブロック: {others})",
+                    n=len(others) + 1,
+                    name=cif_block.name,
+                    others=", ".join(others),
+                )
+            )
 
     # 格子定数のタグが欠けていると gemmi は 1 Å・90° のまま返す(黙って別の格子になる)。
     # 長さは必須、角度は欠けていれば 90° とみなして知らせる(レビュー 2026-12-12 CR-3)
@@ -513,9 +530,41 @@ def _decode_cif(raw: bytes) -> str:
     return raw.decode("latin-1")
 
 
+_DATA_HEADING_RE = re.compile(r"^(\s*data_)(\S*)", flags=re.IGNORECASE)
+
+
+def _rename_duplicate_blocks(text: str) -> str:
+    """同じ名前のデータブロックが複数あるとき、2 つ目以降の名前に番号を付ける(global_2 など)。
+
+    FullProf が書く CIF は、相が 2 つ以上あると `data_global`(中身は空)を相ごとに繰り返す。gemmi は
+    同じ名前のブロックがあるファイルを読まないので、名前を付け直して読めるようにする。セミコロンで
+    囲んだ文章の中の行は見出しとみなさない。
+    """
+    seen: set[str] = set()
+    out: list[str] = []
+    in_text_field = False
+    for line in text.splitlines(keepends=True):
+        if line.startswith(";"):
+            in_text_field = not in_text_field
+        elif not in_text_field:
+            m = _DATA_HEADING_RE.match(line)
+            if m is not None:
+                name = m.group(2)
+                if name.lower() in seen:
+                    k = 2
+                    while f"{name}_{k}".lower() in seen:
+                        k += 1
+                    name = f"{name}_{k}"
+                    line = m.group(1) + name + line[m.end() :]
+                seen.add(name.lower())
+        out.append(line)
+    return "".join(out)
+
+
 def read_cif_document(path: Path) -> gemmi.cif.Document:
     """CIF を gemmi で読む。`data_` 見出しの無いファイル(一部のソフトが書き出す)は見出しを補う。
 
+    同じ名前のデータブロックが複数あるファイルは、名前を付け直して読む(`_rename_duplicate_blocks`)。
     文字コードは `_decode_cif` で判定する。pdCIF の粉末データの読み込み(`io.readers.pdcif`)も使う。
     """
     text = _decode_cif(path.read_bytes())
@@ -523,9 +572,16 @@ def read_cif_document(path: Path) -> gemmi.cif.Document:
         return gemmi.cif.read_string(text)
     except (ValueError, RuntimeError) as exc:
         if re.search(r"^\s*data_", text, flags=re.MULTILINE):
+            error: Exception = exc
+            renamed = _rename_duplicate_blocks(text)
+            if renamed != text:
+                try:
+                    return gemmi.cif.read_string(renamed)
+                except (ValueError, RuntimeError) as exc_renamed:
+                    error = exc_renamed
             raise ValueError(
-                tr("CIF {name} を解釈できません: {error}", name=path.name, error=exc)
-            ) from exc
+                tr("CIF {name} を解釈できません: {error}", name=path.name, error=error)
+            ) from error
         try:
             return gemmi.cif.read_string(f"data_{_safe_name(path.stem)}\n{text}")
         except (ValueError, RuntimeError) as exc2:
@@ -661,6 +717,16 @@ _FOURIER_WAVE_AXIS_TAGS = (
     "_atom_site_Fourier_wave_vector_{axis}",
     "_atom_site_Fourier_wave_vector.{axis}",
 )
+#: 複合結晶(部分構造が 2 つ以上)の印: 部分構造の数と、部分構造ごとの行列 W の表
+_SUBSYSTEMS_NUMBER_TAGS = ("_cell_subsystems_number", "_cell_subsystems.number")
+_SUBSYSTEM_ROW_TAGS = (
+    "_cell_subsystem_code",
+    "_cell_subsystem.code",
+    "_cell_subsystem_description",
+    "_cell_subsystem.description",
+    "_cell_subsystem_matrix_W_1_1",
+    "_cell_subsystem.matrix_W_1_1",
+)
 #: サイトの変調の表のタグの頭(変位、モーメント)。{sep} は "_" か "."
 _DISPLACE_FOURIER = "_atom_site_displace_Fourier"
 _MOMENT_FOURIER = "_atom_site_moment_Fourier"
@@ -678,8 +744,23 @@ def _modulated_spacegroup(
 ) -> tuple[SpaceGroup, Modulation] | None:
     """変調ベクトルと超空間の対称操作から、基本構造の空間群と変調を作る。
 
-    変調構造でなければ None。
+    変調構造でなければ None。複合結晶(部分構造が 2 つ以上ある変調構造)は読まない: 原子の座標と
+    変調が部分構造ごとの格子で書かれていて、1 つの格子の変調構造として読むと別の構造になる。
     """
+    declared_subsystems = _first_values(block, _SUBSYSTEMS_NUMBER_TAGS)
+    n_subsystems = max(
+        (_as_int(declared_subsystems[0]) or 0) if declared_subsystems else 0,
+        len(_first_values(block, _SUBSYSTEM_ROW_TAGS)),
+    )
+    if n_subsystems >= 2:
+        raise ValueError(
+            tr(
+                "CIF {name}: 複合結晶(部分構造が {n} 個ある変調構造)は読めません"
+                "(原子の座標が部分構造ごとの格子で書かれています)",
+                name=notes.fname,
+                n=n_subsystems,
+            )
+        )
     columns = [
         _first_values(block, tuple(t.format(axis=axis) for t in _WAVE_VECTOR_TAGS))
         for axis in "xyz"
@@ -725,6 +806,7 @@ def _harmonic_numbers(block: gemmi.cif.Block, q: FloatArray) -> dict[str, int]:
     """Fourier の波数ベクトルの番号(_atom_site_Fourier_wave_vector_seq_id)→ 高調波の次数 n。
 
     波数ベクトルは n q。q1_coeff の列があればそれを、無ければ成分を q と比べて決める。
+    成分の列が省かれていれば、その成分は 0 とみなす(JANA2000 は 0 の成分の列を書かないことがある)。
     表が無いファイルでは番号そのものを次数とみなす(呼び出し側)。
     """
     ids = [v.strip() for v in _first_values(block, _FOURIER_WAVE_ID_TAGS)]
@@ -742,7 +824,8 @@ def _harmonic_numbers(block: gemmi.cif.Block, q: FloatArray) -> dict[str, int]:
         _first_values(block, tuple(t.format(axis=axis) for t in _FOURIER_WAVE_AXIS_TAGS))
         for axis in "xyz"
     ]
-    if all(len(c) == len(ids) for c in comps):
+    if any(comps) and all(len(c) in (0, len(ids)) for c in comps):
+        comps = [c if c else ["0"] * len(ids) for c in comps]
         k = int(np.argmax(np.abs(q)))
         for row, seq in enumerate(ids):
             vec = np.array([gemmi.cif.as_number(c[row]) for c in comps], dtype=np.float64)
