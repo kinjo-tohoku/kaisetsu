@@ -41,6 +41,7 @@ from kaisetsu.crystal.structure import Structure
 from kaisetsu.i18n import tr
 
 FloatArray = npt.NDArray[np.float64]
+IntArray = npt.NDArray[np.int64]
 log = logging.getLogger(__name__)
 
 #: 原点選択が 2 つある空間群の国際番号(ITA の origin choice 1 / 2)
@@ -1960,42 +1961,50 @@ def _merge_duplicated_sites(
 
     単位胞の原子を全部並べた表に、P 1 でない空間群の対称操作が付いた CIF がある(構造を描くソフトで
     保存し直したファイル、計算の出力に多い)。そのまま対称操作を掛けると、同じ原子が 2 倍・4 倍に
+    なる。P 1 でも、単位胞の境界の原子を両側に書いたファイル(x = 0.03 と 1.03)は同じ原子が 2 回に
     なる。同じ位置で占有率の合計が 1 を超えることは無いので、後から出てくる重なったサイトを外す。
     磁気モーメントのあるサイトと、散乱種の違うサイトはまとめない(後者は `_check_overlapping_sites`
     が知らせる)。
     """
-    if spacegroup.n_operations < 2 or not 2 <= len(sites) <= _DUPLICATE_CHECK_MAX_SITES:
+    if not 2 <= len(sites) <= _DUPLICATE_CHECK_MAX_SITES:
         return sites
     g = lattice.metric_tensor
     limit2 = _DUPLICATE_SITE_DISTANCE**2
     kept: list[AtomSite] = []
-    images: list[FloatArray] = []  # kept と同じ並びの、対称操作で移した位置
+    # 散乱種ごとに、残したサイト(モーメントの無いもの)の像の位置と、その像の持ち主(kept の添字)
+    image_blocks: dict[str, list[FloatArray]] = {}
+    owner_blocks: dict[str, list[IntArray]] = {}
     merged: list[tuple[str, str]] = []
     for site in sites:
         duplicate_of: AtomSite | None = None
-        if site.moment is None:
-            for other, pos in zip(kept, images, strict=True):
-                if other.species != site.species or other.moment is not None:
-                    continue
-                if other.occupancy + site.occupancy <= _OVERLAP_OCCUPANCY_LIMIT:
-                    continue
-                d = pos - site.position
-                d -= np.round(d)
-                if float(np.einsum("ij,jk,ik->i", d, g, d).min()) < limit2:
+        blocks = image_blocks.get(site.species)
+        if site.moment is None and blocks:
+            d = np.concatenate(blocks) - site.position
+            d -= np.round(d)
+            close = np.einsum("ij,jk,ik->i", d, g, d) < limit2
+            for k in np.unique(np.concatenate(owner_blocks[site.species])[close]):
+                other = kept[int(k)]
+                if other.occupancy + site.occupancy > _OVERLAP_OCCUPANCY_LIMIT:
                     duplicate_of = other
                     break
         if duplicate_of is not None:
             merged.append((site.label, duplicate_of.label))
             continue
         kept.append(site)
-        images.append(spacegroup.equivalent_positions(site.position, lattice=lattice)[0])
+        if site.moment is None:
+            pos = spacegroup.equivalent_positions(site.position, lattice=lattice)[0]
+            image_blocks.setdefault(site.species, []).append(pos)
+            owner_blocks.setdefault(site.species, []).append(
+                np.full(len(pos), len(kept) - 1, dtype=np.int64)
+            )
     if merged:
         shown = ", ".join(f"{a} (= {b})" for a, b in merged[:6])
         notes.warn(
             tr(
-                "対称操作で互いに重なるサイトが別々に書かれていたので、{n} 個を外して 1 つに"
-                "まとめました: {sites}。単位胞の原子を全部並べた表に、空間群の対称操作が付いた"
-                "ファイルです(P 1 の構造として保存されたものなら、空間群を P 1 に直してください)",
+                "対称操作や格子の並進で互いに重なるサイトが別々に書かれていたので、{n} 個を外して "
+                "1 つにまとめました: {sites}。同じ原子が 2 回以上書かれたファイルです"
+                "(単位胞の原子を全部並べた表に空間群の対称操作が付いている、境界の原子を両側に"
+                "書いている、など)",
                 n=len(merged),
                 sites=shown + (", …" if len(merged) > 6 else ""),
             )

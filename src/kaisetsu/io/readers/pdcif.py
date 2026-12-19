@@ -10,12 +10,15 @@ IUCr の Acta Cryst. E や COD に付く GSAS2CIF / GSAS-II の出力には、�
   ``_pd_meas_2theta_corrected``。無ければ ``_pd_meas_2theta_range_min`` と
   ``_pd_meas_2theta_range_inc``(または ``_pd_proc_`` 版)から等間隔
 - 重み: ``_pd_proc_ls_weight`` があればそれ(0 の点は精密化から除外された点なので落とす)。
-  無ければ Poisson
+  無ければ、強度の値の括弧の中の標準不確かさ(``4327(70)`` の 70。全部の点に書かれているとき)から
+  1/σ²。それも無ければ Poisson。規格化した強度(多検出器の中性子など)は σ が √y と違うので、
+  書かれた不確かさを使わないと重みが変わる
 - 欠損(``.``、``?``)の点は落とす
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import gemmi
@@ -46,6 +49,22 @@ def _column(block: gemmi.cif.Block, tag: str) -> np.ndarray | None:
         [float(v.split("(")[0]) if v not in (".", "?") else np.nan for v in vals],
         dtype=np.float64,
     )
+
+
+_VALUE_WITH_SU_RE = re.compile(r"[+-]?\d*(?:\.(\d*))?\((\d+)\)")
+
+
+def _column_su(block: gemmi.cif.Block, tag: str) -> np.ndarray | None:
+    """列の値の括弧の中の標準不確かさ('4327(70)' → 70、'0.486(12)' → 0.012)。無い点は NaN。"""
+    vals = list(block.find_loop(tag))
+    if not vals:
+        return None
+    out = np.full(len(vals), np.nan)
+    for i, v in enumerate(vals):
+        m = _VALUE_WITH_SU_RE.fullmatch(v.strip())
+        if m is not None:
+            out[i] = int(m.group(2)) * 10.0 ** (-len(m.group(1) or ""))
+    return out
 
 
 def _number(block: gemmi.cif.Block, tag: str) -> float | None:
@@ -98,14 +117,22 @@ def read_pdcif(path: str | Path) -> PowderData:
             )
         w = _column(block, "_pd_proc_ls_weight")
         keep = np.isfinite(x) & np.isfinite(y)
+        weight_source = "_pd_proc_ls_weight"
         if w is not None and len(w) == n:
             keep &= np.isfinite(w) & (w > 0)
         else:
             w = None
+            weight_source = "Poisson"
+            su = _column_su(block, used)
+            if su is not None and np.any(keep) and np.all(np.isfinite(su[keep]) & (su[keep] > 0)):
+                # 全部の点に標準不確かさが書かれている: 重みは 1/σ²
+                w = np.where(keep, 1.0 / np.where(su > 0, su, 1.0) ** 2, 0.0)
+                weight_source = "standard uncertainty"
         meta: dict[str, object] = {
             "format": "pdCIF",
             "block": block.name,
             "intensity_tag": used,
+            "weight_source": weight_source,
             "n_dropped": int(np.count_nonzero(~keep)),
         }
         lam = _number(block, "_diffrn_radiation_wavelength")

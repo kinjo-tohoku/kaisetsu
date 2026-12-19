@@ -75,3 +75,19 @@ _pd_calc_intensity_total
     d = read_pdcif(p)
     assert np.allclose(d.x, [10.0, 10.1, 10.2])
     assert np.allclose(d.y, [4327.0, 4324.0, 4119.0])
+    # 強度の括弧の中の標準不確かさを使う(規格化した強度では √y と違う。以前は無視して Poisson)
+    assert d.metadata["weight_source"] == "standard uncertainty"
+    assert np.allclose(d.sigma, [70.0, 70.0, 67.0])
+
+
+def test_standard_uncertainties_in_parentheses(tmp_path: Path) -> None:
+    """小数の値の不確かさ('0.486(12)' → 0.012)。一部の点にしか無いときは使わない(Poisson)。"""
+    head = "data_t\nloop_\n_pd_meas_2theta_scan\n_pd_meas_intensity_total\n"
+    p = tmp_path / "su.cif"
+    p.write_text(head + "10.0 0.486(12)\n10.1 1.50(3)\n10.2 20.0(15)\n", encoding="utf-8")
+    d = read_pdcif(p)
+    assert np.allclose(d.sigma, [0.012, 0.03, 1.5])
+    p.write_text(head + "10.0 100(5)\n10.1 110\n10.2 120(6)\n", encoding="utf-8")
+    d = read_pdcif(p)
+    assert d.metadata["weight_source"] == "Poisson"
+    assert np.allclose(d.sigma, np.sqrt([100.0, 110.0, 120.0]))

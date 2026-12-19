@@ -153,3 +153,13 @@ def test_atom_table_without_coordinates(tmp_path: Path) -> None:
     path.write_text("data_x\n" + HEAD + FM3M + empty + "? ? ? ?\n", encoding="utf-8")
     with pytest.raises(ValueError, match="原子サイトがありません"):
         read_structure(path)
+
+
+def test_boundary_atoms_written_on_both_sides_in_p1(tmp_path: Path) -> None:
+    """P 1 で、単位胞の境界の原子を両側に書いたファイル(x = 0.03 と 1.03)。"""
+    atoms = ATOMS.replace("Na1 Na 0 0 0", "Na1 Na 0.03 0.2 0.1\nNa2 Na 1.03 0.2 0.1")
+    sites, sg, notes = _read(
+        tmp_path, "data_x\n" + HEAD + "_symmetry_space_group_name_H-M 'P 1'\n" + atoms
+    )
+    assert sg == "P 1" and sites == [("Na1", "Na"), ("Cl1", "Cl")]
+    assert any("まとめました" in n and "Na2 (= Na1)" in n for n in notes)
