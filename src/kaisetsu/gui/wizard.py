@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -35,7 +36,7 @@ from kaisetsu.gui.i18n import tr
 from kaisetsu.gui.paths import last_dir, remember_dir
 from kaisetsu.io.readers import read_powder_data, too_few_points_message
 from kaisetsu.refine.project import safe_phase_name
-from kaisetsu.refine.recipe import standard_recipe
+from kaisetsu.refine.recipe import kalpha2_radiation, standard_recipe
 
 if TYPE_CHECKING:
     from kaisetsu.gui.main_window import MainWindow
@@ -338,8 +339,26 @@ class RunPage(QWizardPage):
             )
         )
         self.rough = QCheckBox(tr("表面粗さも動かす(重い元素など吸収の強い試料。Bragg-Brentano)"))
-        self.ka2 = QCheckBox(tr("Kα2 なしも試して良い方を採る(単色化されたデータかどうか)"))
-        self.ka2.setChecked(True)
+        # 実験室 X 線の Kα2(standard_recipe の kalpha2)。答えを知っていればそのとおりのモデルに
+        # して、わからないときだけ Kα2 なしを試す。以前は「Kα2 なしも試す」のチェックだけで、
+        # Kα2 があると分かっているデータでも Rwp の 0.3 ポイントの差で外しうる形だった
+        self.ka2 = QComboBox()
+        for label, mode in (
+            (tr("Kα2 があるか: わからない(Kα2 なしも試して良い方を採る)"), "auto"),
+            (tr("Kα2 があるか: ある"), "yes"),
+            (tr("Kα2 があるか: ない(Kα1 だけに単色化されている)"), "no"),
+        ):
+            self.ka2.addItem(label, mode)
+        self.ka2.setToolTip(
+            tr(
+                "実験室 X 線の設定です。高角のピークが 2 本に割れている(右に肩がある)なら Kα2 が"
+                "あります。Ni フィルタや回折側のモノクロメータでは残り、入射側のモノクロメータ"
+                "(Ge(111) など)では Kα1 だけになります。「ある」「ない」を選ぶと、そのとおりの"
+                "モデルで精密化して試行はしません。「わからない」では、ピーク幅のあとで Kα2 の"
+                "強度比を 0 にして精密化し、Rwp が 0.3 ポイント以上下がれば Kα2 なしを採ります。"
+                "放射光・中性子では何もしません"
+            )
+        )
         self.light = QCheckBox(tr("軽原子の U_iso を共通にする(重原子が散乱を支配するとき)"))
         self.light.setChecked(True)
         self.humps = QCheckBox(
@@ -398,14 +417,14 @@ class RunPage(QWizardPage):
     def _steps_text(le_bail: bool) -> str:
         if le_bail:
             return tr(
-                "手順: スケールと背景 → 格子定数とピーク位置 → ピーク幅 → (Kα2 なしを試す)。"
-                "各段階で反射の強度を観測に合わせ直します(構造は使いません)\n"
+                "手順: スケールと背景 → 格子定数とピーク位置 → ピーク幅 → (Kα2 なしを試す) → "
+                "(非対称を試す)。各段階で反射の強度を観測に合わせ直します(構造は使いません)\n"
                 "Rwp が大きく変わらなくなれば収束です。格子定数とピーク幅はパラメータ表と"
                 "「結果の要約」で確認できます。"
             )
         return tr(
             "手順: スケールと背景 → 格子定数とピーク位置 → ピーク幅 → (Kα2 なしを試す) → "
-            "原子座標 → 変位パラメータ\n"
+            "原子座標 → 変位パラメータ → (残差のこぶ・非対称を試す)\n"
             "Rwp が大きく変わらなくなれば収束です。結果はパラメータ表と「結果の要約」で確認できます。"
         )
 
@@ -528,7 +547,7 @@ class StartWizard(QWizard):
             adp=not le_bail and self.page_run.adp.isChecked(),
             position=self.page_run.disp.currentData(),
             roughness=self.page_run.rough.isChecked(),
-            try_no_kalpha2=self.page_run.ka2.isChecked(),
+            kalpha2=self.page_run.ka2.currentData(),
             light_atom_uiso=not le_bail and self.page_run.light.isChecked(),
             humps=self.page_run.humps.isChecked(),
             cell_scan=self.page_run.cell_scan.isChecked(),
@@ -545,8 +564,9 @@ class StartWizard(QWizard):
                 companion_source[2],
                 n_background=self.page_run.n_background.value(),
                 position=LATTICE_POSITION[self.page_run.disp.currentData()],
-                # Rietveld と同じ放射線のモデルで比べる(Kα2 の試行を外したなら Le Bail も外す)
-                try_no_kalpha2=self.page_run.ka2.isChecked(),
+                # Rietveld と同じ放射線のモデルで比べる(Kα2 がある / ないと答えたなら
+                # Le Bail もそのとおりのモデルにして、試行はしない)
+                kalpha2=self.page_run.ka2.currentData(),
             )
         super().accept()
         main.run_recipe(recipe, companion=companion)
@@ -597,12 +617,14 @@ def le_bail_companion(
     n_background: int,
     position: str,
     try_no_kalpha2: bool = True,
+    kalpha2: str = "auto",
 ) -> Callable[[Callable[[str], None]], str]:
     """Rietveld のあとに同じデータを Le Bail で合わせ、Rwp の下限と比べる文を返す処理を作る。
 
     Le Bail が Rietveld より明らかに良ければ、残りの差はプロファイルや背景では説明できない
     分で、構造モデル(占有率・選択配向・第二相)の問題(opXRD の比較で NbBr4 4.5% 対 7.6%)。
-    data は読み込んだデータ(PowderData)かファイルのパス。
+    data は読み込んだデータ(PowderData)かファイルのパス。kalpha2 が "yes" / "no" なら、
+    そのとおりにした装置の写しで合わせ、Kα2 なしの試行はしない(`standard_recipe` の kalpha2)。
     """
 
     def run(progress: Callable[[str], None]) -> str:
@@ -614,15 +636,18 @@ def le_bail_companion(
         assert isinstance(inst, CWInstrument | TOFInstrument)
         assert isinstance(sample, SampleGeometry)
         assert isinstance(data, PowderData | str)
+        used = inst
+        if isinstance(inst, CWInstrument) and kalpha2 in ("yes", "no"):
+            used = dataclasses.replace(inst, radiation=kalpha2_radiation(inst.radiation, kalpha2))
         r = refine_lattice(
             data,
             [cif_path],
-            inst,
+            used,
             sample,
             n_background=n_background,
             position=position,
             widths="instrument",
-            try_no_kalpha2=try_no_kalpha2,
+            try_no_kalpha2=try_no_kalpha2 and kalpha2 == "auto",
             progress=progress,
             keep_project=False,
         )

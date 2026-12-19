@@ -248,6 +248,7 @@ def cmd_refine(args: argparse.Namespace) -> int:
             preferred_orientation=args.preferred_orientation,
             roughness=args.roughness,
             try_no_kalpha2=not args.no_kalpha2_trial,
+            kalpha2=args.kalpha2,
             humps=not args.no_humps,
             cell_scan=not args.no_cell_scan,
         )
@@ -600,6 +601,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--roughness", action="store_true", help=tr("表面粗さも動かす(Bragg-Brentano)"))
     p.add_argument("--no-cell-scan", action="store_true", help=tr("格子定数の初期値を振らない"))
     p.add_argument("--no-kalpha2-trial", action="store_true", help=tr("Kα2 なしを試さない"))
+    p.add_argument(
+        "--kalpha2",
+        choices=("auto", "yes", "no"),
+        default=None,
+        help=tr(
+            "実験室 X 線に Kα2 があるか(auto: Kα2 なしも試して良い方を採る、yes: ある、"
+            "no: ない。yes / no ではそのとおりのモデルにして試さない)"
+        ),
+    )
     p.add_argument(
         "--no-humps", action="store_true", help=tr("残差のこぶを背景のハンプにして試さない")
     )

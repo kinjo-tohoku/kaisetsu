@@ -111,6 +111,23 @@ def test_refine_standard_recipe(tmp_path: Path, capsys: pytest.CaptureFixture[st
     assert rwp < 25.0
 
 
+def test_refine_kalpha2_answer(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """--kalpha2 no は Kα2 なしのモデルにして精密化し、「Kα2 なしを試す」の段階を入れない。"""
+    pf = _project_file(tmp_path)
+    out_file = tmp_path / "ka.kaisetsu.json"
+    code = main(
+        ["refine", str(pf), "--cycles", "3", "--no-coordinates", "--no-adp", "--no-humps",
+         "--no-cell-scan", "--kalpha2", "no", "-v", "--out", str(out_file)]
+    )  # fmt: skip
+    assert code == 0
+    text = capsys.readouterr().out
+    assert "Kα2 なしのモデルにしました(h0)" in text and "段階 'Kα2 なしを試す'" not in text
+    saved = load_project(out_file)
+    assert saved.histograms[0].instrument.radiation.ratio2 == 0.0  # type: ignore[union-attr]
+    with pytest.raises(SystemExit):
+        main(["refine", str(pf), "--kalpha2", "maybe"])
+
+
 def test_refine_progress_uses_the_display_language(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

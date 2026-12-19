@@ -157,8 +157,9 @@ def test_recipe_dialog_can_keep_asymmetry_fixed(qtbot) -> None:  # type: ignore[
     def asym_steps() -> list[str]:
         return [s.name for s in dlg.recipe().steps if any("sh_l" in p for p in s.patterns)]
 
-    # 既定は自動(放射光のデータだけ動かす)
-    assert dlg.asym.currentData() == "auto" and asym_steps() == ["非対称(放射光)"]
+    # 既定は自動(放射光のデータはピーク幅のあとで動かし、ほかは最後に試して良ければ採る)
+    assert dlg.asym.currentData() == "auto"
+    assert asym_steps() == ["非対称(放射光)", "非対称を試す"]
     dlg.asym.setCurrentIndex(dlg.asym.findData("off"))
     assert asym_steps() == []
     dlg.asym.setCurrentIndex(dlg.asym.findData("on"))

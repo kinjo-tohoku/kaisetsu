@@ -106,15 +106,24 @@ def test_main_window_has_residual_action_and_recipe_options(qtbot) -> None:
     assert win.act_residual.text()
     dlg = RecipeDialog(["L"], win)
     qtbot.addWidget(dlg)
-    assert dlg.ka2.isChecked() and dlg.light.isChecked()
+    # Kα2 は 3 択(わからない / ある / ない)。既定の「わからない」のときだけ試す
+    assert dlg.ka2.currentData() == "auto" and dlg.light.isChecked()
     names = [s.name for s in dlg.recipe().steps]
     assert "Kα2 なしを試す" in names and "非対称(放射光)" in names
-    dlg.ka2.setChecked(False)
+    for answer, kind in (("yes", "kalpha2_on"), ("no", "kalpha2_off")):
+        dlg.ka2.setCurrentIndex(dlg.ka2.findData(answer))
+        steps = dlg.recipe().steps
+        assert steps[0].kind == kind and "Kα2 なしを試す" not in [s.name for s in steps]
     dlg.asym.setCurrentIndex(dlg.asym.findData("on"))
     names = [s.name for s in dlg.recipe().steps]
     assert "Kα2 なしを試す" not in names and "非対称" in names
     wiz = StartWizard(win)
     qtbot.addWidget(wiz)
     assert wiz.page_run.n_background.value() == 12
-    assert wiz.page_run.ka2.isChecked() and wiz.page_run.light.isChecked()
+    assert wiz.page_run.ka2.currentData() == "auto" and wiz.page_run.light.isChecked()
+    assert [wiz.page_run.ka2.itemData(i) for i in range(wiz.page_run.ka2.count())] == [
+        "auto",
+        "yes",
+        "no",
+    ]
     assert wiz.page_run.lebail.isChecked()

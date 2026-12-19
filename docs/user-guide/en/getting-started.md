@@ -126,6 +126,10 @@ if the start is already right (the log then says that the initial values are bes
 more (monochromatized data; nothing happens for synchrotron or neutron data). When it is adopted, peak widths
 that had been fixed because they became negative with the Kα2 model are refined again. The radiation model is
 decided first, and then the position-correction and bump trials follow.
+If you know whether Kα2 is present, choose "yes" or "no" under "Is Kα2 present?" in the wizard: the
+refinement then uses that model and this trial is skipped (the default is "not sure"). Kα2 is present if
+high-angle peaks are split in two. It remains with a Ni filter or a diffracted-beam monochromator; an
+incident-beam monochromator (Ge(111), for example) leaves Kα1 only.
 "Lattice parameters and peak positions" first refines only the zero point; after the peak widths fit, "Choose the
 peak-position correction" tries zero point only / sample displacement only / both from the same values and
 chooses by χ². The main systematic error of flat-plate (Bragg-Brentano) samples is a height error of the
@@ -140,11 +144,19 @@ The next stage, "Try residual bumps as background", looks for broad bumps left i
 capillary or an amorphous component), adds Gaussian humps to the background, refines, and adopts them if Rwp
 improves by 0.5 points or more (the log gives the centre and width). If a hump shrinks to 10 times the peak
 width, it is fitting a peak misfit rather than a bump, and it is not adopted.
+If no hump is adopted here, the trial is repeated after the atomic coordinates and displacement parameters
+have been fitted (when you start from the CIF of a similar compound, for example, a bump can be hidden in
+the residual until the structure fits).
 The removal of Kα2, the humps and the common U_iso of light atoms adopted by the standard recipe are undone
 together with the values by Ctrl+Z ("Undo last refinement").
-For synchrotron data (λ < 1.2 Å) the asymmetry SH/L is refined as well (in the dialog of Refine →
-"Refine with standard recipe…" you can choose automatic / refine / fixed; choose "fixed" to keep a value calibrated with a
-standard). For phases whose scattering is
+For synchrotron data (λ < 1.2 Å) the asymmetry SH/L is refined as well. For laboratory X-ray and
+constant-wavelength neutron data, the last trial, "Try asymmetry", refines SH/L after the structure has
+been fitted and keeps it only if the fit improves significantly (the log gives the SH/L value and Rwp before
+and after). Asymmetry is the tail that low-angle peaks show on their low-angle side; if the value in the
+instrument settings is smaller than the real one, the tail is absorbed as a peak shift and the lattice
+parameters are biased (0.03–0.04% in real neutron examples). In the dialog of Refine →
+"Refine with standard recipe…" you can choose automatic / refine / fixed (choose "fixed" to keep a value
+calibrated with a standard). For phases whose scattering is
 dominated by heavy atoms (for example O in PbSO4), the "displacement parameters" stage uses one common U_iso for
 the light atoms (O, C, Li, …), because they cannot be determined individually (the log says so).
 If "Also run Le Bail (no structure)…" is ticked, the Rwp of a structure-free Le Bail fit (the lower limit
@@ -526,6 +538,7 @@ kaisetsu-cli selftest                                     self test
 The options of `refine` are the same as in the "standard recipe" dialog of the GUI (`--no-coordinates`,
 `--no-adp`, `--occupancy`, `--position auto|zero|displacement|both` (default auto; `--displacement` is the same as
 `--position displacement`), `--preferred-orientation`, `--roughness`, `--no-cell-scan`, `--no-kalpha2-trial`,
+`--kalpha2 auto|yes|no` (whether Kα2 is present; with yes / no that model is used and no trial is made),
 `--no-humps`, `--cycles`). If a refinement stopped at the evaluation limit without converging, a note ("Note:") is
 printed even with `-q`. The input project is not overwritten; the result is saved to `--out` or
 `<name>_refined.kaisetsu.json`. You can open the resulting project in the GUI to look at the plot.

@@ -168,10 +168,16 @@ def test_asymmetry_step_is_automatic_for_synchrotron_only() -> None:
         p.name for pat in step.patterns for p in proj.params.select(pat) if step.filter(proj, p)
     ]
     assert chosen == ["h0:inst:sh_l"]
+    # 最後の試行(「非対称を試す」)の対象は、放射光でない定波長のヒストグラムの方
+    trial = next(s for s in r.steps if s.name == "非対称を試す")
+    assert trial.filter is not None
+    assert [
+        p.name for pat in trial.patterns for p in proj.params.select(pat) if trial.filter(proj, p)
+    ] == ["h1:inst:sh_l"]
     names = [s.name for s in standard_recipe("*", "h*", asymmetry=True).steps]
-    assert "非対称" in names and "非対称(放射光)" not in names
+    assert "非対称" in names and "非対称(放射光)" not in names and "非対称を試す" not in names
     names = [s.name for s in standard_recipe("*", "h*", asymmetry=False).steps]
-    assert "非対称" not in names and "非対称(放射光)" not in names
+    assert not [n for n in names if n.startswith("非対称")]
 
 
 def test_recipe_skips_steps_without_target_parameters(data_dir: Path) -> None:
@@ -214,10 +220,17 @@ def test_standard_recipe_step_names_and_options() -> None:
         "位置の変調",  # 変調構造の相があるときだけ通る
         "変調ベクトル",
         "変位パラメータ",
+        "残差のこぶを背景に試す(構造を合わせたあと)",  # 先の試行で採らなかったときだけ
+        "非対称を試す",  # 放射光以外の定波長のヒストグラムがあるときだけ通る
         "最終(全パラメータ)",
     ]
     names = [s.name for s in standard_recipe("*", "h0", try_no_kalpha2=False).steps]
     assert "Kα2 なしを試す" not in names
+    # 構造を動かさない(Le Bail など)なら、こぶの再試行は無い(先の試行と同じ状態なので)
+    names = [s.name for s in standard_recipe("*", "h0", coordinates=False, adp=False).steps]
+    assert "残差のこぶを背景に試す(構造を合わせたあと)" not in names and "非対称を試す" in names
+    names = [s.name for s in standard_recipe("*", "h0", humps=False).steps]
+    assert not [n for n in names if n.startswith("残差のこぶ")]
     # 位置の補正を固定すると試行の段階は無く、「格子定数とピーク位置」が指定の補正を動かす
     for position in ("zero", "displacement", "both"):
         r = standard_recipe("*", "h0", position=position)  # type: ignore[arg-type]

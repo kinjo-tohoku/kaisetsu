@@ -617,7 +617,10 @@ class RecipeDialog(QDialog):
         # では動いた。動かさないを選べるように 3 択にする(レビュー 2026-12-16 GB-7)
         self.asym = QComboBox()
         for label, mode in (
-            (tr("ピーク非対称 (SH/L): 自動(放射光のデータだけ動かす)"), "auto"),
+            (
+                tr("ピーク非対称 (SH/L): 自動(放射光は動かす。ほかは最後に試して良ければ採る)"),
+                "auto",
+            ),
             (tr("ピーク非対称 (SH/L): 動かす"), "on"),
             (tr("ピーク非対称 (SH/L): 動かさない(校正済みの値を使う)"), "off"),
         ):
@@ -625,7 +628,9 @@ class RecipeDialog(QDialog):
         self.asym.setToolTip(
             tr(
                 "放射光(λ < 1.2 Å)の鋭いピークは、非対称が合わないと最強ピークの残差が Rwp を"
-                "決めるので、自動では放射光のデータだけ SH/L を動かします。標準試料で決めた値を"
+                "決めるので、自動ではピーク幅のあとで SH/L を動かします。実験室 X 線と定波長の"
+                "中性子は、構造を合わせたあとで SH/L を動かしてみて、有意に良くなったときだけ"
+                "採ります(低角のピークの裾が合わないと格子定数がずれます)。標準試料で決めた値を"
                 "そのまま使うときは「動かさない」にします"
             )
         )
@@ -633,12 +638,24 @@ class RecipeDialog(QDialog):
         self.rough = QCheckBox(
             tr("表面粗さを動かす(吸収の強い試料で U が負になるとき。Bragg-Brentano)")
         )
-        self.ka2 = QCheckBox(tr("Kα2 なしも試して良い方を採る(単色化されたデータかどうか)"))
-        self.ka2.setChecked(True)
+        # 実験室 X 線の Kα2(standard_recipe の kalpha2)。答えを知っていればそのとおりのモデルに
+        # して、わからないときだけ Kα2 なしを試す。以前は「Kα2 なしも試す」のチェックだけで、
+        # Kα2 があると分かっているデータでも Rwp の 0.3 ポイントの差で外しうる形だった
+        self.ka2 = QComboBox()
+        for label, mode in (
+            (tr("Kα2 があるか: わからない(Kα2 なしも試して良い方を採る)"), "auto"),
+            (tr("Kα2 があるか: ある"), "yes"),
+            (tr("Kα2 があるか: ない(Kα1 だけに単色化されている)"), "no"),
+        ):
+            self.ka2.addItem(label, mode)
         self.ka2.setToolTip(
             tr(
-                "ピーク幅のあとで Kα2 の強度比を 0 にして精密化し、Rwp が 0.3 ポイント以上下がれば"
-                "採用します。Kα2 の無い装置(放射光・中性子)では何もしません"
+                "実験室 X 線の設定です。高角のピークが 2 本に割れている(右に肩がある)なら Kα2 が"
+                "あります。Ni フィルタや回折側のモノクロメータでは残り、入射側のモノクロメータ"
+                "(Ge(111) など)では Kα1 だけになります。「ある」「ない」を選ぶと、そのとおりの"
+                "モデルで精密化して試行はしません。「わからない」では、ピーク幅のあとで Kα2 の"
+                "強度比を 0 にして精密化し、Rwp が 0.3 ポイント以上下がれば Kα2 なしを採ります。"
+                "放射光・中性子では何もしません"
             )
         )
         self.light = QCheckBox(tr("軽原子の U_iso を共通にする(重原子が散乱を支配するとき)"))
@@ -707,7 +724,7 @@ class RecipeDialog(QDialog):
             asymmetry={"on": True, "off": False}.get(str(self.asym.currentData())),
             preferred_orientation=self.po.isChecked(),
             roughness=self.rough.isChecked(),
-            try_no_kalpha2=self.ka2.isChecked(),
+            kalpha2=self.ka2.currentData(),
             light_atom_uiso=self.light.isChecked(),
             humps=self.humps.isChecked(),
             cell_scan=self.cell_scan.isChecked(),

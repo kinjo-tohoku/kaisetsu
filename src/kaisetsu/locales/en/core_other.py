@@ -43,6 +43,7 @@ T: dict[str, str] = {
     "表面粗さも動かす(Bragg-Brentano)": "Also refine surface roughness (Bragg-Brentano)",
     "格子定数の初期値を振らない": "Do not scan the initial lattice parameters",
     "Kα2 なしを試さない": "Do not try without Kα2",
+    "実験室 X 線に Kα2 があるか(auto: Kα2 なしも試して良い方を採る、yes: ある、no: ない。yes / no ではそのとおりのモデルにして試さない)": "Whether laboratory X-ray data contain Kα2 (auto: also try without Kα2 and keep the better fit; yes: present; no: absent. With yes / no that model is used and no trial is made)",
     "残差のこぶを背景のハンプにして試さない": "Do not try residual bumps as background humps",
     "精密化のログを全部出す": "Print the full refinement log",
     "じっくり自動探索: 状態を評価して手(選択配向・非対称など)を試し、有意に良くなった手だけを採る": "Thorough automatic search: assess the state, try moves (preferred orientation, asymmetry, ...) and keep only the moves that improve the fit significantly",

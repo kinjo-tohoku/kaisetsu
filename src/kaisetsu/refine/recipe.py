@@ -26,6 +26,7 @@ Le Bail 相があるときは、最初に強度の更新を収束まで回して
 from __future__ import annotations
 
 import fnmatch
+import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal
@@ -79,7 +80,10 @@ class Step:
     #: "refine"(普通の段階)、"kalpha2_trial"(Kα2 なしで合うか試して良い方を採る)、
     #: "hump_trial"(残差の広いこぶを背景のハンプにして合うか試す)、
     #: "position_trial"(ピーク位置の補正をゼロ点のみ / 試料変位のみ / 両方で試して採る)、
-    #: "cell_scan"(格子定数の初期値を振って谷を見つける。精密化はしない)
+    #: "cell_scan"(格子定数の初期値を振って谷を見つける。精密化はしない)、
+    #: "hump_retry"(構造を合わせたあとの hump_trial。先の試行でハンプを採っていれば飛ばす)、
+    #: "asymmetry_trial"(非対称 SH/L を動かして合うか試し、良ければ採る)、
+    #: "kalpha2_on" / "kalpha2_off"(Kα2 がある / ないという利用者の答えのとおりにモデルを決める)
     kind: str = "refine"
     #: 真なら、対象のパラメータが無いプロジェクトでは段階そのものが無いものとして扱う
     #: (磁気モーメントのように、ほとんどのプロジェクトには無い量の段階。`Recipe.steps_for`)
@@ -161,6 +165,8 @@ class Recipe:
     _guard_fixed: list[str] = field(default_factory=list, init=False, repr=False)
     #: `run` の開始時の全パラメータの値(Kα2 なしの試行が幅を合わせ直す出発点)
     _run_start: dict[str, float] = field(default_factory=dict, init=False, repr=False)
+    #: この `run` の中で、こぶの試行がハンプを採ったか(採っていれば構造のあとの再試行は飛ばす)
+    _hump_adopted: bool = field(default=False, init=False, repr=False)
 
     def add(self, name: str, patterns: Iterable[str], max_cycles: int = 15, **kw: object) -> Recipe:
         self.steps.append(Step(name, tuple(patterns), max_cycles, **kw))  # type: ignore[arg-type]
@@ -222,6 +228,7 @@ class Recipe:
             if any(p.name.endswith(f":{tail}") for tail in POSITION_TAILS)
         }
         self._guard_fixed = []
+        self._hump_adopted = False
         self._run_start = project.snapshot()
         lb_cycles = 3 if _has_le_bail(project) else 0
         lb_initialized = False
@@ -233,6 +240,10 @@ class Recipe:
         for index, step in enumerate(steps):
             if step_started is not None:
                 step_started(step)
+            if step.kind in ("kalpha2_on", "kalpha2_off"):
+                # 放射線のモデルは、幅の初期値・格子定数の走査・Le Bail の抽出より前に決める
+                self._kalpha2_set(project, step)
+                continue
             if step.kind == "width_start":
                 # 格子定数の走査と Le Bail の抽出の前に、幅の桁をデータに合わせる
                 self._width_start(project, step)
@@ -245,11 +256,22 @@ class Recipe:
             if lb_cycles and not lb_initialized:
                 project.le_bail_update(max_iter=LE_BAIL_UPDATE_MAX, weighted=False)
                 lb_initialized = True
-            if step.kind in ("kalpha2_trial", "hump_trial", "position_trial"):
+            if step.kind == "hump_retry" and self._hump_adopted:
+                self._log(project, step, tr("先の段階でハンプを採ったので飛ばします"))
+                continue
+            if step.kind in (
+                "kalpha2_trial",
+                "hump_trial",
+                "hump_retry",
+                "position_trial",
+                "asymmetry_trial",
+            ):
                 trial_fn = {
                     "kalpha2_trial": self._kalpha2_trial,
                     "hump_trial": self._hump_trial,
+                    "hump_retry": self._hump_trial,
                     "position_trial": self._position_trial,
+                    "asymmetry_trial": self._asymmetry_trial,
                 }[step.kind]
                 trial = trial_fn(project, step, iteration_progress)
                 if trial is not None:
@@ -676,6 +698,169 @@ class Recipe:
         )
         return None
 
+    def _kalpha2_set(self, project: Project, step: Step) -> None:
+        """利用者の答え(Kα2 がある / ない)のとおりに放射線のモデルを決める。試行はしない。
+
+        「ない」は Kα2 の強度比を 0 に、「ある」は 0 になっていた強度比(前の実行で Kα2 なしを
+        採ったあとなど)を既定の値に戻す。Kα2 の波長を持たない装置(放射光、中性子、Kα1 だけの
+        設定)では何も変えない。答えを知っている利用者の指定を、Rwp の小さな差で覆さないための
+        段階(「わからない」のときだけ `_kalpha2_trial` で試す)。
+        """
+        on = step.kind == "kalpha2_on"
+        changed: list[str] = []
+        missing: list[str] = []
+        for i, h in enumerate(project.histograms):
+            if h.is_tof or not isinstance(h.instrument, CWInstrument):
+                continue
+            rad = h.instrument.radiation
+            if not rad.is_xray:
+                continue
+            if rad.wavelength2 is None:
+                if on:
+                    missing.append(f"h{i}")
+                continue
+            new = kalpha2_radiation(rad, "yes" if on else "no")
+            if new is not rad:
+                h.instrument.radiation = new
+                changed.append(f"h{i}")
+        if changed:
+            project.invalidate_results()
+        hists = ", ".join(changed)
+        if on and changed:
+            text = tr(
+                "Kα2 ありのモデルにしました({hists}。強度比 {ratio:g})",
+                hists=hists,
+                ratio=KALPHA2_DEFAULT_RATIO,
+            )
+        elif on and missing:
+            text = tr(
+                "装置の設定に Kα2 の波長がありません({hists})。Kα2 ありにするには、"
+                "装置の設定で「Kα2 あり」を選んでください",
+                hists=", ".join(missing),
+            )
+        elif on:
+            text = tr("Kα2 ありのモデルのまま進めます(Kα2 なしは試しません)")
+        elif changed:
+            text = tr("Kα2 なしのモデルにしました({hists})", hists=hists)
+        else:
+            text = tr("Kα2 の無いモデルです(何も変えません)")
+        self._log(project, step, text)
+
+    def _asymmetry_trial(
+        self,
+        project: Project,
+        step: Step,
+        iteration_progress: Callable[[int, float], None] | None,
+    ) -> FitResult | None:
+        """定波長(放射光以外)のデータで、非対称 SH/L を動かして合うか試し、良ければ採る。
+
+        実験室 X 線と定波長中性子では、SH/L は装置の設定の値(プリセットで 0.04 / 0.02)のまま
+        固定している。実際の値がそれより大きいと、低角のピークの低角側の裾が合わず、その分が
+        ピーク位置のずれとして試料変位に吸われて格子定数がずれる(中性子 3T2 の LaMnO3 と
+        Na2Ca3Al2F14: SH/L 0.02 のままで格子定数が +0.03〜0.04%、動かすと 0.075〜0.081 になって
+        0.01% 以下。docs/validation/analogue_start.md)。人の精密化は普通に非対称を動かしている。
+
+        今の自由パラメータに SH/L を足して精密化し、じっくり自動探索と同じ基準
+        (`kaisetsu.refine.search.criteria.thresholds`: 有効データ数での F 検定と、変数 1 つあたり
+        残差 3% の実用上の下限)を超えて良くなり、あり得ない値・決まらない変数
+        (`Assessment.hard_keys`: 下限 0 への張り付き、負の U、負のガウス幅など)が新しく出なければ
+        採る。そうでなければ値も vary の旗も元に戻す。構造が合っていないと判定が当てにならない
+        ので、座標と変位パラメータの段階のあとに置く。
+        """
+        from kaisetsu.refine.search.assess import assess
+        from kaisetsu.refine.search.criteria import reduction, thresholds
+
+        names = [
+            q.name
+            for pat in step.patterns
+            for q in project.params.select(pat)
+            if _is_asymmetry_trial_target(project, q)
+        ]
+        if not names or not project.params.free():
+            self._log(project, step, tr("対象のパラメータが無いので飛ばします"))
+            return None
+        state = _ModelState.capture(project)
+        guard_fixed = list(self._guard_fixed)
+        before = assess(project)
+        start = {n: project.params[n].value for n in names}
+        res: FitResult | None = None
+        after = None
+        try:
+            project.vary(*names)
+            snapshot = project.snapshot()
+            try:
+                res = project.refine(
+                    max_cycles=step.max_cycles,
+                    progress=iteration_progress,
+                    le_bail_cycles=3 if _has_le_bail(project) else 0,
+                )
+                if self.guard_widths:
+                    res = self._guard_widths(
+                        project, step, snapshot, res, iteration_progress, final=False
+                    )
+                after = assess(project)
+            except (PatternSizeError, ValueError, np.linalg.LinAlgError) as exc:
+                res = None
+                self._log(project, step, tr("非対称の試行でエラー({error})", error=exc))
+        except BaseException:
+            # 中止など。試しに動かした SH/L を残さない
+            state.restore(project)
+            self._guard_fixed = guard_fixed
+            raise
+        if res is None or after is None:
+            state.restore(project)
+            self._guard_fixed = guard_fixed
+            return None
+        new = {
+            k
+            for k in after.hard_keys - before.hard_keys
+            if not (k[0] == "undetermined" and k[1] in before.free)
+        }
+        gain = (before.ssq - after.ssq) / after.ssq if after.ssq > 0.0 else float("-inf")
+        _stat, need = thresholds(before, after, len(names))
+        values = ", ".join(
+            f"{n.split(':')[0]}: {start[n]:.3g} → {project.params[n].value:.3g}" for n in names
+        )
+        if not new and math.isfinite(gain) and gain >= need:
+            self._log(
+                project,
+                step,
+                tr(
+                    "非対称 SH/L を動かしました({values}。Rwp {before:.2f}% → {after:.2f}%、"
+                    "残差 {gain:.1f}% 減)。低角のピークの裾が、装置の設定の値では合って"
+                    "いませんでした。格子定数にも効く補正です",
+                    values=values,
+                    before=100 * before.rwp,
+                    after=100 * after.rwp,
+                    gain=100 * reduction(gain),
+                ),
+            )
+            return res
+        if new:
+            problems = "; ".join(i.message for i in after.issues if i.key in new)
+            text = tr(
+                "非対称 SH/L を動かすと、あり得ない値・決まらない変数が出るので採りません"
+                "({values}。Rwp {before:.2f}% → {after:.2f}%。{problems})。"
+                "装置の設定の値のまま進めます",
+                values=values,
+                before=100 * before.rwp,
+                after=100 * after.rwp,
+                problems=problems,
+            )
+        else:
+            text = tr(
+                "非対称 SH/L を動かしても良くなりません(Rwp {before:.2f}% → {after:.2f}%。"
+                "残差の減少 {gain:+.2f}%、基準 {need:.2f}%)。装置の設定の値のまま進めます",
+                before=100 * before.rwp,
+                after=100 * after.rwp,
+                gain=100 * reduction(gain),
+                need=100 * reduction(need),
+            )
+        state.restore(project)
+        self._guard_fixed = guard_fixed
+        self._log(project, step, text)
+        return None
+
     def _hump_trial(
         self,
         project: Project,
@@ -798,6 +983,7 @@ class Recipe:
                     after=100 * rwp1,
                 ),
             )
+            self._hump_adopted = True
             return res
         state.restore(project)
         if cands:
@@ -1217,6 +1403,8 @@ POSITION_TRIAL_CONTINUE = 2
 LIGHT_ATOM_FRACTION = 0.3
 #: Kα2 なしを採用する Rwp の改善の下限(0.3 ポイント)
 KALPHA2_GAIN = 0.003
+#: 「Kα2 がある」と指定されたのに強度比が 0 だったときに戻す値(装置のプリセットと同じ)
+KALPHA2_DEFAULT_RATIO = 0.5
 #: Kα2 なしの試行を W だけ動かした時点で打ち切る、元の Rwp に対する比。Kα2 のあるデータで
 #: Kα2 を外すと二重線の肩が残り、残りの幅(U, V, X, Y)を動かしても戻らない(実データの FAP で
 #: W だけで 9.25% → 27%。最後まで回すと試行だけで 18 秒かかっていた)
@@ -1239,6 +1427,25 @@ HUMP_MIN_WIDTH_FACTOR = 10.0
 SYNCHROTRON_WAVELENGTH_MAX = 1.2
 
 
+#: 実験室 X 線の Kα2 の扱い: "auto"(試して決める)、"yes"(ある)、"no"(ない)
+KAlpha2Choice = Literal["auto", "yes", "no", "keep"]
+
+
+def kalpha2_radiation(rad: Radiation, choice: str) -> Radiation:
+    """Kα2 がある("yes")/ ない("no")という答えのとおりにした放射線を返す。
+
+    変える所が無ければ同じものを返す(Kα2 の波長を持たない放射線、もうそのとおりのもの、
+    "auto" など)。「ある」で強度比が 0 のときは KALPHA2_DEFAULT_RATIO に戻す。
+    """
+    if not rad.is_xray or rad.wavelength2 is None:
+        return rad
+    if choice == "no" and rad.ratio2 > 0.0:
+        return replace(rad, ratio2=0.0)
+    if choice == "yes" and rad.ratio2 <= 0.0:
+        return replace(rad, ratio2=KALPHA2_DEFAULT_RATIO)
+    return rad
+
+
 def _has_le_bail(project: Project) -> bool:
     return any(ph.le_bail and ph.f2_update for ph in project.phases.values())
 
@@ -1250,6 +1457,20 @@ def _is_synchrotron(project: Project, p: Parameter) -> bool:
         return False
     rad = h.instrument.radiation
     return rad.is_xray and rad.wavelength < SYNCHROTRON_WAVELENGTH_MAX
+
+
+def _is_asymmetry_trial_target(project: Project, p: Parameter) -> bool:
+    """非対称の試行の対象: 定波長で放射光でないヒストグラムの、いま固定されている SH/L。
+
+    放射光は早い段階で動かす(`_is_synchrotron`)。もう動いているもの、対称性や拘束で動かせない
+    ものは対象にしない。
+    """
+    h = _hist_of(project, p)
+    if h is None or h.is_tof or not isinstance(h.instrument, CWInstrument):
+        return False
+    if not p.name.endswith(":inst:sh_l") or p.vary or p.locked or p.tie is not None:
+        return False
+    return not _is_synchrotron(project, p)
 
 
 def light_atom_uiso_groups(project: Project) -> list[tuple[str, list[str], float]]:
@@ -1627,6 +1848,7 @@ def standard_recipe(
     light_atom_uiso: bool = True,
     humps: bool = True,
     cell_scan: bool = True,
+    kalpha2: KAlpha2Choice | None = None,
 ) -> Recipe:
     """標準の段階的精密化レシピ。
 
@@ -1639,21 +1861,31 @@ def standard_recipe(
             "zero" はゼロ点だけ、"displacement" は試料変位だけ(Bragg-Brentano では高さずれ、
             Debye-Scherrer では x, y ずれ、TOF ではゼロ点)、"both" は両方
         sample_displacement: 旧引数。True なら position="displacement" と同じ
-        asymmetry: 軸発散 SH/L(FCJ 非対称)を動かす。None(既定)なら放射光(λ < 1.2 Å)の
-            ヒストグラムだけ動かす(FWHM 0.02° 級のピークでは形が合わないと最強ピークの残差が
-            Rwp を決める)
+        asymmetry: 軸発散 SH/L(FCJ 非対称)を動かす。None(既定)なら、放射光(λ < 1.2 Å)の
+            ヒストグラムはピーク幅のあとで動かし(FWHM 0.02° 級のピークでは形が合わないと
+            最強ピークの残差が Rwp を決める)、それ以外の定波長のヒストグラム(実験室 X 線、
+            中性子)は構造を合わせたあとで動かしてみて、有意に良くなれば採る
+            (`Recipe._asymmetry_trial`)。False なら装置の設定の値のまま動かさない
         preferred_orientation: March-Dollase r を動かす
         roughness: 表面粗さ(Suortti の a。b は 1 に固定)を動かす。Bragg-Brentano の
             ヒストグラムだけに適用。
             吸収の強い試料で変位パラメータが負になるときに有効
         try_no_kalpha2: ピーク幅のあとで Kα2 を外した方が合うか試し、Rwp が 0.3 ポイント以上
-            下がれば採用する(ラベルが Kα1 でも単色化されていないデータがあり、逆もある)
+            下がれば採用する(ラベルが Kα1 でも単色化されていないデータがあり、逆もある)。
+            kalpha2 を与えたときは無視する
+        kalpha2: 実験室 X 線のデータに Kα2 があるか。"auto"(わからない)は try_no_kalpha2=True と
+            同じで、Kα2 なしを試して良い方を採る。"yes"(ある)と "no"(ない)は最初にその
+            とおりのモデルにして、試行はしない(`Recipe._kalpha2_set`)。None(既定)は
+            try_no_kalpha2 に従う
         light_atom_uiso: 重原子が散乱能の 70% 以上を占める相では、軽原子(Z ≤ 10)の U_iso を
             共通の 1 つにする(個別には決まらず下限に張り付くため)。閾値未満で個別に動かした
             場合も、負か下限に張り付いたサイトがあれば共通化してやり直す
         humps: ピーク幅のあとで残差の広いこぶ(ガラスキャピラリ・非晶質成分)を背景のガウスの
             ハンプにして試し、Rwp が 0.5 ポイント以上下がれば採用する。人が足したハンプ
-            (h*:hump*:*)は「スケールと背景」で背景と一緒に動く
+            (h*:hump*:*)は「スケールと背景」で背景と一緒に動く。そこで採らなかったときは、
+            座標と変位パラメータを合わせたあとでもう一度試す(類縁化合物の構造から始めると、
+            構造が合うまでは Rwp が高く、こぶの寄与が相対的に小さい。Rb2ReCl6 の実験室 X 線:
+            最初の試行は Rwp 19.1% の時点で改善 0.4 ポイント、構造のあとは 14.4 → 12.9%)
         cell_scan: 最初に格子定数の初期値を ±1% の範囲で振り(刻みは高角端のピーク幅)、
             計算ピークが観測ピークに重なる谷の初期値から始める(±1% に谷が無ければ ±3%)。
             初期値が谷の外だと最小二乗は格子定数を動かせない(放射光級の鋭いピークでは 0.6% の
@@ -1671,7 +1903,15 @@ def standard_recipe(
                 position=position,
             )
         )
+    if kalpha2 is None:
+        kalpha2 = "auto" if try_no_kalpha2 else "keep"
+    if kalpha2 not in ("auto", "yes", "no", "keep"):
+        raise ValueError(tr("kalpha2 は auto / yes / no のどれかです: {value!r}", value=kalpha2))
     r = Recipe("標準")
+    if kalpha2 == "yes":
+        r.add("Kα2 ありにする", [], 1, kind="kalpha2_on")
+    elif kalpha2 == "no":
+        r.add("Kα2 なしにする", [], 1, kind="kalpha2_off")
     r.add("ピーク幅の初期値をデータに合わせる", [f"{hist}:inst:*"], 1, kind="width_start")
     if cell_scan:
         r.add("格子定数の初期値を振る", [f"{phase}:cell:*"], 1, kind="cell_scan")
@@ -1718,7 +1958,7 @@ def standard_recipe(
         ],
         15,
     )
-    if try_no_kalpha2:
+    if kalpha2 == "auto":
         # 放射線のモデルを先に決める。誤ったモデル(単色のデータに Kα2)のまま位置の補正や
         # 残差のこぶを選ぶと、その判断が後で見直されない(レビュー 2026-12-12 RA-2)
         r.add("Kα2 なしを試す", [], 10, kind="kalpha2_trial")
@@ -1795,6 +2035,19 @@ def standard_recipe(
             [f"{phase}:*:occ"],
             15,
             filter=_occupancy_is_refinable,
+        )
+    if humps and (coordinates or adp):
+        # 構造が合ったところで、先の試行で採らなかったこぶをもう一度試す
+        r.add("残差のこぶを背景に試す(構造を合わせたあと)", [], 10, kind="hump_retry")
+    if asymmetry is None:
+        # 放射光以外の定波長のデータ。対象が無ければ(放射光だけ、TOF だけ)段階ごと無い
+        r.add(
+            "非対称を試す",
+            [f"{hist}:inst:sh_l"],
+            20,
+            kind="asymmetry_trial",
+            filter=_is_asymmetry_trial_target,
+            optional=True,
         )
     r.add("最終(全パラメータ)", [], 30)
     return r
