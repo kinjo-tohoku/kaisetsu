@@ -89,12 +89,31 @@ def read_structure(
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(tr("CIF ファイルが見つかりません: {path}", path=path))
-    doc = read_cif_document(path)
+    skipped: list[tuple[str, str]] = []
+    doc = read_cif_document(path, skipped)
     cif_block = _structure_block(doc) if block is None else doc.find_block(block)
+    if skipped and (cif_block is None or len(cif_block.find_values("_atom_site_fract_x")) == 0):
+        # 読めたブロックに構造が無い: 飛ばしたブロック(書式の崩れ)が読みたかったもの
+        name, reason = skipped[0]
+        raise ValueError(
+            tr(
+                "CIF {name} を解釈できません: {error}",
+                name=path.name,
+                error=f"data_{name}: {reason}",
+            )
+        )
     if cif_block is None:
         raise ValueError(tr("CIF にブロック {block!r} がありません", block=block))
     st = gemmi.make_small_structure_from_block(cif_block)
     notes = _Notes(path.name, warnings)
+    for name, reason in skipped:
+        notes.warn(
+            tr(
+                "データブロック {block} は書式が崩れていて読めないので、飛ばしました({reason})",
+                block=name,
+                reason=reason,
+            )
+        )
     if block is None:
         # 相が 2 つ以上入った CIF(複数相の精密化の書き出しなど)は、最初の相だけを読む
         others = [
@@ -561,11 +580,146 @@ def _rename_duplicate_blocks(text: str) -> str:
     return "".join(out)
 
 
-def read_cif_document(path: Path) -> gemmi.cif.Document:
+_GLUED_UNKNOWN_RE = re.compile(r"^(\s*_[^\s?]+)\?(\s*(?:#.*)?)$")
+
+
+def _separate_glued_unknowns(text: str) -> str:
+    """項目の名前のすぐ後ろに値の「?」が付いた行(`_tag?`)を、`_tag ?` に直す。
+
+    FullProf が書くプロファイルの CIF(`…_prof.cif`)は、桁をそろえた書式で名前が長い項目の空白が
+    無くなる(`_diffrn_measurement_device_type?`)。gemmi は値の無い項目として読まない。
+    """
+    out: list[str] = []
+    in_text_field = False
+    for line in text.splitlines(keepends=True):
+        if line.startswith(";"):
+            in_text_field = not in_text_field
+        elif not in_text_field:
+            body = line.rstrip("\r\n")
+            m = _GLUED_UNKNOWN_RE.match(body)
+            if m is not None:
+                line = f"{m.group(1)} ?{m.group(2)}" + line[len(body) :]
+        out.append(line)
+    return "".join(out)
+
+
+def _drop_valueless_items(text: str) -> str:
+    """値の無い項目の行と、行の無い `loop_`(見出しだけ)を落とす。
+
+    FullProf は、複数相の CIF の 2 つ目以降の相に見出しだけの `loop_` を書き、飛行時間法の
+    プロファイルの CIF では `loop_` の前に名前だけの行を書く。どちらも gemmi は読まない。値が次の
+    行にある書き方(セミコロンの文章、次の行の値)は落とさない。
+    """
+    lines = text.splitlines(keepends=True)
+
+    def bare(line: str) -> str:
+        return line.split("#", 1)[0].strip()
+
+    keep = [True] * len(lines)
+    in_text_field = False
+    header: list[
+        int
+    ] = []  # 読んでいる途中の loop_ の見出しの行(loop_ の行を含む)。空なら見出しの外
+    for i, line in enumerate(lines):
+        if line.startswith(";"):
+            in_text_field = not in_text_field
+            header = []
+            continue
+        token = bare(line)
+        if in_text_field or not token:
+            continue
+        words = token.split()
+        keyword = words[0].lower()
+        starts_item = words[0].startswith("_") or keyword == "loop_" or keyword.startswith("data_")
+        if header:
+            if all(w.startswith("_") for w in words):
+                header.append(i)
+                continue
+            if starts_item:
+                # 値が 1 つも無いまま次の項目に来た: この loop_ は見出しだけ
+                for k in header:
+                    keep[k] = False
+            header = []
+        if keyword == "loop_":
+            header = [i] if all(w.startswith("_") for w in words[1:]) else []
+            continue
+        if len(words) == 1 and words[0].startswith("_"):
+            j = i + 1
+            while j < len(lines) and not lines[j].startswith(";") and not bare(lines[j]):
+                j += 1
+            if j >= len(lines):
+                keep[i] = False
+            elif not lines[j].startswith(";"):
+                following = bare(lines[j]).lower()
+                keep[i] = not following.startswith(("_", "loop_", "data_"))
+    for k in header:  # 見出しだけでファイルが終わった
+        keep[k] = False
+    return "".join(line for line, k in zip(lines, keep, strict=True) if k)
+
+
+def _split_data_blocks(text: str) -> list[str]:
+    """`data_` の見出しごとに文字列を分ける(最初の見出しより前の行は最初のブロックに付ける)。"""
+    starts: list[int] = []
+    pos = 0
+    in_text_field = False
+    for line in text.splitlines(keepends=True):
+        if line.startswith(";"):
+            in_text_field = not in_text_field
+        elif not in_text_field and _DATA_HEADING_RE.match(line) is not None:
+            starts.append(pos)
+        pos += len(line)
+    if len(starts) < 2:
+        return [text]
+    pieces = [text[a:b] for a, b in zip(starts, [*starts[1:], len(text)], strict=True)]
+    pieces[0] = text[: starts[0]] + pieces[0]
+    return pieces
+
+
+def _salvage_blocks(text: str, skipped: list[tuple[str, str]]) -> gemmi.cif.Document | None:
+    """ブロックごとに読んで、読めたブロックだけの文書を返す。飛ばしたブロックは skipped に足す。
+
+    読めるブロックが無いか、ブロックが 1 つだけなら None。FullProf は、磁気の相のブロックに行の無い
+    `loop_` と値の無い項目を書く(核の相のブロックは正しい)。1 つのブロックの崩れで全体が読めない
+    ことを避ける。
+    """
+    pieces = _split_data_blocks(text)
+    if len(pieces) < 2:
+        return None
+    good: list[str] = []
+    dropped: list[tuple[str, str]] = []
+    for piece in pieces:
+        try:
+            gemmi.cif.read_string(piece)
+        except (ValueError, RuntimeError) as exc:
+            m = next(
+                (h for h in map(_DATA_HEADING_RE.match, piece.splitlines()) if h is not None), None
+            )
+            # gemmi の文言の頭の「string:行:桁(位置):」は、分けた文字列の中の位置なので落とす
+            reason = re.sub(r"^string:[\d:()]*\s*(in data_\S*:\s*)?", "", str(exc))
+            dropped.append((m.group(2) if m is not None else "?", reason))
+        else:
+            good.append(piece)
+    if not good or not dropped:
+        return None
+    try:
+        doc = gemmi.cif.read_string("".join(good))
+    except (ValueError, RuntimeError):
+        return None
+    skipped.extend(dropped)
+    return doc
+
+
+def read_cif_document(
+    path: Path, skipped: list[tuple[str, str]] | None = None
+) -> gemmi.cif.Document:
     """CIF を gemmi で読む。`data_` 見出しの無いファイル(一部のソフトが書き出す)は見出しを補う。
 
-    同じ名前のデータブロックが複数あるファイルは、名前を付け直して読む(`_rename_duplicate_blocks`)。
-    文字コードは `_decode_cif` で判定する。pdCIF の粉末データの読み込み(`io.readers.pdcif`)も使う。
+    そのままでは読めないファイルは、直せる崩れを直して読む: 同じ名前のデータブロック
+    (`_rename_duplicate_blocks`)、名前に付いた「?」(`_separate_glued_unknowns`)、値の無い項目
+    (`_drop_valueless_items`)。それでも読めなければ、
+    書式の崩れたブロックを飛ばして残りを読む(`_salvage_blocks`。飛ばしたブロックの名前と理由を
+    skipped に足す)。文字コードは `_decode_cif` で判定する。pdCIF の粉末データの読み込み
+    (`io.readers.pdcif`)も使う。
     """
     text = _decode_cif(path.read_bytes())
     try:
@@ -573,12 +727,20 @@ def read_cif_document(path: Path) -> gemmi.cif.Document:
     except (ValueError, RuntimeError) as exc:
         if re.search(r"^\s*data_", text, flags=re.MULTILINE):
             error: Exception = exc
-            renamed = _rename_duplicate_blocks(text)
-            if renamed != text:
+            repaired = _drop_valueless_items(
+                _separate_glued_unknowns(_rename_duplicate_blocks(text))
+            )
+            if repaired != text:
                 try:
-                    return gemmi.cif.read_string(renamed)
-                except (ValueError, RuntimeError) as exc_renamed:
-                    error = exc_renamed
+                    return gemmi.cif.read_string(repaired)
+                except (ValueError, RuntimeError) as exc_repaired:
+                    error = exc_repaired
+            dropped: list[tuple[str, str]] = []
+            doc = _salvage_blocks(repaired, dropped)
+            if doc is not None:
+                if skipped is not None:
+                    skipped.extend(dropped)
+                return doc
             raise ValueError(
                 tr("CIF {name} を解釈できません: {error}", name=path.name, error=error)
             ) from error

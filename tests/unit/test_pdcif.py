@@ -51,3 +51,27 @@ _pd_meas_intensity_total
     # 重みの列が無ければ Poisson(1/y)
     assert d.weight is not None and np.allclose(d.weight, 1.0 / d.y)
     assert d.metadata["n_dropped"] == 1
+
+
+def test_fullprof_profile_cif(tmp_path: Path) -> None:
+    """FullProf のプロファイルの CIF の崩れ: 名前に付いた ?、loop_ の前の値の無い項目。"""
+    text = """data_test
+_diffrn_source                 ?
+_diffrn_measurement_device_type?
+_diffrn_radiation_wavelength 1.5406
+_pd_proc_2theta_corrected
+
+loop_
+_pd_proc_point_id
+_pd_proc_2theta_corrected
+_pd_proc_intensity_total
+_pd_calc_intensity_total
+     1     10.0000    4327(70)   4341.0
+     2     10.1000    4324(70)   4325.9
+     3     10.2000    4119(67)   4295.7
+"""
+    p = tmp_path / "fp_prof.cif"
+    p.write_text(text, encoding="utf-8")
+    d = read_pdcif(p)
+    assert np.allclose(d.x, [10.0, 10.1, 10.2])
+    assert np.allclose(d.y, [4327.0, 4324.0, 4119.0])

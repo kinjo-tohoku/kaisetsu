@@ -1,4 +1,8 @@
-"""CIF のデータブロックの選び方: 同じ名前のブロックが複数ある、相が 2 つ以上ある。"""
+"""CIF のデータブロックの選び方と、書式の崩れたファイルの読み方。
+
+同じ名前のブロックが複数ある、相が 2 つ以上ある、見出しだけの loop_ や値の無い項目がある
+(どれも FullProf が書く CIF にある)、崩れたブロックを飛ばして残りを読む。
+"""
 
 from __future__ import annotations
 
@@ -6,7 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from kaisetsu.crystal.cif import _rename_duplicate_blocks, read_structure
+from kaisetsu.crystal.cif import (
+    _drop_valueless_items,
+    _rename_duplicate_blocks,
+    _separate_glued_unknowns,
+    read_structure,
+)
 
 PHASE = """_cell_length_a {a}
 _cell_length_b {a}
@@ -81,8 +90,100 @@ def test_rename_duplicate_blocks() -> None:
 
 
 def test_other_errors_are_still_reported(tmp_path: Path) -> None:
-    """ブロックの名前を付け直しても読めないファイル(同じ項目が 2 回)は、これまでどおり断る。"""
+    """構造のブロックそのものに直せない誤り(同じ項目が 2 回)があれば、これまでどおり断る。"""
     path = tmp_path / "broken.cif"
-    path.write_text(f"data_a\n_cell_length_a 1\n_cell_length_a 2\ndata_a\n{NACL}", encoding="utf-8")
+    path.write_text(f"data_a\n_cell_length_a 1\n{NACL}", encoding="utf-8")
     with pytest.raises(ValueError, match="解釈できません"):
         read_structure(path)
+
+
+#: FullProf が 2 つ目以降の相のブロックに書く、見出しだけの loop_ と、値の無い項目
+HEADER_ONLY_LOOP = """loop_
+    _atom_type_symbol
+    _atom_type_scat_length_neutron
+    _atom_type_scat_source
+
+# 6. POWDER SPECIMEN AND CRYSTAL DATA
+
+_symmetry_cell_setting
+"""
+
+
+def test_header_only_loops_and_valueless_items_are_repaired(tmp_path: Path) -> None:
+    """2 つ目の相のブロックに見出しだけの loop_ があるファイル。以前は全体が読めなかった。"""
+    path = tmp_path / "fullprof.cif"
+    path.write_text(
+        f"data_global\ndata_first\n{NACL}data_global\ndata_second\n{HEADER_ONLY_LOOP}{VANADIUM}",
+        encoding="utf-8",
+    )
+    notes: list[str] = []
+    st = read_structure(path, warnings=notes)
+    assert [s.label for s in st.sites] == ["Na1", "Cl1"]
+    assert any("2 個" in n and "second" in n for n in notes)
+    assert not any("飛ばしました" in n for n in notes)
+    assert [s.label for s in read_structure(path, block="second").sites] == ["V1"]
+
+
+def test_malformed_block_is_skipped(tmp_path: Path) -> None:
+    """直せない崩れ(値の数が合わない loop_)のあるブロックは飛ばして、残りを読み、知らせる。"""
+    broken = "loop_\n_refln_index_h\n_refln_index_k\n1 2 3\n"
+    path = tmp_path / "one_bad_block.cif"
+    path.write_text(f"data_good\n{NACL}data_bad\n{VANADIUM}{broken}", encoding="utf-8")
+    notes: list[str] = []
+    st = read_structure(path, warnings=notes)
+    assert [s.label for s in st.sites] == ["Na1", "Cl1"]
+    skipped = [n for n in notes if "飛ばしました" in n]
+    assert len(skipped) == 1 and "bad" in skipped[0]
+    # 読みたい構造のブロックが崩れているときは、その理由を出して断る
+    only_bad = tmp_path / "structure_block_bad.cif"
+    only_bad.write_text(
+        f"data_info\n_publ_section_title 'x'\ndata_bad\n{VANADIUM}{broken}", "utf-8"
+    )
+    with pytest.raises(ValueError, match=r"解釈できません.*data_bad"):
+        read_structure(only_bad)
+
+
+def test_separate_glued_unknowns(tmp_path: Path) -> None:
+    """項目の名前のすぐ後ろに ? が付いた行(FullProf のプロファイルの CIF)。"""
+    text = (
+        "_diffrn_source                 ?\n_diffrn_measurement_device_type?   \n_note\n;\n_a?\n;\n"
+    )
+    fixed = _separate_glued_unknowns(text)
+    assert fixed.splitlines() == [
+        "_diffrn_source                 ?",
+        "_diffrn_measurement_device_type ?   ",
+        "_note",
+        ";",
+        "_a?",  # セミコロンの文章の中はそのまま
+        ";",
+    ]
+    path = tmp_path / "glued.cif"
+    path.write_text(f"data_x\n_diffrn_measurement_device_type?\n{NACL}", encoding="utf-8")
+    assert len(read_structure(path).sites) == 2
+
+
+def test_drop_valueless_items() -> None:
+    text = (
+        "data_x\n"
+        "_kept_text\n; 次の行からの文章\n;\n"
+        "_kept_next_line  # 値は次の行\n'value'\n"
+        "_dropped\n\n# 注釈\n"
+        "loop_\n_a\n_b\n1 2\n3 4\n"
+        "loop_\n_empty_1\n_empty_2\n\n"
+        "_after 5\n"
+        "_dropped_before_loop\n\nloop_\n_c\n7\n"
+        "loop_\n_empty_at_end\n"
+    )
+    kept = [ln for ln in _drop_valueless_items(text).splitlines() if ln.startswith(("_", "loop_"))]
+    assert kept == [
+        "_kept_text",
+        "_kept_next_line  # 値は次の行",
+        "loop_",
+        "_a",
+        "_b",
+        "_after 5",
+        "loop_",
+        "_c",
+    ]
+    good = "data_x\nloop_\n_a\n_b\n1 2\n_c 3\n_d\n;\ntext\n;\n"
+    assert _drop_valueless_items(good) == good
