@@ -83,6 +83,7 @@ class Step:
     #: "cell_scan"(格子定数の初期値を振って谷を見つける。精密化はしない)、
     #: "hump_retry"(構造を合わせたあとの hump_trial。先の試行でハンプを採っていれば飛ばす)、
     #: "asymmetry_trial"(非対称 SH/L を動かして合うか試し、良ければ採る)、
+    #: "structure_check"(決まらなかった原子座標・変位パラメータを出発の値に戻して固定する)、
     #: "kalpha2_on" / "kalpha2_off"(Kα2 がある / ないという利用者の答えのとおりにモデルを決める)
     kind: str = "refine"
     #: 真なら、対象のパラメータが無いプロジェクトでは段階そのものが無いものとして扱う
@@ -265,6 +266,7 @@ class Recipe:
                 "hump_retry",
                 "position_trial",
                 "asymmetry_trial",
+                "structure_check",
             ):
                 trial_fn = {
                     "kalpha2_trial": self._kalpha2_trial,
@@ -272,6 +274,7 @@ class Recipe:
                     "hump_retry": self._hump_trial,
                     "position_trial": self._position_trial,
                     "asymmetry_trial": self._asymmetry_trial,
+                    "structure_check": self._structure_check,
                 }[step.kind]
                 trial = trial_fn(project, step, iteration_progress)
                 if trial is not None:
@@ -766,10 +769,12 @@ class Recipe:
         (`Assessment.hard_keys`: 下限 0 への張り付き、負の U、負のガウス幅など)が新しく出なければ
         採る。そうでなければ値も vary の旗も元に戻す。構造が合っていないと判定が当てにならない
         ので、座標と変位パラメータの段階のあとに置く。
-        """
-        from kaisetsu.refine.search.assess import assess
-        from kaisetsu.refine.search.criteria import reduction, thresholds
 
+        ヒストグラムが 2 つ以上あるときは、1 つずつ別々に試す。まとめて動かしてまとめて判定すると、
+        非対称の効かない高角だけのヒストグラムで SH/L が決まらないだけで、効いているヒストグラムの
+        分まで捨てていた(15〜50°、50〜100°、100〜140° の 3 本に分けて測ったモナズ石型の固溶体:
+        9 試料のうち 7 試料で不採用。低角の 1 本だけなら Rwp 6.43 → 6.17%)。
+        """
         names = [
             q.name
             for pat in step.patterns
@@ -779,6 +784,24 @@ class Recipe:
         if not names or not project.params.free():
             self._log(project, step, tr("対象のパラメータが無いので飛ばします"))
             return None
+        last: FitResult | None = None
+        for name in names:
+            res = self._asymmetry_trial_one(project, step, [name], iteration_progress)
+            if res is not None:
+                last = res
+        return last
+
+    def _asymmetry_trial_one(
+        self,
+        project: Project,
+        step: Step,
+        names: list[str],
+        iteration_progress: Callable[[int, float], None] | None,
+    ) -> FitResult | None:
+        """`_asymmetry_trial` の 1 回分: names の SH/L を動かして、採るか戻すかを決める。"""
+        from kaisetsu.refine.search.assess import assess
+        from kaisetsu.refine.search.criteria import reduction, thresholds
+
         state = _ModelState.capture(project)
         guard_fixed = list(self._guard_fixed)
         before = assess(project)
@@ -860,6 +883,137 @@ class Recipe:
         self._guard_fixed = guard_fixed
         self._log(project, step, text)
         return None
+
+    def _structure_check(
+        self,
+        project: Project,
+        step: Step,
+        iteration_progress: Callable[[int, float], None] | None,
+    ) -> FitResult | None:
+        """このデータで決まらなかった原子座標・変位パラメータを、出発の値に戻して固定する。
+
+        統計の足りないデータや相の多いデータでは、原子座標と変位パラメータを動かしても合い方は
+        ほとんど変わらず、値だけがあり得ない所に流れる(卓上型の装置で測ったゾルゲルの NiTiO3、
+        3〜5 相: 動かすと Rwp は 0.03〜0.07 ポイント下がるだけで、U_iso が 15 個負になり、
+        重量分率が人の解析から平均 2.7 ポイント離れる。docs/validation/analogue_start.md 7 節)。
+        人はこういうデータでは構造を固定する。
+
+        サイトごとに、標準不確かさで見る。
+
+        - 変位パラメータ: 標準不確かさが STRUCTURE_CHECK_U_ESD(0.005 Å²)を超えたサイトは、その
+          サイトの変位パラメータを戻す(普通の値は 0.003〜0.02 Å² なので、それと同じ大きさの
+          標準不確かさは「分からない」と同じ)。
+        - 原子座標: 標準不確かさが STRUCTURE_CHECK_POSITION_ESD(0.05 Å)を超える成分のある
+          サイトは、そのサイトの座標を戻す。
+
+        値が負かどうかは見ない。標準不確かさが小さいのに負の変位パラメータは、決まらないのでは
+        なく、吸収・表面粗さ・背景のような別の系統誤差を吸っている。それを出発の値に戻すと
+        合い方が大きく悪くなる(5 K の Rb2ReCl6: Re の U_iso = −0.0018 ± 0.0004 Å² を戻すと
+        Rwp 11.05 → 11.46%)。そちらは結果の注意(`Project.diagnostics`)が知らせる。
+
+        戻す先はこの実行の開始時の値(CIF の値)。変位パラメータが 0 以下で始まっていたとき
+        (CIF に書かれていない)は STRUCTURE_CHECK_U_DEFAULT を入れる。戻したものは固定して、
+        残りを精密化し直す。何も戻さなければ何も変えない。
+        """
+        res: FitResult | None = None
+        reverted = False
+        for _attempt in range(STRUCTURE_CHECK_PASSES):
+            # 決まらないものを固定して精密化し直すと、残したものの標準不確かさが変わる
+            # (NiTiO3 の Ni: 0.0098 → 0.0129 Å²)。戻すものが無くなるまで見直す
+            revert, lines = self._undetermined_structure_parameters(project)
+            if not revert:
+                break
+            reverted = True
+            project.restore(revert)
+            project.fix(*revert)
+            if project.params.free():
+                snapshot = project.snapshot()
+                res = project.refine(
+                    max_cycles=step.max_cycles,
+                    progress=iteration_progress,
+                    le_bail_cycles=3 if _has_le_bail(project) else 0,
+                )
+                if self.guard_widths:
+                    res = self._guard_widths(
+                        project, step, snapshot, res, iteration_progress, final=False
+                    )
+            for line in lines:
+                self._log(project, step, line)
+            if res is None:
+                break
+        if not reverted:
+            self._log(
+                project, step, tr("動かした原子座標と変位パラメータは、このデータで決まっています")
+            )
+            return None
+        self._log(project, step, str(project.rfactors()["total"]))
+        return res
+
+    def _undetermined_structure_parameters(
+        self, project: Project
+    ) -> tuple[dict[str, float], list[str]]:
+        """`_structure_check` の 1 回分: 戻すパラメータ(名前 → 戻す値)と、ログに出す文。"""
+        adp_tails = ("uiso", "u11", "u22", "u33", "u12", "u13", "u23")
+        diagonal = ("uiso", "u11", "u22", "u33")
+        revert: dict[str, float] = {}
+        lines: list[str] = []
+        sep = tr("、")
+        for pname, phase in project.phases.items():
+            lat = phase.structure.lattice
+            length = {"x": lat.a, "y": lat.b, "z": lat.c}
+            by_site: dict[str, list[Parameter]] = {}
+            for q in project.params:
+                parts = q.name.split(":")
+                if q.is_free and len(parts) == 3 and parts[0] == pname:
+                    by_site.setdefault(parts[1], []).append(q)
+            bad_u: list[str] = []
+            bad_c: list[str] = []
+            for site, params in by_site.items():
+                adps = [q for q in params if q.name.rsplit(":", 1)[1] in adp_tails]
+                worst = max(
+                    ((q.esd or 0.0, q) for q in adps if q.name.rsplit(":", 1)[1] in diagonal),
+                    key=lambda item: item[0],
+                    default=None,
+                )
+                if worst is not None and worst[0] > STRUCTURE_CHECK_U_ESD:
+                    for q in adps:
+                        start = self._run_start.get(q.name, q.value)
+                        if q.name.rsplit(":", 1)[1] in diagonal and start <= 0.0:
+                            start = STRUCTURE_CHECK_U_DEFAULT
+                        revert[q.name] = start
+                    tail = worst[1].name.rsplit(":", 1)[1]
+                    bad_u.append(f"{site} {tail} = {worst[1].value:.4f} ± {worst[0]:.4f}")
+                coords = [q for q in params if q.name.rsplit(":", 1)[1] in length]
+                wide = [
+                    (esd, q.name.rsplit(":", 1)[1])
+                    for q in coords
+                    if (esd := (q.esd or 0.0) * length[q.name.rsplit(":", 1)[1]])
+                    > STRUCTURE_CHECK_POSITION_ESD
+                ]
+                if wide:
+                    for q in coords:
+                        revert[q.name] = self._run_start.get(q.name, q.value)
+                    esd, axis = max(wide)
+                    bad_c.append(f"{site} {axis} ± {esd:.2f} Å")
+            if bad_u:
+                lines.append(
+                    tr(
+                        "相 {phase} の変位パラメータのうち、このデータで決まらないもの"
+                        "({examples})を出発の値に戻して固定しました",
+                        phase=pname,
+                        examples=sep.join(bad_u[:4]),
+                    )
+                )
+            if bad_c:
+                lines.append(
+                    tr(
+                        "相 {phase} の原子座標のうち、このデータで決まらないもの"
+                        "(標準不確かさ: {examples})を出発の値に戻して固定しました",
+                        phase=pname,
+                        examples=sep.join(bad_c[:4]),
+                    )
+                )
+        return revert, lines
 
     def _hump_trial(
         self,
@@ -1423,6 +1577,17 @@ HUMP_MAX_PER_HISTOGRAM = 3
 #: 桁で広い(実験室 X 線のガラスで 5〜10°、ピーク幅 0.1° の 50 倍以上)。下限まで縮むハンプは
 #: ピークの合わなさを吸っている
 HUMP_MIN_WIDTH_FACTOR = 10.0
+#: 構造の点検: 変位パラメータの標準不確かさがこれ [Å²] を超えたら、決まらないとみなす。
+#: 合っている実データ 21 本(FullProf の例題、Rb2ReCl6、モナズ石型の固溶体)の最大は 0.0037
+#: (7 wt% の内部標準の Si)、ほかは 0.0004〜0.0028。統計の足りない多相の NiTiO3 は 0.006〜0.11
+#: (docs/validation/analogue_start.md 7 節)
+STRUCTURE_CHECK_U_ESD = 0.005
+#: 構造の点検を繰り返す回数の上限
+STRUCTURE_CHECK_PASSES = 3
+#: 構造の点検: 原子座標の標準不確かさがこれ [Å] を超えたら、このデータでは決まらないとみなす
+STRUCTURE_CHECK_POSITION_ESD = 0.05
+#: 構造の点検で変位パラメータを戻すとき、出発の値が 0 以下(CIF に書かれていない)なら入れる値 [Å²]
+STRUCTURE_CHECK_U_DEFAULT = 0.006
 #: 放射光とみなす波長の上限 [Å](軸発散 SH/L も動かす)
 SYNCHROTRON_WAVELENGTH_MAX = 1.2
 
@@ -1849,6 +2014,7 @@ def standard_recipe(
     humps: bool = True,
     cell_scan: bool = True,
     kalpha2: KAlpha2Choice | None = None,
+    structure_check: bool = True,
 ) -> Recipe:
     """標準の段階的精密化レシピ。
 
@@ -1877,6 +2043,9 @@ def standard_recipe(
             同じで、Kα2 なしを試して良い方を採る。"yes"(ある)と "no"(ない)は最初にその
             とおりのモデルにして、試行はしない(`Recipe._kalpha2_set`)。None(既定)は
             try_no_kalpha2 に従う
+        structure_check: 座標と変位パラメータを動かしたあとで、このデータで決まらなかったもの
+            (標準不確かさが大きすぎるサイト)を出発の値に戻して固定する
+            (`Recipe._structure_check`)
         light_atom_uiso: 重原子が散乱能の 70% 以上を占める相では、軽原子(Z ≤ 10)の U_iso を
             共通の 1 つにする(個別には決まらず下限に張り付くため)。閾値未満で個別に動かした
             場合も、負か下限に張り付いたサイトがあれば共通化してやり直す
@@ -2036,6 +2205,9 @@ def standard_recipe(
             15,
             filter=_occupancy_is_refinable,
         )
+    if structure_check and (coordinates or adp):
+        # 決まらなかった構造のパラメータを戻してから、こぶと非対称の試行、最終の精密化に進む
+        r.add("構造のパラメータを点検する", [], 15, kind="structure_check")
     if humps and (coordinates or adp):
         # 構造が合ったところで、先の試行で採らなかったこぶをもう一度試す
         r.add("残差のこぶを背景に試す(構造を合わせたあと)", [], 10, kind="hump_retry")

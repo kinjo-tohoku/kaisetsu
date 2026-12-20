@@ -24,6 +24,7 @@ T: dict[str, str] = {
     "Kα2 なしにする": "Use no Kα2",
     "残差のこぶを背景に試す(構造を合わせたあと)": "Try residual bumps as background (after fitting the structure)",
     "非対称を試す": "Try asymmetry",
+    "構造のパラメータを点検する": "Check the structure parameters",
     "選択配向": "Preferred orientation",
     "原子座標": "Atomic coordinates",
     "変位パラメータ": "Displacement parameters",
@@ -494,4 +495,9 @@ T: dict[str, str] = {
     "非対称 SH/L を動かすと、あり得ない値・決まらない変数が出るので採りません({values}。Rwp {before:.2f}% → {after:.2f}%。{problems})。装置の設定の値のまま進めます": "Refining the asymmetry SH/L gives impossible values or undetermined variables, so it is not adopted ({values}; Rwp {before:.2f}% → {after:.2f}%. {problems}). Continuing with the value in the instrument settings",
     "非対称 SH/L を動かしても良くなりません(Rwp {before:.2f}% → {after:.2f}%。残差の減少 {gain:+.2f}%、基準 {need:.2f}%)。装置の設定の値のまま進めます": "Refining the asymmetry SH/L does not improve the fit (Rwp {before:.2f}% → {after:.2f}%; residual decrease {gain:+.2f}%, required {need:.2f}%). Continuing with the value in the instrument settings",
     "kalpha2 は auto / yes / no のどれかです: {value!r}": "kalpha2 must be one of auto / yes / no: {value!r}",
+    # 標準手順: 構造の点検、結合の長さの注意
+    "相 {phase} の変位パラメータのうち、このデータで決まらないもの({examples})を出発の値に戻して固定しました": "Displacement parameters of phase {phase} that these data cannot determine ({examples}) were reset to their starting values and fixed",
+    "相 {phase} の原子座標のうち、このデータで決まらないもの(標準不確かさ: {examples})を出発の値に戻して固定しました": "Atomic coordinates of phase {phase} that these data cannot determine (standard uncertainties: {examples}) were reset to their starting values and fixed",
+    "動かした原子座標と変位パラメータは、このデータで決まっています": "The refined atomic coordinates and displacement parameters are determined by these data",
+    "相 {phase} の短い結合の長さが、読み込み時の構造から大きく変わりました({changes})。PO4 や SO4 のような強い結合の長さは、化合物が変わってもほとんど変わりません。回折データがその原子の位置を決められていない可能性があります(重い原子の隣の軽い原子は、実験室 X 線では決まりにくい)。「精密化 → 距離・結合角をゆるく拘束する」で、結合の長さを拘束できます": "Short bond lengths in phase {phase} changed considerably from the structure as loaded ({changes}). The lengths of strong bonds such as those in PO4 or SO4 hardly change from one compound to another. The diffraction data may not determine the positions of these atoms (light atoms next to heavy atoms are poorly determined by laboratory X-rays). You can restrain the bond lengths with “Refine → Restrain distances and angles (soft)”",
 }

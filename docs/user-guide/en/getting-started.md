@@ -159,6 +159,18 @@ parameters are biased (0.03–0.04% in real neutron examples). In the dialog of 
 calibrated with a standard). For phases whose scattering is
 dominated by heavy atoms (for example O in PbSO4), the "displacement parameters" stage uses one common U_iso for
 the light atoms (O, C, Li, …), because they cannot be determined individually (the log says so).
+The following stage, "Check the structure parameters", looks site by site at whether the refined atomic
+coordinates and displacement parameters were determined by the data. If a standard uncertainty is too large
+(more than 0.05 Å for a coordinate, 0.005 Å² for a displacement parameter), the parameters of that site are
+reset to their starting (CIF) values and fixed (the log says so). A displacement parameter that is negative
+with a small standard uncertainty is not reset (it is determined, but it is absorbing an error such as
+absorption or surface roughness; the notes report it). With short measurements, small crystallites or many phases, structure parameters are usually not
+determined; refining them lets the values drift to impossible ones and even distorts the phase fractions.
+For such data the right use is to keep the CIF structure and read the phase fractions and lattice parameters.
+The notes after a refinement also tell you when a short bond, such as those in PO4 or SO4, has changed by
+0.08 Å or more from the structure as loaded. Oxygen atoms next to heavy atoms are poorly located by
+laboratory X-rays, and a polyhedron can distort while Rwp stays good. In that case restrain the bond
+lengths with Refine → "Restrain distances and angles (soft)".
 If "Also run Le Bail (no structure)…" is ticked, the Rwp of a structure-free Le Bail fit (the lower limit
 given by the profile and background alone) is shown at the end. A large difference from the Rietveld Rwp
 suggests looking at the structural model (occupancies, preferred orientation, a second phase).

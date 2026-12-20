@@ -74,7 +74,7 @@ from kaisetsu.refine.fractions import Microabsorption, fraction_jacobians, weigh
 from kaisetsu.refine.lsq import FitResult, refine_least_squares
 from kaisetsu.refine.parameters import Parameter, ParameterSet
 from kaisetsu.refine.pawley import PawleySolution, solve_pawley
-from kaisetsu.refine.restraints import Restraint, RestraintReport
+from kaisetsu.refine.restraints import Restraint, RestraintReport, find_distances
 from kaisetsu.refine.rfactors import (
     RFactors,
     bragg_rfactor,
@@ -124,6 +124,17 @@ SPDIAMETER_START_FACTOR = 2.0
 PDF_LOW_QMAX = 10.0
 #: 格子定数の長さが読み込み時の値からこれだけ(5%)動いたら注意する(実データでの確認 2026-12-12)
 CELL_DRIFT_WARN = 0.05
+#: 結合の長さの点検で見る結合の長さの上限 [Å]。PO4・SO4・SiO4・CO3 のような強い結合(1.2〜1.8 Å)は
+#: 化合物が変わっても長さがほとんど変わらない(±0.03 Å)。金属–酸素(2 Å 以上)は元素を置き換えれば
+#: 本当に変わるので見ない
+BOND_CHECK_MAX = 1.9
+#: 短い結合の長さが読み込み時からこれ [Å] 以上変わったら注意する。モナズ石型の固溶体の実験室
+#: X 線(P–O の距離を拘束した人の解析は 1.51〜1.53 Å)で、拘束なしの標準手順は 9 試料のうち
+#: 5 試料で 1.38〜1.46 Å まで縮んだ。合っている試料の変化は 0.03 Å 以内
+#: (docs/validation/analogue_start.md 7 節)
+BOND_DRIFT_WARN = 0.08
+#: 結合の長さの点検をする相のサイト数の上限(結果の要約のたびに数えるので、大きな構造では省く)
+BOND_CHECK_MAX_SITES = 60
 _XYZ = ("x", "y", "z")
 #: 相の名前に使えない予約語(ヒストグラム側のパラメータ名の接頭辞・R 因子の辞書のキーと重なる)
 _RESERVED_PHASE_NAME = re.compile(r"^(bkg|inst|sample|total|hump\d*|h\d+|g\d+)$")
@@ -2796,6 +2807,74 @@ class Project:
                 )
         return notes
 
+    def _bond_drift_notes(self) -> list[str]:
+        """短い結合の長さが、読み込み時の構造から BOND_DRIFT_WARN 以上変わった相の注意。
+
+        重い原子の隣の軽い原子(リン酸塩・硫酸塩・ケイ酸塩の酸素など)は、実験室 X 線の粉末データ
+        だけでは位置が決まりにくく、Rwp が良いまま多面体が歪むことがある。人はこういうとき距離を
+        拘束する。読み込み時の座標と格子定数(`Parameter.initial`)で作った構造で BOND_CHECK_MAX
+        より短い結合を拾い、同じ原子の組の今の距離と比べる。水素を含む結合は見ない(X 線では
+        位置が決まらないのが普通)。
+        """
+        notes: list[str] = []
+        ps = self.params
+        for name, entry in self.phases.items():
+            st = entry.structure
+            if entry.le_bail or not 2 <= len(st.sites) <= BOND_CHECK_MAX_SITES:
+                continue
+            start = st.copy()
+            moved = False
+            for site in start.sites:
+                pos = np.array(site.position, dtype=np.float64)
+                for i, axis in enumerate("xyz"):
+                    key = f"{name}:{site.label}:{axis}"
+                    if key in ps and ps[key].initial is not None:
+                        initial = float(ps[key].initial)  # type: ignore[arg-type]
+                        moved = moved or abs(initial - pos[i]) > 1.0e-7
+                        pos[i] = initial
+                site.position = pos
+            if not moved:
+                continue
+            cell = {}
+            for key in ("a", "b", "c", "alpha", "beta", "gamma"):
+                q = ps[f"{name}:cell:{key}"] if f"{name}:cell:{key}" in ps else None
+                value = q.initial if q is not None and q.initial is not None else None
+                cell[key] = float(value) if value else float(getattr(st.lattice, key))
+            try:
+                start.lattice = Lattice(**cell)
+            except ValueError:
+                continue
+            g = st.lattice.metric_tensor
+            changes: list[tuple[float, str]] = []
+            seen: set[tuple[frozenset[str], int]] = set()
+            for a, b, d0, _count in find_distances(start, BOND_CHECK_MAX):
+                elements = {re.sub(r"[^A-Za-z]", "", st.site(x.label).species) for x in (a, b)}
+                if elements & {"H", "D", "T"}:
+                    continue
+                pair = (frozenset((a.label, b.label)), round(1000 * d0))
+                if pair in seen:
+                    continue  # A から B と B から A の両方が出る
+                seen.add(pair)
+                d = b.position(st) - a.position(st)
+                d1 = math.sqrt(max(float(d @ g @ d), 0.0))
+                if abs(d1 - d0) >= BOND_DRIFT_WARN:
+                    changes.append((abs(d1 - d0), f"{a.label}–{b.label}: {d0:.2f} → {d1:.2f} Å"))
+            if changes:
+                changes.sort(reverse=True)
+                notes.append(
+                    tr(
+                        "相 {phase} の短い結合の長さが、読み込み時の構造から大きく変わりました"
+                        "({changes})。PO4 や SO4 のような強い結合の長さは、化合物が変わっても"
+                        "ほとんど変わりません。回折データがその原子の位置を決められていない"
+                        "可能性があります(重い原子の隣の軽い原子は、実験室 X 線では決まり"
+                        "にくい)。「精密化 → 距離・結合角をゆるく拘束する」で、結合の長さを"
+                        "拘束できます",
+                        phase=name,
+                        changes=tr("、").join(text for _delta, text in changes[:4]),
+                    )
+                )
+        return notes
+
     def diagnostics(self) -> list[str]:
         """精密化結果の簡単な点検。初心者向けの注意点を日本語で返す(問題が無ければ空)。
 
@@ -2843,6 +2922,7 @@ class Project:
                     )
                 )
         notes.extend(self._cell_drift_notes())
+        notes.extend(self._bond_drift_notes())
         notes.extend(self._isotope_notes())
         still_free = {p.name for p in self.params.free()}
         for z, d, c in position_correlations(self.last_fit):

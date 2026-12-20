@@ -257,3 +257,139 @@ def test_kalpha2_answer_is_not_overridden_by_the_fit() -> None:
     standard_recipe("*", "h0", kalpha2="no", **opts).run(no)  # type: ignore[arg-type]
     assert no.histograms[0].instrument.radiation.ratio2 == 0.0  # type: ignore[union-attr]
     assert no.rfactors()["total"].rwp == pytest.approx(auto.rfactors()["total"].rwp, rel=0.05)
+
+
+# ---------------------------------------------------------------- 非対称: ヒストグラムごと
+def test_asymmetry_trial_judges_each_histogram_separately() -> None:
+    """ヒストグラムが 2 つあれば、SH/L は 1 つずつ試して 1 つずつ採否を決める。
+
+    以前はまとめて動かしてまとめて判定したので、片方で SH/L が決まらない・効かないだけで、
+    効いている方の分まで捨てていた(15〜50°、50〜100°、100〜140° の 3 本に分けて測った実データ)。
+    """
+    proj = Project("fit")
+    proj.add_phase(Structure.from_cif(str(LAB6_CIF)).copy(), name="L")
+    for true_sh_l, seed in ((SH_L_TRUE, 5), (SH_L_SETTING, 6)):
+        data = _synthetic(true_sh_l, seed=seed)
+        proj.add_histogram(data, _instrument(SH_L_SETTING), SampleGeometry(), n_background=4)
+    proj.build_parameters()
+    standard_recipe("*", "h*", humps=False, cell_scan=False).run(proj)
+    first, second = proj.params["h0:inst:sh_l"], proj.params["h1:inst:sh_l"]
+    assert first.vary and first.value == pytest.approx(SH_L_TRUE, abs=0.005)
+    assert not second.vary and second.value == pytest.approx(SH_L_SETTING)
+    lines = _log_of(proj, "非対称を試す")
+    assert sum("非対称 SH/L を動かしました(h0:" in line for line in lines) == 1
+    assert sum("良くなりません" in line or "採りません" in line for line in lines) == 1
+
+
+# ---------------------------------------------------------------- 構造の点検
+def _low_count(peak: float, seed: int = 5) -> PowderData:
+    """合成 LaB6 を、最強ピーク peak カウント・背景 30 カウントにしたもの(統計の足りないデータ)。"""
+    full = _synthetic(SH_L_SETTING, seed=seed)
+    x = np.asarray(full.x)
+    sim = Project("sim")
+    sim.add_phase(Structure.from_cif(str(LAB6_CIF)).copy(), name="L")
+    sim.add_histogram(
+        PowderData(x, np.ones_like(x)), _instrument(SH_L_SETTING), SampleGeometry(), n_background=2
+    )
+    sim.build_parameters()
+    y_peaks = sim.calculate(0).y_bragg
+    y_true = peak * y_peaks / y_peaks.max() + 30.0
+    return PowderData(x, np.random.default_rng(seed).poisson(y_true).astype(np.float64))
+
+
+def test_structure_check_keeps_parameters_the_data_determine() -> None:
+    proj = _project(_synthetic(SH_L_SETTING), sh_l=SH_L_SETTING)
+    standard_recipe("*", "h0", humps=False, cell_scan=False, asymmetry=False).run(proj)
+    lines = _log_of(proj, "構造のパラメータを点検する")
+    assert len(lines) == 1 and "このデータで決まっています" in lines[0]
+    assert proj.params["L:B:z"].vary and proj.params["L:B:uiso"].vary
+
+
+def test_structure_check_reverts_parameters_the_data_cannot_determine() -> None:
+    """統計の足りないデータでは、決まらない座標と変位パラメータを CIF の値に戻して固定する。
+
+    以前のコードでは同じデータで B の U_iso が −0.05 ± 0.04 Å²、z の標準不確かさが 0.08 Å の
+    まま終わる(人はこういうデータでは構造を固定する。docs/validation/analogue_start.md 7 節)。
+    """
+    proj = _project(_low_count(60.0), sh_l=SH_L_SETTING)
+    start = {name: proj.params[name].value for name in ("L:B:z", "L:B:uiso", "L:La:uiso")}
+    standard_recipe("*", "h0", humps=False, cell_scan=False, asymmetry=False).run(proj)
+    for name, value in start.items():
+        assert not proj.params[name].vary
+        assert proj.params[name].value == pytest.approx(value)
+    lines = _log_of(proj, "構造のパラメータを点検する")
+    assert any("変位パラメータのうち、このデータで決まらないもの" in line for line in lines)
+    assert any("原子座標のうち、このデータで決まらないもの" in line for line in lines)
+    assert not [n for n in proj.diagnostics() if "負" in n]
+    # 点検を外せば、以前と同じく動かしたままになる
+    free = _project(_low_count(60.0), sh_l=SH_L_SETTING)
+    standard_recipe(
+        "*", "h0", humps=False, cell_scan=False, asymmetry=False, structure_check=False
+    ).run(free)
+    assert free.params["L:B:z"].vary and free.params["L:B:uiso"].vary
+    assert "構造のパラメータを点検する" not in [
+        s.name for s in standard_recipe("*", "h0", coordinates=False, adp=False).steps
+    ]
+
+
+def test_structure_check_uses_a_default_when_the_cif_has_no_displacement_parameter() -> None:
+    """CIF に変位パラメータが無い(0 で始まる)ときは、0 に戻さず既定の値を入れる。"""
+    from kaisetsu.refine.recipe import STRUCTURE_CHECK_U_DEFAULT
+
+    proj = _project(_low_count(60.0), sh_l=SH_L_SETTING)
+    for name in ("L:B:uiso", "L:La:uiso"):
+        proj.params[name].value = 0.0
+    proj.params.apply_all()
+    standard_recipe("*", "h0", humps=False, cell_scan=False, asymmetry=False).run(proj)
+    for name in ("L:B:uiso", "L:La:uiso"):
+        assert not proj.params[name].vary
+        assert proj.params[name].value == pytest.approx(STRUCTURE_CHECK_U_DEFAULT)
+
+
+def test_structure_check_leaves_a_well_determined_negative_displacement_parameter() -> None:
+    """標準不確かさが小さいのに負の変位パラメータは「決まらない」のではないので、戻さない。
+
+    吸収や表面粗さのような別の系統誤差を吸っている値で、出発の値に戻すと合い方が大きく悪くなる
+    (5 K の Rb2ReCl6 の実験室 X 線: Re の U_iso = −0.0018 ± 0.0004 Å² を戻すと Rwp 11.05 → 11.46%)。
+    """
+    proj = _project(_synthetic(SH_L_SETTING), sh_l=SH_L_SETTING)
+    recipe = standard_recipe("*", "h0", humps=False, cell_scan=False, asymmetry=False)
+    recipe.steps = [s for s in recipe.steps if s.kind != "structure_check"]
+    recipe.run(proj)
+    p = proj.params["L:B:uiso"]
+    assert p.vary and p.esd is not None and p.esd < 0.005
+    p.value = -0.004  # 標準不確かさ(約 0.0014)の 3 倍ほど負
+    proj.params.apply_all()
+    check = Recipe("t").add("構造のパラメータを点検する", [], 5, kind="structure_check")
+    check.run(proj, reset=False)
+    assert proj.params["L:B:uiso"].vary
+    assert "このデータで決まっています" in proj.log[-1]
+
+
+# ---------------------------------------------------------------- 結合の長さの注意
+def test_bond_drift_note() -> None:
+    """短い結合(S–O など)の長さが読み込み時から大きく変わったら、結果の注意に出す。"""
+    from kaisetsu.refine.project import BOND_DRIFT_WARN
+
+    cif = ROOT / "data" / "public" / "pbso4" / "PbSO4-Wyckoff.cif"
+    proj = Project("b")
+    proj.add_phase(Structure.from_cif(str(cif)), name="P")
+    proj.build_parameters()
+
+    def bond_notes() -> list[str]:
+        return [n for n in proj.diagnostics() if "短い結合" in n]
+
+    assert bond_notes() == []
+    oxygen = next(p for p in proj.params if p.name.startswith("P:O") and p.name.endswith(":x"))
+    # 少しの変化(0.01 Å 程度)では出さない
+    oxygen.value += 0.001
+    proj.params.apply_all()
+    assert bond_notes() == []
+    oxygen.value += 0.03  # a ≈ 8.5 Å なので約 0.25 Å
+    proj.params.apply_all()
+    notes = bond_notes()
+    assert len(notes) == 1 and "相 P" in notes[0] and "S" in notes[0] and "→" in notes[0]
+    assert BOND_DRIFT_WARN < 0.2
+    # Le Bail の相(構造を使わない)では見ない
+    proj.phases["P"].le_bail = True
+    assert bond_notes() == []
