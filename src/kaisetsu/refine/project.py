@@ -565,6 +565,10 @@ class Project:
         self.restraints: list[Restraint] = []
         self.restraint_weight: float = 1.0
         self.last_fit: FitResult | None = None
+        #: 標準手順の点検が「このデータでは決まらない」として出発の値に戻して固定した
+        #: パラメータ(名前 → そのときの標準不確かさ。座標は Å、変位パラメータは Å²)。
+        #: いま固定されているものだけが意味を持つ(`reach_report`)
+        self.undetermined: dict[str, float] = {}
         #: Le Bail / Pawley でスケールを固定する前の vary(構造に戻したときに戻す)
         self._scale_vary_before: dict[str, bool] = {}
         self.log: list[str] = []
@@ -2875,6 +2879,147 @@ class Project:
                 )
         return notes
 
+    def reach_report(self) -> list[str]:
+        """このデータでどこまで決まったかの報告(先頭が全体の結論、続いて相ごとの内訳)。
+
+        粉末回折のデータが決められる量は、データの質と試料で変わる。相の割合と格子定数までしか
+        決まらないデータで原子座標や変位パラメータを報告すると、値はあり得ない所に流れる
+        (docs/validation/analogue_start.md 7〜8 節)。どこまでを結果として読んでよいかを、
+        サイトごとの標準不確かさと、標準手順の点検(`Recipe._structure_check`)の記録から言う。
+
+        サイトごとの分類:
+
+        - 決まった: 動かしていて、標準不確かさが点検の基準(座標 0.05 Å、変位パラメータ
+          0.005 Å²)以内
+        - 決まっていない: 動かしているが、標準不確かさが基準を超えている
+        - 決まらなかったので固定: 点検が出発の値に戻して固定した(`undetermined`)
+        - 動かしていない: 上のどれでもなく固定のまま
+
+        相の割合は、標準不確かさの 2 倍より小さい相を「有るとは言い切れない」とする。
+        粉末回折のヒストグラムが無い、または精密化していなければ空を返す。
+        """
+        from kaisetsu.refine.lsq import position_correlations
+        from kaisetsu.refine.recipe import STRUCTURE_CHECK_POSITION_ESD, STRUCTURE_CHECK_U_ESD
+
+        if not self.histograms or not self.phases or not any(p.esd for p in self.params):
+            return []
+        ps = self.params
+        sep = tr("、")
+        coord_tails = ("x", "y", "z")
+        adp_tails = ("uiso", "u11", "u22", "u33")
+
+        def status(q: Parameter, limit: float, scale: float) -> str | None:
+            """パラメータ 1 つの分類(対称性で動かせないものは None)。"""
+            if q.locked:
+                return None
+            if q.tie is not None:
+                master = q.tie.masters[0] if q.tie.masters else ""
+                return status(ps[master], limit, scale) if master in ps else None
+            if q.is_free:
+                esd = (q.esd or 0.0) * scale
+                return "open" if esd > limit else "determined"
+            return "reverted" if q.name in self.undetermined else "fixed"
+
+        order = ("open", "reverted", "determined", "fixed")
+        body: list[str] = []
+        totals = {"determined": 0, "reverted": 0, "open": 0}
+        for name, entry in self.phases.items():
+            lines: list[str] = []
+            cell = [ps[k] for k in (f"{name}:cell:{a}" for a in "abc") if k in ps]
+            free_cell = [q for q in cell if q.is_free and q.esd]
+            if free_cell:
+                worst = max(q.esd / abs(q.value) for q in free_cell if q.value)  # type: ignore[operator]
+                lines.append(
+                    tr(
+                        "格子定数: 決まりました(標準不確かさは長さの {percent:.2g}% 以内)",
+                        percent=100 * worst,
+                    )
+                )
+            elif cell:
+                lines.append(tr("格子定数: 動かしていません"))
+            if not entry.le_bail and entry.structure.sites:
+                lat = entry.structure.lattice
+                length = {"x": lat.a, "y": lat.b, "z": lat.c}
+                for title, tails, limit in (
+                    (tr("原子座標"), coord_tails, STRUCTURE_CHECK_POSITION_ESD),
+                    (tr("変位パラメータ"), adp_tails, STRUCTURE_CHECK_U_ESD),
+                ):
+                    groups: dict[str, list[str]] = {k: [] for k in order}
+                    for site in entry.structure.sites:
+                        found = [
+                            s
+                            for tail in tails
+                            if (key := f"{name}:{site.label}:{tail}") in ps
+                            and (s := status(ps[key], limit, length.get(tail, 1.0))) is not None
+                        ]
+                        if found:
+                            groups[min(found, key=order.index)].append(site.label)
+                    parts = [
+                        text.format(sites=sep.join(groups[key]))
+                        for key, text in (
+                            ("determined", tr("決まりました({sites})")),
+                            ("reverted", tr("決まらなかったので出発の値に固定しました({sites})")),
+                            ("open", tr("動かしていますが決まっていません({sites})")),
+                            ("fixed", tr("動かしていません({sites})")),
+                        )
+                        if groups[key]
+                    ]
+                    if parts:
+                        lines.append(f"{title}: " + tr("。").join(parts))
+                    for key in totals:
+                        totals[key] += len(groups[key])
+            if lines:
+                body.append(tr("相 {name}", name=name))
+                body.extend("  " + line for line in lines)
+        doubtful: list[str] = []
+        several = False
+        for i in range(len(self.histograms)):
+            fractions = self.phase_fractions(i)
+            several = several or len(fractions) > 1
+            for pname, (w, e) in fractions.items():
+                if len(fractions) > 1 and e is not None and w < 2.0 * e and pname not in doubtful:
+                    doubtful.append(pname)
+                    body.append(
+                        tr(
+                            "相 {name} の割合は {w:.1f} ± {e:.1f} wt% で、このデータからは"
+                            "有るとは言い切れません",
+                            name=pname,
+                            w=100 * w,
+                            e=100 * e,
+                        )
+                    )
+        free = {p.name for p in ps.free()}
+        if any(z in free and d in free for z, d, _c in position_correlations(self.last_fit)):
+            body.append(
+                tr(
+                    "ゼロ点と試料変位を区別できていないので、格子定数の絶対値には"
+                    "標準不確かさより大きな不確かさがあります"
+                )
+            )
+        if not body:
+            return []
+        upto = tr("相の割合と格子定数") if several else tr("格子定数の値")
+        if totals["reverted"] or totals["open"]:
+            if totals["determined"]:
+                head = tr(
+                    "このデータで決まったのは、{upto}と、構造のパラメータの一部です"
+                    "(決まらなかったものは出発の値のままです)",
+                    upto=upto,
+                )
+            else:
+                head = tr(
+                    "このデータで決まるのは、{upto}までです(原子座標と変位パラメータは"
+                    "決まらないので、出発の値のままです)",
+                    upto=upto,
+                )
+        elif totals["determined"]:
+            head = tr("このデータで、{upto}と、動かした構造のパラメータまで決まりました", upto=upto)
+        else:
+            head = tr(
+                "このデータで、{upto}が決まりました(構造のパラメータは動かしていません)", upto=upto
+            )
+        return [head, *body]
+
     def diagnostics(self) -> list[str]:
         """精密化結果の簡単な点検。初心者向けの注意点を日本語で返す(問題が無ければ空)。
 
@@ -3438,6 +3583,10 @@ class Project:
             lines.append(tr("全体: {rfactors}", rfactors=rf["total"]))
         if self.restraints:
             lines.extend(self.restraint_report().lines())
+        reach = self.reach_report()
+        if reach:
+            lines.append(tr("どこまで決まったか:"))
+            lines.extend("  " + line for line in reach)
         lines.append(tr("パラメータ(* 精密化中, = 拘束):"))
         lines.append(self.params.summary())
         return "\n".join(lines)

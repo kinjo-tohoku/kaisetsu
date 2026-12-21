@@ -158,6 +158,8 @@ class Recipe:
     #: 真なら、段階の後でガウス幅 Γ_G²(TOF では σ²)が負(境界)になっていたら
     #: U → V → W の順(TOF では sig0, sig2 → sig1)に固定してやり直す(3 回まで)
     guard_widths: bool = True
+    #: 真なら、最後に「このデータでどこまで決まったか」(`Project.reach_report`)をログに出す
+    report_reach: bool = False
     #: `run` の開始時のピーク位置の補正(ゼロ点・試料変位)の値。位置の試行で動かさない候補は
     #: この値(校正済みのゼロ点など)に戻す
     _position_start: dict[str, float] = field(default_factory=dict, init=False, repr=False)
@@ -368,6 +370,12 @@ class Recipe:
                     results.append(new_res)
                     if progress is not None:
                         progress(step, new_res)
+        if self.report_reach:
+            # どこまでを結果として読んでよいかを、最後にまとめて言う
+            reach = project.reach_report()
+            if reach:
+                project.log.append(tr("どこまで決まったか: {text}", text=reach[0]))
+                project.log.extend("  " + line for line in reach[1:])
         return results
 
     def _guard_widths(
@@ -917,6 +925,7 @@ class Recipe:
         """
         res: FitResult | None = None
         reverted = False
+        project.undetermined = {}
         for _attempt in range(STRUCTURE_CHECK_PASSES):
             # 決まらないものを固定して精密化し直すと、残したものの標準不確かさが変わる
             # (NiTiO3 の Ni: 0.0098 → 0.0129 Å²)。戻すものが無くなるまで見直す
@@ -924,6 +933,12 @@ class Recipe:
             if not revert:
                 break
             reverted = True
+            for name in revert:
+                q = project.params[name]
+                tail = name.rsplit(":", 1)[1]
+                lengths = project.phases[name.split(":")[0]].structure.lattice
+                scale = {"x": lengths.a, "y": lengths.b, "z": lengths.c}.get(tail, 1.0)
+                project.undetermined[name] = (q.esd or 0.0) * scale
             project.restore(revert)
             project.fix(*revert)
             if project.params.free():
@@ -2077,6 +2092,7 @@ def standard_recipe(
     if kalpha2 not in ("auto", "yes", "no", "keep"):
         raise ValueError(tr("kalpha2 は auto / yes / no のどれかです: {value!r}", value=kalpha2))
     r = Recipe("標準")
+    r.report_reach = True
     if kalpha2 == "yes":
         r.add("Kα2 ありにする", [], 1, kind="kalpha2_on")
     elif kalpha2 == "no":

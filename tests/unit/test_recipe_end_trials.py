@@ -393,3 +393,51 @@ def test_bond_drift_note() -> None:
     # Le Bail の相(構造を使わない)では見ない
     proj.phases["P"].le_bail = True
     assert bond_notes() == []
+
+
+# ---------------------------------------------------------------- どこまで決まったか
+def test_reach_report_says_how_far_the_data_determine_the_result() -> None:
+    """標準手順の最後に、どこまでを結果として読んでよいかを言う(要約とログにも出る)。"""
+    good = _project(_synthetic(SH_L_SETTING), sh_l=SH_L_SETTING)
+    assert good.reach_report() == []  # 精密化の前は何も言わない
+    standard_recipe("*", "h0", humps=False, cell_scan=False, asymmetry=False).run(good)
+    report = good.reach_report()
+    assert "動かした構造のパラメータまで決まりました" in report[0]
+    assert any(line.strip().startswith("格子定数: 決まりました") for line in report)
+    assert any("原子座標: 決まりました(B)" in line for line in report)
+    assert any("変位パラメータ: 決まりました(La、B)" in line for line in report)
+    assert any(line.startswith("どこまで決まったか: ") for line in good.log)
+    assert "どこまで決まったか:" in good.summary()
+
+    poor = _project(_low_count(60.0), sh_l=SH_L_SETTING)
+    standard_recipe("*", "h0", humps=False, cell_scan=False, asymmetry=False).run(poor)
+    report = poor.reach_report()
+    assert "格子定数の値までです" in report[0] and "決まらない" in report[0]
+    assert any("原子座標: 決まらなかったので出発の値に固定しました(B)" in line for line in report)
+    assert any(
+        "変位パラメータ: 決まらなかったので出発の値に固定しました(La、B)" in line for line in report
+    )
+    # 固定されたものを人が動かし直したら、「固定した」とは言わない(今の状態で言う)
+    poor.vary("L:B:z")
+    assert not any("原子座標: 決まらなかった" in line for line in poor.reach_report())
+
+
+def test_reach_report_flags_a_phase_whose_fraction_is_within_its_uncertainty() -> None:
+    """標準不確かさの 2 倍より小さい割合の相は、「有るとは言い切れない」と言う。"""
+    proj = Project("fit")
+    proj.add_phase(Structure.from_cif(str(LAB6_CIF)).copy(), name="L")
+    diamond = ROOT / "data" / "public" / "cif" / "diamond.cif"
+    proj.add_phase(Structure.from_cif(str(diamond)), name="D")  # データには入っていない相
+    proj.add_histogram(
+        _synthetic(SH_L_SETTING), _instrument(SH_L_SETTING), SampleGeometry(), n_background=4
+    )
+    proj.build_parameters()
+    standard_recipe(
+        "*", "h0", humps=False, cell_scan=False, asymmetry=False, coordinates=False, adp=False
+    ).run(proj)
+    w, e = proj.phase_fractions(0)["D"]
+    assert e is not None and w < 2.0 * e
+    report = proj.reach_report()
+    assert "相の割合と格子定数" in report[0]
+    assert any("相 D の割合は" in line and "有るとは言い切れません" in line for line in report)
+    assert not any("相 L の割合は" in line for line in report)

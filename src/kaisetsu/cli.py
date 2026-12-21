@@ -77,6 +77,12 @@ def _report(project: object, quiet: bool) -> None:
     # 未収束の注意は --quiet でも出す。diagnostics() は接頭辞「注意: 」の無い形
     # (prefix=False)で入れるので、同じ形と比べる(訳した文から日本語の接頭辞は外せない)
     unconverged = convergence_note(project.last_fit, prefix=False)
+    if not quiet:
+        reach = project.reach_report()
+        if reach:
+            print(tr("どこまで決まったか:"))
+            for line in reach:
+                print("  " + line)
     for note in project.diagnostics():
         if not quiet or note == unconverged:
             print(tr("注意: {note}", note=note))

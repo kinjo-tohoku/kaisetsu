@@ -171,6 +171,12 @@ The notes after a refinement also tell you when a short bond, such as those in P
 0.08 Å or more from the structure as loaded. Oxygen atoms next to heavy atoms are poorly located by
 laboratory X-rays, and a polyhedron can distort while Rwp stays good. In that case restrain the bond
 lengths with Refine → "Restrain distances and angles (soft)".
+At the end of the standard recipe, "How far the data determine the result" is shown. For each phase the
+lattice parameters, atomic coordinates and displacement parameters are listed as "determined", "not
+determined, so fixed at the starting values" or "not refined", with an overall conclusion at the top (for
+example "These data determine the phase fractions and lattice parameters only"). A phase whose fraction is
+smaller than twice its standard uncertainty is reported as not shown to be present. The same report is
+included in the Summary. Use the values listed as "determined" when you report results.
 If "Also run Le Bail (no structure)…" is ticked, the Rwp of a structure-free Le Bail fit (the lower limit
 given by the profile and background alone) is shown at the end. A large difference from the Rietveld Rwp
 suggests looking at the structural model (occupancies, preferred orientation, a second phase).
