@@ -284,6 +284,8 @@ T: dict[str, str] = {
     "収束: C = {chi2:.4f}(λ = {lam:.3g}、外側反復 {n} 回)": "Converged: C = {chi2:.4f} (λ = {lam:.3g}, {n} outer iterations)",
     "λ を大きくしても C が {chi2:.3g} から下がらないので探索を止めました(目標 {target})。正の密度と矛盾する F_obs が混じっています(粗いモデルの位相、重なった反射の分け方、粗い格子など)。C が最小の解を返します": "C does not drop below {chi2:.3g} even with a larger λ, so the search was stopped (target {target}). Some F_obs are inconsistent with a positive density (phases from a rough model, the partitioning of overlapping reflections, a coarse grid, ...). Returning the solution with the smallest C",
     "λ の探索が上限に達しました。目標 {target} に最も近い C = {chi2:.4f}(λ = {lam:.3g})の解を返します": "The λ search reached its limit. Returning the solution closest to the target {target}: C = {chi2:.4f} (λ = {lam:.3g})",
+    "(正負 2 チャンネルの密度は、背景が両方のチャンネルに乗るので、ピークがなだらかに出ます。原子の位置と符号、ピークのまわりを積分した量は読めますが、ピークの高さはほかのソフトの結果と比べないでください)": " (In the two-channel density a background sits in both the positive and the negative channel, so the peaks come out smoother. The atom positions, the signs and the amounts integrated around the peaks can be read, but do not compare the peak heights with results from other software)",
+    "事前分布(一様な密度)のままで C = {chi2:.3g} と、目標 {target} 以下です。観測の誤差が大きく、データは密度の形を決めていません。事前分布をそのまま返します": "With the prior (a uniform density) C = {chi2:.3g} is already at or below the target {target}. The observational errors are large and the data do not determine the shape of the density. The prior is returned as it is",
     "刻みが小さくなりすぎました": "The step became too small",
     "収束: C = {chi2:.4f}(反復 {n} 回)": "Converged: C = {chi2:.4f} ({n} iterations)",
     "反復上限: C = {chi2:.4f}": "Iteration limit reached: C = {chi2:.4f}",

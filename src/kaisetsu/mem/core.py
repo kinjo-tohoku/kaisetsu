@@ -70,9 +70,16 @@ class MEMInput:
             (測定範囲外の反射など。値は f_obs に残す)
         f000: F(000) = 単位胞の全電子数(中性子では散乱長の和 [fm])
         grid: 格子点数 (n1, n2, n3)。各軸で 2 max|h| + 1 以上(全等価反射で見る)
-        sigma_f000: F000 の σ(既定は f000 × 1e-4)
+        sigma_f000: F000 の σ(既定は f000 × 1e-4)。大きくすると総量がずれる(1% で、総電子数
+            76 のルチルが 79.5 になる)。ずっと小さくしても解けるが、λ の探索の回数が増える
         two_channel: 2 チャンネル MEM(負の散乱長用)。None なら f000_negative > 0 のとき真
-        f000_negative: 2 チャンネルのとき、負側の総量 |Σ b_neg|(正側は f000 + f000_negative)
+        f000_negative: 2 チャンネルのとき、負の散乱長の和の大きさ |Σ b_neg|(正の和は
+            f000 + f000_negative)。事前分布の高さに使う。拘束するのは差(F000)だけで、正と負の
+            チャンネルの総量はこの値にならない(背景が両方のチャンネルに同じだけ乗る)。
+            Dysnomia は 2 つのチャンネルを別々に規格化するので、背景がほとんど無く、ピークが
+            鋭い。ルチルの中性子の例題では、kaisetsu のピークの高さは Dysnomia の約 1/3.5
+            (O 371 と 1286、Ti −141 と −466 fm/Å³)、半径 0.5 Å の球の積分は 1 割以内
+            (Ti −3.76 と −3.42、O 6.34 と 5.79 fm)。docs/validation/phase6_mem.md
         overlap_groups: G 拘束の群のリスト。各要素は (hkl の添字の配列, G_obs, σ_G, 多重度の配列)。
             群に入った反射は F 拘束から外れる(位相は f_obs のものを初期の参考にしない)
     """
@@ -541,7 +548,16 @@ def run_mem(
         x = tau_pos.copy()
         bounds = [(1e-12 * f_pos / n, None)] * n
     if lam0 is None:
-        fo2 = float(np.sum(model.w_eq * np.abs(model.f_obs_eq) ** 2))
+        # (000) は入れない。F000 の σ を小さく指定すると (000) の項が和を支配して λ が小さすぎる
+        # 所から始まり、C が動かないうちに「λ を大きくしても C が下がらない」の判定にかかって
+        # 止まっていた(σ = 10⁻⁶ F000 で C = 7997 のまま 0.3 秒で返る)
+        rest = model.owner != 0
+        fo2 = float(np.sum(model.w_eq[rest] * np.abs(model.f_obs_eq[rest]) ** 2))
+        # G 拘束の群に入った反射は F 拘束の重みが 0 なので、群の分は (G_obs/σ_G)² で数える
+        # (全部の反射が群に入っていると、上の和が 0 になる)
+        fo2 += sum((g_obs / sig_g) ** 2 for _r, g_obs, sig_g, _m in model.groups if sig_g > 0)
+        if fo2 <= 0.0:
+            fo2 = float(np.sum(model.w_eq * np.abs(model.f_obs_eq) ** 2))
         lam0 = 2.0 * f_pos / max(fo2, 1e-30)
     lam = lam0
 
@@ -563,13 +579,29 @@ def run_mem(
     n_iter = 0
     msg = ""
     near_target = False
+    # 出発の密度(事前分布。普通は一様)でもう C が目標以下なら、データは密度の形を決めていない。
+    # 以前は λ を下げ続けて「λ の探索が上限に達しました」と出ていた
+    flat_chi2 = chi2_of(x)
+    max_outer_run = max_outer
+    if flat_chi2 <= (1.0 + chi2_tol) * target_chi2:
+        chi2 = flat_chi2
+        lam = 0.0
+        max_outer_run = 0
+        history.append((0.0, chi2))
+        history_converged.append(True)
+        msg = tr(
+            "事前分布(一様な密度)のままで C = {chi2:.3g} と、目標 {target} 以下です。観測の誤差が"
+            "大きく、データは密度の形を決めていません。事前分布をそのまま返します",
+            chi2=chi2,
+            target=target_chi2,
+        )
     # 目標に最も近かった (|log(C/目標)|, λ, C, x)。探索が上限に達したときはこれを返す。
     # 収束した解を優先し、1 つも無いときだけ打ち切りの解から選ぶ
     best_conv: tuple[float, float, float, FloatArray] | None = None
     best_any: tuple[float, float, float, FloatArray] | None = None
     # C が最小の (C, λ, x)。目標に届かないと分かったとき(_plateau)に返す
     best_low: tuple[float, float, FloatArray] | None = None
-    for outer in range(max_outer):
+    for outer in range(max_outer_run):
         # 途中で打ち切った C は λ について単調でなく、lo / hi に入れると割線法・二分法が
         # 偶然「目標を少し超えた」打ち切りの点に縮んだまま探索上限に達する(予算を 400 に
         # 減らした実験と macOS の CI、2026-10-17)。遠い λ では小さな予算で動かし(C は
@@ -637,12 +669,17 @@ def run_mem(
                     lo = None
         lam = _next_lambda(pts, pts_conv, lo, hi, target_chi2)
     else:
+        if max_outer_run == 0:
+            best_conv = (0.0, lam, chi2, x.copy())
+            note_kept = msg
+        else:
+            note_kept = ""
         # 打ち切りの C は λ について単調でなく、最後の λ が最良とは限らない(GitHub Actions
         # の Windows で同じ入力が C = 0.93 で終わった)。収束した解のうち目標に最も近いものを返す
         best = best_conv if best_conv is not None else best_any
         assert best is not None
         _, lam, chi2, x = best
-        msg = tr(
+        msg = note_kept or tr(
             "λ の探索が上限に達しました。目標 {target} に最も近い C = {chi2:.4f}"
             "(λ = {lam:.3g})の解を返します",
             target=target_chi2,
@@ -651,6 +688,11 @@ def run_mem(
         )
     density_negative: FloatArray | None = None
     if two:
+        note += tr(
+            "(正負 2 チャンネルの密度は、背景が両方のチャンネルに乗るので、ピークがなだらかに"
+            "出ます。原子の位置と符号、ピークのまわりを積分した量は読めますが、ピークの高さは"
+            "ほかのソフトの結果と比べないでください)"
+        )
         assert tau_neg is not None
         s_val, _, _mp, mn = _entropy_two_channel(x, tau_pos, tau_neg)
         m_eff = x
@@ -810,16 +852,20 @@ def _next_lambda(
     x_last = pts[-1][0]
     good = [p for p in pts_conv if abs(p[1] - log_t) < _INFORMATIVE]
     xs: float | None = None
+    # 割線を使うのは、傾き d(log C)/d(log λ) が負のとき。以前は「C が下がった」(y2 < y1)で
+    # 判定していて、目標の下側から λ を下げながら近づくときは必ず典型の傾きに落ちていた
+    # (付属の PbSO4: 実際の傾き −0.71 に対し −1.7 で刻み、0.748 → 0.844 → 0.910 → 0.950 →
+    # 0.973 → 0.986 と外側 5 回。割線なら次の 1 回で届く)
     if len(good) >= 2:
         (x1, y1), (x2, y2) = good[-2], good[-1]
-        if abs(x2 - x1) > 1e-12 and (y2 - y1) < 0.0:
+        if abs(x2 - x1) > 1e-12 and (y2 - y1) * (x2 - x1) < 0.0:
             xs = x2 + (log_t - y2) * (x2 - x1) / (y2 - y1)
     if xs is None and good:
         x2, y2 = good[-1]
         xs = x2 + (log_t - y2) / _TYPICAL_SLOPE
     if xs is None and len(pts) >= 2:
         (x1, y1), (x2, y2) = pts[-2], pts[-1]
-        if abs(x2 - x1) > 1e-12 and (y2 - y1) < 0.0:
+        if abs(x2 - x1) > 1e-12 and (y2 - y1) * (x2 - x1) < 0.0:
             xs = x2 + (log_t - y2) * (x2 - x1) / (y2 - y1)
     if lo is not None and hi is not None:
         # 挟んだ区間の内側なら割線の点を使う(端からの余裕は取らない: 区間が広いと余裕の分だけ
@@ -829,9 +875,22 @@ def _next_lambda(
         return math.sqrt(lo * hi)
     if xs is None:
         # 傾きが取れないときは 10 倍刻み(C > 目標なら λ を増やす)
-        return math.exp(x_last) * (10.0 if pts[-1][1] > log_t else 0.1)
-    step = max(min(xs - x_last, math.log(100.0)), -math.log(100.0))
-    return math.exp(x_last + step)
+        x_next = x_last + (math.log(10.0) if pts[-1][1] > log_t else -math.log(10.0))
+    else:
+        x_next = x_last + max(min(xs - x_last, math.log(100.0)), -math.log(100.0))
+    # 直近の点がもう目標を通り越しているなら、同じ向きへは進まない。C は λ について単調に
+    # 減るので、C < 目標の点から λ を上げても、C > 目標の点から λ を下げても、目標から離れる。
+    # 収束した点だけで割線を引くと、探索の最初の平らな部分の 2 点が選ばれて、目標を通り越した
+    # あとも λ を 100 倍ずつ上げ続けることがあった(合成のルチル、相対誤差 20%: λ が
+    # 3.4 × 10⁴¹ まで上がり、C = 24.6 のほぼ一様な密度を返した)。打ち切りの点の C は収束した
+    # C より大きいので、「打ち切りで C < 目標」は当てになる。「打ち切りで C > 目標」は当てに
+    # ならない(収束させると目標より下のことがある)ので、収束した点のときだけ見る
+    y_last = pts[-1][1]
+    passed_below = y_last < log_t and x_next > x_last
+    passed_above = y_last > log_t and x_next < x_last and pts[-1] in pts_conv
+    if passed_below or passed_above:
+        x_next = x_last + (log_t - y_last) / _TYPICAL_SLOPE
+    return math.exp(x_next)
 
 
 def _run_zspa(

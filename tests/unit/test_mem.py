@@ -369,7 +369,10 @@ def test_lambda_search_ignores_truncated_chi2_for_bracket(monkeypatch: pytest.Mo
 
     inp, _ = _synthetic_input(_nacl(), 1.0, 16, 0.02)
     monkeypatch.setattr(core, "_minimize_at_lambda", fake_minimize)
-    monkeypatch.setattr(core._Model, "chi2", lambda self, fc: float(np.real(fc[0])))
+    # 模擬の chi2 は m[0] を返す。出発の一様な密度(m[0] は 0.03 ほど)は、目標から遠い値にする
+    monkeypatch.setattr(
+        core._Model, "chi2", lambda self, fc: float(np.real(fc[0])) if fc[0].real > 0.1 else 1e4
+    )
     monkeypatch.setattr(core._Model, "f_calc_eq", lambda self, m: m.astype(np.complex128))
     res = run_mem(inp, max_inner=2000, lam0=lam_star * 1e-3)
     assert "収束" in res.message
