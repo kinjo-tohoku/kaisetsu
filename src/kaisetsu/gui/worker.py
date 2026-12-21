@@ -51,6 +51,8 @@ class RefineWorker(QObject):
         self.companion = companion
         self._cancel = False
         self._step_name = ""
+        #: レシピの説明の行(`Recipe.messages`)のうち、もう画面に流した数
+        self._shown = 0
 
     def cancel(self) -> None:
         self._cancel = True
@@ -80,7 +82,25 @@ class RefineWorker(QObject):
         if self._cancel:
             raise RefinementCancelled()
 
+    def _flush_messages(self) -> None:
+        """レシピが出した説明の行(試行の採否と理由、点検が戻したもの、最後の報告)をログ欄に流す。
+
+        以前は「開始」と「完了: Rwp …」しか流さず、Kα2 を外した・こぶを採らなかった・構造の
+        パラメータを戻した、といった判断の理由が画面のログ欄に出なかった(プロジェクトのログには
+        入っていて、結果の要約と保存したファイルでしか読めなかった)。段階の R 因子の行は
+        「完了」の行に同じ値が出るので流さない。
+        """
+        if self.recipe is None:
+            return
+        new = self.recipe.messages[self._shown :]
+        self._shown += len(new)
+        for line in new:
+            if "Rwp = " in line or "Rw = " in line:
+                continue
+            self.progress.emit("  " + line)
+
     def _on_step_started(self, step: Any) -> None:
+        self._flush_messages()
         self._step_name = step.name
         self.progress.emit(tr("[{step}] 開始", step=tr(step.name)))
         self.step_started.emit(step.name)
@@ -88,6 +108,7 @@ class RefineWorker(QObject):
             raise RefinementCancelled()
 
     def _on_step_done(self, step: Any, fit: Any) -> None:
+        self._flush_messages()
         rf = self.project.rfactors()["total"]
         label = "Rw" if self.project.pdf_datasets and not self.project.histograms else "Rwp"
         self.progress.emit(
@@ -116,6 +137,7 @@ class RefineWorker(QObject):
                     iteration_progress=self._on_iteration,
                     step_started=self._on_step_started,
                 )
+                self._flush_messages()
                 self._step_name = ""
             else:
                 self.project.refine(max_cycles=self.max_cycles, progress=self._on_iteration)

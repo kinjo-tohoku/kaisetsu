@@ -77,6 +77,36 @@ def _number(block: gemmi.cif.Block, tag: str) -> float | None:
         return None
 
 
+def _wavelength_loop(block: gemmi.cif.Block) -> list[tuple[float, float, str]]:
+    """loop に書かれた波長を、重みの大きい順に [(波長 [Å], 重み, 線種)] で返す。
+
+    `_diffrn_radiation_wavelength` が loop にあるとき(Kα1 と Kα2 など)に使う。重み
+    (`_diffrn_radiation_wavelength_wt`)が無ければ書かれた順で、重みは 0 にする。
+    """
+    table = block.find(
+        "_diffrn_radiation_",
+        ["wavelength", "?wavelength_wt", "?type"],
+    )
+    rows: list[tuple[float, float, str]] = []
+    for row in table:
+        try:
+            lam = float(row[0].split("(")[0])
+        except ValueError:
+            continue
+        weight = 0.0
+        if row.has(1):
+            try:
+                weight = float(row[1].split("(")[0])
+            except ValueError:
+                weight = 0.0
+        kind = gemmi.cif.as_string(row[2]) if row.has(2) and row[2] not in (".", "?") else ""
+        if lam > 0.0:
+            rows.append((lam, weight, kind))
+    if any(w > 0.0 for _lam, w, _kind in rows):
+        rows.sort(key=lambda item: -item[1])
+    return rows
+
+
 def read_pdcif(path: str | Path) -> PowderData:
     """pdCIF の粉末データを読む。粉末データの loop が無ければ ValueError。"""
     p = Path(path)
@@ -136,11 +166,26 @@ def read_pdcif(path: str | Path) -> PowderData:
             "n_dropped": int(np.count_nonzero(~keep)),
         }
         lam = _number(block, "_diffrn_radiation_wavelength")
-        if lam is not None:
-            meta["wavelength"] = lam
-        rt = block.find_value("_diffrn_radiation_type")
+        rtype: str | None = None
+        rt: str | None = block.find_value("_diffrn_radiation_type")
         if rt is not None:
             rtype = gemmi.cif.as_string(rt)
+        if lam is None:
+            # 波長が loop に書かれているファイル(Kα1 と Kα2 を 1 行ずつ。GSAS-II や TOPAS の
+            # 出力に多い)。pair だけを見ていて、Mo のデータが波長なし → Cu として解析されていた
+            lines = _wavelength_loop(block)
+            if lines:
+                lam = lines[0][0]
+                meta["wavelength"] = lam
+                if len(lines) > 1:
+                    meta["wavelength2"] = lines[1][0]
+                    if lines[0][1] and lines[1][1]:
+                        meta["ratio2"] = lines[1][1] / lines[0][1]
+                if rtype is None:
+                    rtype = ", ".join(t for _lam, _wt, t in lines if t) or None
+        else:
+            meta["wavelength"] = lam
+        if rtype is not None:
             meta["radiation_type"] = rtype
             # CIF の表記で Kα1 だけ(K + バックスラッシュ a + ~1~、または Kα1)なら
             # 単色化されたデータ。

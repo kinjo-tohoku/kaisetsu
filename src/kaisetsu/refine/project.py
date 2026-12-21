@@ -135,6 +135,21 @@ BOND_CHECK_MAX = 1.9
 BOND_DRIFT_WARN = 0.08
 #: 結合の長さの点検をする相のサイト数の上限(結果の要約のたびに数えるので、大きな構造では省く)
 BOND_CHECK_MAX_SITES = 60
+#: 「どこまで決まったか」の報告に但し書きを付ける χ²(残差が標準不確かさの 3 倍)。これより
+#: 合っていないフィットでは、標準不確かさが小さく出ていて「決まりました」が当てにならない
+REACH_CHI2_CAUTION = 9.0
+#: 同じ但し書きを付ける Rwp の下限。χ² だけで見ると、計数の多いデータや、ファイルに書かれた重みが
+#: 計数の統計と合わないデータ(COD の粉末データ入り CIF に多い)で、Rwp 2.6% のよく合った
+#: フィットにも「合っていません」と出る。両方を超えたときだけ言う
+REACH_RWP_CAUTION = 0.15
+#: 「どこまで決まったか」の報告に、強度の合わない反射の但し書きを付ける残差の高さ(正味の最大強度に
+#: 対する割合)。選択配向のある方解石・石膏の混合物では、主な相の割合が量った値から最大 10 wt%
+#: ずれた(付属のフッ素アパタイトで残る 6% の残差では出さない)
+REACH_MISFIT_FRACTION = 0.10
+#: 「どこまで決まったか」の報告で、格子定数を「粗くしか決まっていない」と言う標準不確かさ
+#: (長さに対する割合)。普通の実験室データの主な相は 0.001〜0.03%。試料変位と区別できて
+#: いないキャピラリのデータで 0.16〜0.18%、反射が 2 本しか無いデータで 0.24〜1%
+REACH_CELL_COARSE = 1.0e-3
 _XYZ = ("x", "y", "z")
 #: 相の名前に使えない予約語(ヒストグラム側のパラメータ名の接頭辞・R 因子の辞書のキーと重なる)
 _RESERVED_PHASE_NAME = re.compile(r"^(bkg|inst|sample|total|hump\d*|h\d+|g\d+)$")
@@ -2814,13 +2829,39 @@ class Project:
     def _bond_drift_notes(self) -> list[str]:
         """短い結合の長さが、読み込み時の構造から BOND_DRIFT_WARN 以上変わった相の注意。
 
-        重い原子の隣の軽い原子(リン酸塩・硫酸塩・ケイ酸塩の酸素など)は、実験室 X 線の粉末データ
+        重い原子の隣の軽い原子(リン酸塩・硫酸塩・ケイ酸塩の酸素など)は、X 線の粉末データ
         だけでは位置が決まりにくく、Rwp が良いまま多面体が歪むことがある。人はこういうとき距離を
-        拘束する。読み込み時の座標と格子定数(`Parameter.initial`)で作った構造で BOND_CHECK_MAX
-        より短い結合を拾い、同じ原子の組の今の距離と比べる。水素を含む結合は見ない(X 線では
-        位置が決まらないのが普通)。
+        拘束する。
         """
+        hint = (
+            tr("(重い原子の隣の軽い原子は、X 線では位置が決まりにくい)")
+            if any(not h.is_neutron for h in self.histograms)
+            else ""
+        )
         notes: list[str] = []
+        for name, changes in self._bond_drift().items():
+            notes.append(
+                tr(
+                    "相 {phase} の短い結合の長さが、読み込み時の構造から大きく変わりました"
+                    "({changes})。PO4 や SO4 のような強い結合の長さは、化合物が変わっても"
+                    "ほとんど変わりません。回折データがその原子の位置を決められていない"
+                    "可能性があります{hint}。「精密化 → 距離・結合角をゆるく拘束する」で、"
+                    "結合の長さを拘束できます",
+                    phase=name,
+                    changes=tr("、").join(text for text, _a, _b in changes[:4]),
+                    hint=hint,
+                )
+            )
+        return notes
+
+    def _bond_drift(self) -> dict[str, list[tuple[str, str, str]]]:
+        """相 → 読み込み時から BOND_DRIFT_WARN 以上変わった短い結合(変化の大きい順)。
+
+        1 つの結合は (文, サイト A のラベル, サイト B のラベル)。読み込み時の座標と格子定数
+        (`Parameter.initial`)で作った構造で BOND_CHECK_MAX より短い結合を拾い、同じ原子の組の
+        今の距離と比べる。水素を含む結合は見ない(X 線では位置が決まらないのが普通)。
+        """
+        found: dict[str, list[tuple[str, str, str]]] = {}
         ps = self.params
         for name, entry in self.phases.items():
             st = entry.structure
@@ -2849,7 +2890,7 @@ class Project:
             except ValueError:
                 continue
             g = st.lattice.metric_tensor
-            changes: list[tuple[float, str]] = []
+            changes: list[tuple[float, str, str, str]] = []
             seen: set[tuple[frozenset[str], int]] = set()
             for a, b, d0, _count in find_distances(start, BOND_CHECK_MAX):
                 elements = {re.sub(r"[^A-Za-z]", "", st.site(x.label).species) for x in (a, b)}
@@ -2862,22 +2903,12 @@ class Project:
                 d = b.position(st) - a.position(st)
                 d1 = math.sqrt(max(float(d @ g @ d), 0.0))
                 if abs(d1 - d0) >= BOND_DRIFT_WARN:
-                    changes.append((abs(d1 - d0), f"{a.label}–{b.label}: {d0:.2f} → {d1:.2f} Å"))
+                    text = f"{a.label}–{b.label}: {d0:.2f} → {d1:.2f} Å"
+                    changes.append((abs(d1 - d0), text, a.label, b.label))
             if changes:
                 changes.sort(reverse=True)
-                notes.append(
-                    tr(
-                        "相 {phase} の短い結合の長さが、読み込み時の構造から大きく変わりました"
-                        "({changes})。PO4 や SO4 のような強い結合の長さは、化合物が変わっても"
-                        "ほとんど変わりません。回折データがその原子の位置を決められていない"
-                        "可能性があります(重い原子の隣の軽い原子は、実験室 X 線では決まり"
-                        "にくい)。「精密化 → 距離・結合角をゆるく拘束する」で、結合の長さを"
-                        "拘束できます",
-                        phase=name,
-                        changes=tr("、").join(text for _delta, text in changes[:4]),
-                    )
-                )
-        return notes
+                found[name] = [(text, a, b) for _delta, text, a, b in changes]
+        return found
 
     def reach_report(self) -> list[str]:
         """このデータでどこまで決まったかの報告(先頭が全体の結論、続いて相ごとの内訳)。
@@ -2885,21 +2916,34 @@ class Project:
         粉末回折のデータが決められる量は、データの質と試料で変わる。相の割合と格子定数までしか
         決まらないデータで原子座標や変位パラメータを報告すると、値はあり得ない所に流れる
         (docs/validation/analogue_start.md 7〜8 節)。どこまでを結果として読んでよいかを、
-        サイトごとの標準不確かさと、標準手順の点検(`Recipe._structure_check`)の記録から言う。
+        サイトごとの標準不確かさと値、標準手順の点検(`Recipe._structure_check`)の記録から言う。
 
         サイトごとの分類:
 
         - 決まった: 動かしていて、標準不確かさが点検の基準(座標 0.05 Å、変位パラメータ
           0.005 Å²)以内
+        - あり得ない値: 変位パラメータが負・下限か上限に張り付いている・
+          STRUCTURE_CHECK_U_MAX を超える。
+          座標は、そのサイトの短い結合の長さが読み込み時から大きく変わっている
+          (`_bond_drift`)。標準不確かさが小さくても、モデルに無い効果を吸っている印なので
+          「決まった」とは言わない(COD の粉末データ 26 件のうち 8 件で、負の変位パラメータを
+          「決まりました」と報告していた。docs/validation/open_data_checks.md)
         - 決まっていない: 動かしているが、標準不確かさが基準を超えている
         - 決まらなかったので固定: 点検が出発の値に戻して固定した(`undetermined`)
         - 動かしていない: 上のどれでもなく固定のまま
 
-        相の割合は、標準不確かさの 2 倍より小さい相を「有るとは言い切れない」とする。
-        粉末回折のヒストグラムが無い、または精密化していなければ空を返す。
+        格子定数は、標準不確かさが長さの REACH_CELL_COARSE を超えていれば「粗くしか
+        決まっていない」と言う。相の割合は、標準不確かさの 2 倍より小さい相を「有るとは
+        言い切れない」とする。強い反射の強度が合っていないとき、χ² が大きいときは但し書きを
+        付ける。粉末回折のヒストグラムが無い、または精密化していなければ空を返す。
         """
-        from kaisetsu.refine.lsq import position_correlations
-        from kaisetsu.refine.recipe import STRUCTURE_CHECK_POSITION_ESD, STRUCTURE_CHECK_U_ESD
+        from kaisetsu.refine.lsq import displacement_cell_correlations, position_correlations
+        from kaisetsu.refine.recipe import (
+            STRUCTURE_CHECK_POSITION_ESD,
+            STRUCTURE_CHECK_U_ESD,
+            STRUCTURE_CHECK_U_MAX,
+        )
+        from kaisetsu.refine.residual import find_residual_features
 
         if not self.histograms or not self.phases or not any(p.esd for p in self.params):
             return []
@@ -2908,41 +2952,62 @@ class Project:
         coord_tails = ("x", "y", "z")
         adp_tails = ("uiso", "u11", "u22", "u33")
 
-        def status(q: Parameter, limit: float, scale: float) -> str | None:
+        def status(q: Parameter, limit: float, scale: float, adp: bool) -> str | None:
             """パラメータ 1 つの分類(対称性で動かせないものは None)。"""
             if q.locked:
                 return None
             if q.tie is not None:
                 master = q.tie.masters[0] if q.tie.masters else ""
-                return status(ps[master], limit, scale) if master in ps else None
-            if q.is_free:
-                esd = (q.esd or 0.0) * scale
+                return status(ps[master], limit, scale, adp) if master in ps else None
+            if not q.is_free:
+                return "reverted" if q.name in self.undetermined else "fixed"
+            esd = (q.esd or 0.0) * scale
+            if not adp:
                 return "open" if esd > limit else "determined"
-            return "reverted" if q.name in self.undetermined else "fixed"
+            at_bound = q.value <= q.min + 1e-9 or q.value >= q.max - 1e-9
+            if q.value < 0.0 or at_bound or q.value > STRUCTURE_CHECK_U_MAX:
+                return "implausible"
+            return "open" if esd > limit else "determined"
 
-        order = ("open", "reverted", "determined", "fixed")
+        order = ("implausible", "open", "reverted", "determined", "fixed")
+        drifted = self._bond_drift()
         body: list[str] = []
-        totals = {"determined": 0, "reverted": 0, "open": 0}
+        totals = {"determined": 0, "reverted": 0, "open": 0, "implausible": 0}
+        coarse = False
+        odd_adp = False
         for name, entry in self.phases.items():
             lines: list[str] = []
             cell = [ps[k] for k in (f"{name}:cell:{a}" for a in "abc") if k in ps]
             free_cell = [q for q in cell if q.is_free and q.esd]
             if free_cell:
                 worst = max(q.esd / abs(q.value) for q in free_cell if q.value)  # type: ignore[operator]
-                lines.append(
-                    tr(
-                        "格子定数: 決まりました(標準不確かさは長さの {percent:.2g}% 以内)",
-                        percent=100 * worst,
+                if worst > REACH_CELL_COARSE:
+                    coarse = True
+                    lines.append(
+                        tr(
+                            "格子定数: 粗くしか決まっていません(標準不確かさは長さの "
+                            "{percent:.2g}%)",
+                            percent=100 * worst,
+                        )
                     )
-                )
+                else:
+                    lines.append(
+                        tr(
+                            "格子定数: 決まりました(標準不確かさは長さの {percent:.2g}% 以内)",
+                            percent=100 * worst,
+                        )
+                    )
+            elif any(q.name in self.undetermined for q in cell):
+                lines.append(tr("格子定数: 決まらなかったので出発の値に固定しました"))
             elif cell:
                 lines.append(tr("格子定数: 動かしていません"))
             if not entry.le_bail and entry.structure.sites:
                 lat = entry.structure.lattice
                 length = {"x": lat.a, "y": lat.b, "z": lat.c}
-                for title, tails, limit in (
-                    (tr("原子座標"), coord_tails, STRUCTURE_CHECK_POSITION_ESD),
-                    (tr("変位パラメータ"), adp_tails, STRUCTURE_CHECK_U_ESD),
+                broken = {label for _text, a, b in drifted.get(name, []) for label in (a, b)}
+                for title, tails, limit, adp in (
+                    (tr("原子座標"), coord_tails, STRUCTURE_CHECK_POSITION_ESD, False),
+                    (tr("変位パラメータ"), adp_tails, STRUCTURE_CHECK_U_ESD, True),
                 ):
                     groups: dict[str, list[str]] = {k: [] for k in order}
                     for site in entry.structure.sites:
@@ -2950,14 +3015,25 @@ class Project:
                             s
                             for tail in tails
                             if (key := f"{name}:{site.label}:{tail}") in ps
-                            and (s := status(ps[key], limit, length.get(tail, 1.0))) is not None
+                            and (s := status(ps[key], limit, length.get(tail, 1.0), adp))
+                            is not None
                         ]
-                        if found:
-                            groups[min(found, key=order.index)].append(site.label)
+                        if not found:
+                            continue
+                        kind = min(found, key=order.index)
+                        if not adp and kind == "determined" and site.label in broken:
+                            kind = "implausible"
+                        groups[kind].append(site.label)
+                    odd = (
+                        tr("あり得ない値になっています({sites})")
+                        if adp
+                        else tr("結合の長さが大きく変わっています({sites})")
+                    )
                     parts = [
                         text.format(sites=sep.join(groups[key]))
                         for key, text in (
                             ("determined", tr("決まりました({sites})")),
+                            ("implausible", odd),
                             ("reverted", tr("決まらなかったので出発の値に固定しました({sites})")),
                             ("open", tr("動かしていますが決まっていません({sites})")),
                             ("fixed", tr("動かしていません({sites})")),
@@ -2965,7 +3041,8 @@ class Project:
                         if groups[key]
                     ]
                     if parts:
-                        lines.append(f"{title}: " + tr("。").join(parts))
+                        lines.append(tr("{title}: {text}", title=title, text=tr("。").join(parts)))
+                    odd_adp = odd_adp or (adp and bool(groups["implausible"]))
                     for key in totals:
                         totals[key] += len(groups[key])
             if lines:
@@ -2981,13 +3058,22 @@ class Project:
                     doubtful.append(pname)
                     body.append(
                         tr(
-                            "相 {name} の割合は {w:.1f} ± {e:.1f} wt% で、このデータからは"
+                            "相 {name} の割合は {w:.2f} ± {e:.2f} wt% で、このデータからは"
                             "有るとは言い切れません",
                             name=pname,
                             w=100 * w,
                             e=100 * e,
                         )
                     )
+        if odd_adp:
+            body.append(
+                tr(
+                    "負の変位パラメータ、下限に張り付いた値、大きすぎる値({limit:g} Å² 超)は、"
+                    "モデルに無い効果(吸収、表面粗さ、選択配向、占有率の違い、足りない相)を"
+                    "吸っている印です。その値は結果として読まないでください",
+                    limit=STRUCTURE_CHECK_U_MAX,
+                )
+            )
         free = {p.name for p in ps.free()}
         if any(z in free and d in free for z, d, _c in position_correlations(self.last_fit)):
             body.append(
@@ -2996,28 +3082,83 @@ class Project:
                     "標準不確かさより大きな不確かさがあります"
                 )
             )
+        if any(
+            d in free and c in free for d, c, _r in displacement_cell_correlations(self.last_fit)
+        ):
+            body.append(
+                tr(
+                    "試料変位と格子定数を区別できていません(2θ の範囲が狭いか、低角だけの"
+                    "データ)。試料変位を固定すると、格子定数が決まります"
+                )
+            )
         if not body:
             return []
-        upto = tr("相の割合と格子定数") if several else tr("格子定数の値")
-        if totals["reverted"] or totals["open"]:
-            if totals["determined"]:
-                head = tr(
-                    "このデータで決まったのは、{upto}と、構造のパラメータの一部です"
-                    "(決まらなかったものは出発の値のままです)",
-                    upto=upto,
-                )
-            else:
-                head = tr(
-                    "このデータで決まるのは、{upto}までです(原子座標と変位パラメータは"
-                    "決まらないので、出発の値のままです)",
-                    upto=upto,
-                )
+        if several:
+            upto = tr("相の割合と格子定数")
+        else:
+            upto = tr("格子定数のおおよその値") if coarse else tr("格子定数の値")
+        unreadable = totals["open"] or totals["implausible"]
+        if unreadable and totals["determined"]:
+            head = tr(
+                "このデータで決まったのは、{upto}と、構造のパラメータの一部です"
+                "(下の内訳で「決まりました」以外のものは、結果として読まないでください)",
+                upto=upto,
+            )
+        elif unreadable:
+            head = tr(
+                "このデータで決まるのは、{upto}までです(原子座標と変位パラメータの値は、"
+                "結果として読まないでください)",
+                upto=upto,
+            )
+        elif totals["reverted"] and totals["determined"]:
+            head = tr(
+                "このデータで決まったのは、{upto}と、構造のパラメータの一部です"
+                "(決まらなかったものは出発の値のままです)",
+                upto=upto,
+            )
+        elif totals["reverted"]:
+            head = tr(
+                "このデータで決まるのは、{upto}までです(原子座標と変位パラメータは"
+                "決まらないので、出発の値のままです)",
+                upto=upto,
+            )
         elif totals["determined"]:
             head = tr("このデータで、{upto}と、動かした構造のパラメータまで決まりました", upto=upto)
         else:
             head = tr(
                 "このデータで、{upto}が決まりました(構造のパラメータは動かしていません)", upto=upto
             )
+        strong: list[str] = []
+        for i in range(len(self.histograms)):
+            feats = find_residual_features(self, i)
+            strong += [
+                f"{p.position:.1f}{feats.unit}"
+                for p in feats.misfit
+                if not p.line and p.height >= REACH_MISFIT_FRACTION * feats.net_max
+            ]
+        if strong:
+            body.insert(
+                0,
+                tr(
+                    "強い反射の強度が合っていません({positions})。選択配向などが残っていると、"
+                    "相の割合と変位パラメータは偏ります。「精密化 → じっくり自動探索」で、"
+                    "選択配向などの補正を試せます",
+                    positions=sep.join(strong[:4]),
+                ),
+            )
+        rf = self.rfactors().get("total")
+        if rf is not None and rf.chi2 > REACH_CHI2_CAUTION and rf.rwp > REACH_RWP_CAUTION:
+            # 判定は標準不確かさだけで決めている。合っていないフィットでは標準不確かさが小さく
+            # 出るので、そのまま「決まりました」と言うと誤解を招く(Kα2 のあるデータを Kα2 なしで
+            # 合わせた例: Rwp 26.6%、χ² 22.6 で「決まりました」)
+            caution = tr(
+                "計算が観測とよく合っていません(Rwp {rwp:.1f}%、χ² {chi2:.1f})。標準不確かさは"
+                "実際より小さく出るので、下の「決まりました」は、モデルが合っていることを前提に"
+                "した目安です",
+                rwp=100 * rf.rwp,
+                chi2=rf.chi2,
+            )
+            return [head, caution, *body]
         return [head, *body]
 
     def diagnostics(self) -> list[str]:
@@ -3026,7 +3167,11 @@ class Project:
         直近の精密化が評価回数の上限で止まって収束していなければ、その注意を先頭に入れる
         (結果の要約、CLI、Le Bail 一括処理の warnings にまとめて出すため。レビュー 2026-10-17)。
         """
-        from kaisetsu.refine.lsq import convergence_note, position_correlations
+        from kaisetsu.refine.lsq import (
+            convergence_note,
+            displacement_cell_correlations,
+            position_correlations,
+        )
 
         notes: list[str] = []
         # 呼び出し側が「注意:」を付けて出すので、文頭の接頭辞は付けない
@@ -3084,6 +3229,23 @@ class Project:
                     zero=z,
                     displacement=d,
                     rho=c,
+                )
+            )
+        stuck = [
+            item
+            for item in displacement_cell_correlations(self.last_fit)
+            if item[0] in still_free and item[1] in still_free
+        ]
+        if stuck:
+            disp_name, cell_name, rho = stuck[0]
+            notes.append(
+                tr(
+                    "{displacement} と {cell} の相関が {rho:+.3f} と強く、試料変位と格子定数を"
+                    "区別できていません(2θ の範囲が狭いか、低角だけのデータ)。格子定数が"
+                    "流れるので、試料変位を 0 に固定して、ゼロ点だけを動かしてください",
+                    displacement=disp_name,
+                    cell=cell_name,
+                    rho=rho,
                 )
             )
         ps = self.params

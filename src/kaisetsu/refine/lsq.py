@@ -422,6 +422,38 @@ def position_correlations(
     return out
 
 
+#: 試料変位と格子定数の相関がこれ以上なら「区別できていない」とみなす
+DISPLACEMENT_CELL_CORRELATION = 0.99
+
+
+def displacement_cell_correlations(
+    fit: FitResult | None, threshold: float = DISPLACEMENT_CELL_CORRELATION
+) -> list[tuple[str, str, float]]:
+    """試料変位と格子定数(長さ)の相関が強い組 [(変位, 格子定数, ρ)]。
+
+    キャピラリのビーム方向のずれは Δ2θ ∝ sin 2θ で、低角では 2θ にほぼ比例する。格子が一様に
+    伸び縮みしたときのずれ(Δ2θ ∝ tan θ)と形が同じになるので、2θ の範囲が低角に寄った
+    データでは 2 つを区別できず、変位が数 mm、格子定数が 1% 以上流れる(COD 7000344、
+    7〜60°: ρ = −0.994〜−0.997、変位 3.1 ± 0.4 mm、格子定数は CIF から −1.76%。変位を固定
+    すると −0.27%。docs/validation/open_data_checks.md)。標準手順の位置の試行と
+    `Project.diagnostics()`、`Project.reach_report()` が使う。
+    """
+    if fit is None:
+        return []
+    out: list[tuple[str, str, float]] = []
+    for i, d in enumerate(fit.names):
+        if ":sample:disp" not in d:
+            continue
+        for j, c in enumerate(fit.names):
+            parts = c.split(":")
+            if len(parts) != 3 or parts[1] != "cell" or parts[2] not in ("a", "b", "c"):
+                continue
+            rho = float(fit.correlation[i, j])
+            if abs(rho) >= threshold:
+                out.append((d, c, rho))
+    return out
+
+
 def convergence_note(fit: FitResult | None, *, short: bool = False, prefix: bool = True) -> str:
     """未収束の精密化に添える注意(収束していれば空文字)。
 

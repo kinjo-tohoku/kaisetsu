@@ -55,6 +55,11 @@ LINE_POSITION_TOL = 0.5
 LINE_WAVELENGTH_TOL = 5e-4
 
 
+#: 反射の位置にある残差を「強度の合わない反射」とみなす、計算の正味強度の残差に対する下限。
+#: これより計算が弱ければ、たまたま弱い反射の近くにある別の相の山とみなす
+UNINDEXED_CALC_FRACTION = 0.1
+
+
 @dataclass(frozen=True)
 class ResidualPeak:
     """残差に残った鋭いピーク。"""
@@ -583,6 +588,11 @@ def find_residual_features(
             parent = float(ln.refl_parent[j])
             nearest = parent if math.isfinite(parent) else float(refl[j])
         unindexed = not (near and calc_here > 0.5 * v)
+        # 計算が残差の半分に満たなくても、反射の位置にあって 1 割以上あれば、未同定ではなく強度の
+        # 合わない反射(下で、Kα2・Kβ の線ではないと分かったあとに決める)。以前は半分以上だけを
+        # 見ていて、選択配向で 3 倍以上強くなった反射(石膏の (020) など)を「相の反射で説明
+        # できないピーク。第二相なら CIF を追加」と案内していた
+        weak = near and calc_here > UNINDEXED_CALC_FRACTION * v
         d_here = float(d_obs[i])
         line, line_modeled = "", False
         if unindexed or wl_near != lam1:
@@ -596,6 +606,8 @@ def find_residual_features(
                 line, line_modeled = ln.name[c], ln.modeled[c]
                 nearest = float(ln.parent[c])
                 wl_near = float(ln.wavelength[c])
+            elif unindexed and weak:
+                unindexed = False
             if not unindexed:
                 d_here = float(observed_d_spacing(h, [x[i]], wl_near)[0])
         feats.peaks.append(

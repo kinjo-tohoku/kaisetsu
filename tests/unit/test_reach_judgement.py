@@ -1,0 +1,290 @@
+"""「どこまで決まったか」の判定を、公開データでの確認(2026-12-21)で見つかった穴に合わせて直したもの。
+
+- 構造の点検: 大きすぎる変位パラメータは、標準不確かさが小さくても戻す。戻して合い方が
+  悪くなったら理由を説明する。量の少ない相の格子定数が決まらなければ戻して固定する
+- 位置の補正の試行: 試料変位が格子定数と区別できない候補は採らない
+- 報告: あり得ない値(負の変位パラメータ、壊れた結合)を「決まりました」と言わない。粗い
+  格子定数、合っていないフィットの但し書き
+- CIF に変位パラメータが無いサイトは既定の値から始める
+
+記録は docs/validation/open_data_checks.md。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from kaisetsu.api import Project, SampleGeometry, Structure
+from kaisetsu.io.project import clone_project
+from kaisetsu.refine import recipe as recipe_module
+from kaisetsu.refine.lsq import displacement_cell_correlations
+from kaisetsu.refine.recipe import (
+    STRUCTURE_CHECK_U_DEFAULT,
+    Recipe,
+    standard_recipe,
+)
+from tests.unit.test_recipe_end_trials import (
+    LAB6_CIF,
+    SH_L_SETTING,
+    _instrument,
+    _log_of,
+    _project,
+    _synthetic,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+CHECK = "構造のパラメータを点検する"
+
+
+@pytest.fixture(scope="module")
+def refined_once() -> Project:
+    """合成 LaB6 を、構造の点検だけ外した標準の手順で合わせたもの(テストごとに写しを使う)。"""
+    proj = _project(_synthetic(SH_L_SETTING), sh_l=SH_L_SETTING)
+    recipe = standard_recipe("*", "h0", humps=False, cell_scan=False, asymmetry=False)
+    recipe.steps = [s for s in recipe.steps if s.kind != "structure_check"]
+    recipe.run(proj)
+    return proj
+
+
+@pytest.fixture
+def refined(refined_once: Project) -> Project:
+    return clone_project(refined_once)
+
+
+def _two_phase() -> Project:
+    """合成 LaB6 のデータに、入っていない相(ダイヤモンド)を足したプロジェクト。"""
+    proj = Project("fit")
+    proj.add_phase(Structure.from_cif(str(LAB6_CIF)).copy(), name="L")
+    diamond = ROOT / "data" / "public" / "cif" / "diamond.cif"
+    proj.add_phase(Structure.from_cif(str(diamond)), name="D")
+    proj.add_histogram(
+        _synthetic(SH_L_SETTING), _instrument(SH_L_SETTING), SampleGeometry(), n_background=4
+    )
+    proj.build_parameters()
+    return proj
+
+
+# ---------------------------------------------------------------- 構造の点検
+def test_structure_check_reverts_a_displacement_parameter_that_became_too_large(
+    refined: Project,
+) -> None:
+    """大きすぎる変位パラメータは、標準不確かさが小さくても出発の値に戻す。
+
+    そのサイトの散乱を消して、モデルに無い効果を吸っている値で、残すと Rwp は下がるが、
+    ほかの結果が壊れる(選択配向のある石膏を含む混合物: U11 = 0.25 ± 0.02 Å² などを残すと、
+    相の割合が 23 ± 17 wt% のように決まらなくなる)。
+    """
+    recipe = Recipe("t")
+    recipe._run_start = refined.snapshot()
+    start = recipe._run_start["L:B:uiso"]
+    p = refined.params["L:B:uiso"]
+    p.value, p.esd = 0.25, 0.002
+    found = recipe._undetermined_structure_parameters(refined)
+    assert found.revert == {"L:B:uiso": pytest.approx(start)}
+    assert len(found.lines) == 1 and "大きすぎる値になったもの(B uiso = 0.2500" in found.lines[0]
+    # 標準不確かさが大きいものは、今までどおり「決まらないもの」として戻す
+    p.value, p.esd = 0.0123, 0.0069
+    found = recipe._undetermined_structure_parameters(refined)
+    assert list(found.revert) == ["L:B:uiso"] and "決まらないもの" in found.lines[0]
+    assert found.esds == {"L:B:uiso": pytest.approx(0.0069)}
+    # 普通の値と、標準不確かさの小さい少し負の値は戻さない
+    for value in (0.012, -0.004):
+        p.value, p.esd = value, 0.0014
+        assert recipe._undetermined_structure_parameters(refined).revert == {}
+
+
+def test_structure_check_explains_when_reverting_makes_the_fit_worse(
+    refined: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """戻して固定したあとで合い方が悪くなったら、なぜ悪くなるのかをログで説明する。
+
+    「戻して Rwp が悪くなるなら戻さない」という歯止めは入れていない。合わなさを吸っていた値を
+    残す方が、ほかの結果を壊すからである(docs/validation/open_data_checks.md)。
+    """
+    calls: list[int] = []
+
+    def fake(self: Recipe, project: Project) -> object:
+        calls.append(1)
+        if len(calls) > 1:
+            return recipe_module._Undetermined()
+        return recipe_module._Undetermined(
+            revert={"L:La:uiso": 0.05}, esds={"L:La:uiso": 0.02}, lines=["戻しました"]
+        )
+
+    rwp = refined.rfactors()["total"].rwp
+    monkeypatch.setattr(Recipe, "_undetermined_structure_parameters", fake)
+    Recipe("t").add(CHECK, [], 5, kind="structure_check").run(refined, reset=False)
+    la = refined.params["L:La:uiso"]
+    assert not la.vary and la.value == pytest.approx(0.05)
+    assert refined.undetermined == {"L:La:uiso": pytest.approx(0.02)}
+    assert refined.rfactors()["total"].rwp > 1.05 * rwp
+    lines = _log_of(refined, CHECK)
+    assert any("戻しました" in line for line in lines)
+    assert any("合い方は悪くなりました" in line and "モデルに無い効果" in line for line in lines)
+
+
+def test_structure_check_fixes_the_lattice_of_a_phase_that_is_barely_there() -> None:
+    """量の少ない相の格子定数が決まらなければ、出発の値に戻して固定する。
+
+    無い相の格子定数を動かすと、ほかの相の残差に合う所へ流れて、その相が「有る」ことになる
+    (石英・方解石・石膏の混合物に、入っていない紅亜鉛鉱を足した対照: c が −1.5% 動いて
+    0.16 ± 0.04 wt%)。
+    """
+    proj = _two_phase()
+    a0 = proj.params["D:cell:a"].value
+    standard_recipe(
+        "*", "h0", humps=False, cell_scan=False, asymmetry=False, coordinates=False, adp=False
+    ).run(proj)
+    q = proj.params["D:cell:a"]
+    assert not q.vary and q.value == pytest.approx(a0)
+    assert "D:cell:a" in proj.undetermined
+    assert proj.params["L:cell:a"].vary
+    lines = _log_of(proj, CHECK)
+    assert any(
+        "相 D" in line and "格子定数は、このデータでは決まりません" in line for line in lines
+    )
+    report = proj.reach_report()
+    i = report.index("相 D")
+    assert "格子定数: 決まらなかったので出発の値に固定しました" in report[i + 1]
+    assert any("相 D の割合は" in line and "有るとは言い切れません" in line for line in report)
+    # 構造を動かしていないので、先頭の結論は「構造のパラメータは動かしていません」のまま
+    assert "構造のパラメータは動かしていません" in report[0]
+
+
+def test_sites_without_a_displacement_parameter_start_from_a_default() -> None:
+    """CIF に変位パラメータが無い(0 の)サイトは、動かさない解析でも既定の値から始める。
+
+    0 のままだと高角の計算強度が強すぎて、相の割合が偏る(方解石の CIF で約 2 wt%)。
+    """
+    proj = _project(_synthetic(SH_L_SETTING), sh_l=SH_L_SETTING)
+    for name in ("L:B:uiso", "L:La:uiso"):
+        proj.params[name].value = 0.0
+    proj.params.apply_all()
+    standard_recipe(
+        "*", "h0", humps=False, cell_scan=False, asymmetry=False, coordinates=False, adp=False
+    ).run(proj)
+    for name in ("L:B:uiso", "L:La:uiso"):
+        assert proj.params[name].value == pytest.approx(STRUCTURE_CHECK_U_DEFAULT)
+    assert any("CIF に変位パラメータが無いサイト" in line for line in proj.log)
+    # 自分で組んだレシピでは、値を勝手に変えない
+    plain = _project(_synthetic(SH_L_SETTING), sh_l=SH_L_SETTING)
+    plain.params["L:B:uiso"].value = 0.0
+    plain.params.apply_all()
+    Recipe("t").add("スケール", ["h0:L:scale"], 3).run(plain)
+    assert plain.params["L:B:uiso"].value == 0.0
+
+
+# ---------------------------------------------------------------- 位置の補正の試行
+def test_displacement_cell_correlations() -> None:
+    names = ["h0:sample:disp_y", "P:cell:a", "P:cell:beta", "h0:inst:zero"]
+    corr = np.eye(4)
+    corr[0, 1] = corr[1, 0] = -0.995
+    corr[0, 2] = corr[2, 0] = 0.999  # 角度との相関は見ない
+    corr[3, 1] = corr[1, 3] = 0.999  # ゼロ点との相関はここでは見ない
+    fit = SimpleNamespace(names=names, correlation=corr)
+    found = displacement_cell_correlations(fit)  # type: ignore[arg-type]
+    assert found == [("h0:sample:disp_y", "P:cell:a", pytest.approx(-0.995))]
+    corr[0, 1] = corr[1, 0] = -0.98
+    assert displacement_cell_correlations(fit) == []  # type: ignore[arg-type]
+    assert displacement_cell_correlations(None) == []
+
+
+def test_position_trial_rejects_a_displacement_the_data_cannot_tell_from_the_lattice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """試料変位と格子定数の相関が ±0.99 以上の候補は、χ² が小さくても採らない。
+
+    キャピラリで 2θ の範囲が低角に寄ったデータ(COD 7000344)で、試料変位 3.1 ± 0.4 mm、
+    格子定数が CIF から −1.76% のまま「格子定数: 決まりました」と報告していた。
+    """
+    proj = _project(_synthetic(SH_L_SETTING), sh_l=SH_L_SETTING)
+    real = Recipe._try_positions
+
+    def tampered(self: Recipe, project: Project, *args: object, **kwargs: object) -> object:
+        tried, exc = real(self, project, *args, **kwargs)  # type: ignore[arg-type]
+        for t in tried:
+            if t.names == ["h0:sample:displacement"]:
+                fit_names = list(t.fit.names)
+                i, j = fit_names.index("h0:sample:displacement"), fit_names.index("L:cell:a")
+                t.fit.correlation[i, j] = t.fit.correlation[j, i] = -0.995
+                t.chi2 *= 0.5
+                t.ssq *= 0.5
+        return tried, exc
+
+    monkeypatch.setattr(Recipe, "_try_positions", tampered)
+    standard_recipe("*", "h0", humps=False, cell_scan=False, asymmetry=False).run(proj)
+    lines = _log_of(proj, "ピーク位置の補正を選ぶ")
+    assert any("試料変位と格子定数を区別できません" in line for line in lines)
+    assert any("ゼロ点のみ(h0:inst:zero)を採用" in line for line in lines)
+    assert not proj.params["h0:sample:displacement"].vary
+
+
+# ---------------------------------------------------------------- どこまで決まったか
+def test_reach_report_does_not_call_an_impossible_value_determined(refined: Project) -> None:
+    """負の変位パラメータや大きすぎる値を、標準不確かさが小さいだけで「決まりました」と言わない。
+
+    COD の粉末データ 26 件のうち 8 件で、負の変位パラメータのサイトを「決まりました」に入れ、
+    先頭で「動かした構造のパラメータまで決まりました」と言っていた。
+    """
+    assert "動かした構造のパラメータまで決まりました" in refined.reach_report()[0]
+    p = refined.params["L:B:uiso"]
+    for value in (-0.01, 0.3):
+        p.value = value
+        refined.params.apply_all()
+        refined.invalidate_results()
+        report = refined.reach_report()
+        assert "構造のパラメータの一部" in report[0], report[0]
+        assert "結果として読まないでください" in report[0]
+        assert any(
+            "変位パラメータ: 決まりました(La)。あり得ない値になっています(B)" in line
+            for line in report
+        ), report
+        assert any("モデルに無い効果" in line for line in report)
+    assert any("原子座標: 決まりました(B)" in line for line in report)
+
+
+def test_reach_report_flags_a_site_whose_bonds_broke(refined: Project) -> None:
+    """座標の標準不確かさが小さくても、短い結合の長さが大きく変わったサイトは別に言う。"""
+    z = refined.params["L:B:z"]
+    z.value += 0.02  # B–B が約 0.17 Å 変わる
+    refined.params.apply_all()
+    refined.invalidate_results()
+    report = refined.reach_report()
+    assert any("原子座標: 結合の長さが大きく変わっています(B)" in line for line in report), report
+    assert "結果として読まないでください" in report[0]
+
+
+def test_reach_report_says_when_the_lattice_is_only_roughly_determined(refined: Project) -> None:
+    """格子定数の標準不確かさが長さの 0.1% を超えていれば、「決まりました」とは言わない。"""
+    refined.params["L:cell:a"].esd = 0.01  # 0.24%
+    report = refined.reach_report()
+    assert "格子定数のおおよその値" in report[0]
+    assert any("格子定数: 粗くしか決まっていません" in line for line in report)
+    assert not any("格子定数: 決まりました" in line for line in report)
+
+
+def test_reach_report_adds_a_caution_when_the_fit_is_poor(refined: Project) -> None:
+    """合っていないフィットでは標準不確かさが小さく出るので、但し書きを先頭のすぐ後に付ける。"""
+    assert not any("よく合っていません" in line for line in refined.reach_report())
+    a = refined.params["L:cell:a"]
+    a.value *= 1.003  # ピークが全部ずれる
+    refined.params.apply_all()
+    refined.invalidate_results()
+    report = refined.reach_report()
+    assert "計算が観測とよく合っていません" in report[1]
+
+
+def test_reach_report_head_when_undetermined_values_are_still_refined(refined: Project) -> None:
+    """決まっていない値を動かしたままのときは、「出発の値のままです」とは言わない。"""
+    for name in ("L:B:uiso", "L:La:uiso"):
+        p = refined.params[name]
+        p.value, p.esd = 0.004, 0.02
+    refined.params["L:B:z"].esd = 0.1
+    report = refined.reach_report()
+    assert "格子定数の値までです" in report[0]
+    assert "出発の値のまま" not in report[0] and "結果として読まないでください" in report[0]
+    assert any("変位パラメータ: 動かしていますが決まっていません(La、B)" in line for line in report)

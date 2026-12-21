@@ -21,6 +21,7 @@ from kaisetsu.profile.background import GaussianHump
 from kaisetsu.refine.parameters import Tie
 
 if TYPE_CHECKING:
+    from kaisetsu.refine.lsq import FitResult
     from kaisetsu.refine.project import Project
     from kaisetsu.scattering.radiation import Radiation
 
@@ -45,6 +46,14 @@ class UndoState:
     #: 名前 → (min, max, min_limit, max_limit)
     limits: dict[str, tuple[float, float, float | None, float | None]] = field(default_factory=dict)
     f2_tables: F2Tables = field(default_factory=dict)
+    #: 標準手順の点検が出発の値に戻して固定したパラメータ(`Project.undetermined`)。戻さないと、
+    #: 精密化の前に戻したあとの報告に、前の実行の「決まらなかったので固定」が出続けた
+    undetermined: dict[str, float] = field(default_factory=dict)
+    #: 標準不確かさと直近の精密化の記録。値を戻すと `Project.restore` がこれらを消すので、
+    #: 「戻す」→「もう一度戻す」で精密化のあとに戻ったときに、どこまで決まったかの報告と注意が
+    #: 出なくなっていた
+    esds: dict[str, float | None] = field(default_factory=dict)
+    last_fit: FitResult | None = None
 
     @classmethod
     def capture(cls, project: Project) -> UndoState:
@@ -64,6 +73,9 @@ class UndoState:
                 name: {i: dict(t) for i, t in ph.f2_tables.items()}
                 for name, ph in project.phases.items()
             },
+            undetermined=dict(project.undetermined),
+            esds={p.name: p.esd for p in project.params},
+            last_fit=project.last_fit,
         )
 
     def restore(self, project: Project) -> list[str]:
@@ -95,7 +107,13 @@ class UndoState:
         for name, tables in self.f2_tables.items():
             if name in project.phases:
                 project.phases[name].f2_tables = {i: dict(t) for i, t in tables.items()}
-        return project.restore(self.values)
+        names = project.restore(self.values)
+        project.undetermined = dict(self.undetermined)
+        for p in project.params:
+            if p.name in self.esds:
+                p.esd = self.esds[p.name]
+        project.last_fit = self.last_fit
+        return names
 
 
 __all__ = ["UndoState"]

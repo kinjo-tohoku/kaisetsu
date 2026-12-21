@@ -18,9 +18,10 @@
                           degenerate},
       "log": [...]
     }
-scale_vary_before(Le Bail / Pawley で固定する前のスケールのチェック)と last_fit(直近の
-精密化の記録)は後から足した省略可能な項目で、schema_version は上げていない(無いファイルは
-それ無しで開き、この項目を知らない版は読み飛ばす)。
+scale_vary_before(Le Bail / Pawley で固定する前のスケールのチェック)、last_fit(直近の
+精密化の記録)、undetermined(標準手順の点検が固定したパラメータ。名前 → そのときの標準不確かさ)は
+後から足した省略可能な項目で、schema_version は上げていない(無いファイルはそれ無しで開き、
+この項目を知らない版は読み飛ばす)。
 データ配列も JSON に含める(数万点なら数百 KB)。`save_project(..., external_arrays=True)` なら
 配列を同名の .npz に分けて保存し、JSON には {"$npz": キー} を置く(大きなデータ向け)。
 """
@@ -434,6 +435,11 @@ def project_to_dict(proj: Project) -> dict[str, Any]:
             name: bool(v) for name, v in proj._scale_vary_before.items() if name in proj.params
         },
         "last_fit": _fit_to_dict(proj.last_fit),
+        # 標準手順の点検が「このデータでは決まらない」として固定したパラメータ。保存しないと、
+        # 開き直したときに報告の結論が「決まりました」の側に変わった
+        "undetermined": {
+            name: _f(float(v)) for name, v in proj.undetermined.items() if name in proj.params
+        },
         "penalize_negative_widths": bool(proj.penalize_negative_widths),
         "restraints": [r.to_dict() for r in proj.restraints],
         "restraint_weight": _f(float(proj.restraint_weight)),
@@ -658,6 +664,11 @@ def project_from_dict(d: dict[str, Any]) -> Project:
             str(name): bool(v) for name, v in before.items() if name in proj.params
         }
     proj.last_fit = _fit_from_dict(d.get("last_fit"), proj)
+    kept = d.get("undetermined")
+    if isinstance(kept, dict):
+        proj.undetermined = {
+            str(name): float(v) for name, v in kept.items() if name in proj.params and v is not None
+        }
     proj.log = list(d.get("log", []))
     proj.penalize_negative_widths = bool(d.get("penalize_negative_widths", False))
     from kaisetsu.refine.restraints import Restraint

@@ -258,6 +258,8 @@ def cmd_refine(args: argparse.Namespace) -> int:
             humps=not args.no_humps,
             cell_scan=not args.no_cell_scan,
         )
+        # 「どこまで決まったか」は結果のところで出す(ログにも入れると -v で 2 回出る)
+        recipe.report_reach = False
         # 段階の名前が表示の言語に訳されていても見分けられるように、訳した名前とも比べる
         final = {"最終(全パラメータ)", tr("最終(全パラメータ)")}
         for s in recipe.steps:

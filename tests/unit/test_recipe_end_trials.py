@@ -327,8 +327,12 @@ def test_structure_check_reverts_parameters_the_data_cannot_determine() -> None:
         "*", "h0", humps=False, cell_scan=False, asymmetry=False, structure_check=False
     ).run(free)
     assert free.params["L:B:z"].vary and free.params["L:B:uiso"].vary
-    assert "構造のパラメータを点検する" not in [
+    # 構造を動かさない手順にも点検は入る(量の少ない相の格子定数を見るため)。外すこともできる
+    assert "構造のパラメータを点検する" in [
         s.name for s in standard_recipe("*", "h0", coordinates=False, adp=False).steps
+    ]
+    assert "構造のパラメータを点検する" not in [
+        s.name for s in standard_recipe("*", "h0", structure_check=False).steps
     ]
 
 

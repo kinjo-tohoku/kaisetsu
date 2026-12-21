@@ -39,7 +39,7 @@ from kaisetsu.errors import PatternSizeError
 from kaisetsu.i18n import tr
 from kaisetsu.pattern.instrument import CWInstrument, GeometryKind
 from kaisetsu.refine.cell_scan import scan_all_cells
-from kaisetsu.refine.lsq import position_correlations
+from kaisetsu.refine.lsq import displacement_cell_correlations, position_correlations
 from kaisetsu.refine.residual import find_residual_features
 
 if TYPE_CHECKING:
@@ -152,6 +152,18 @@ class _ModelState:
 
 
 @dataclass
+class _Undetermined:
+    """構造の点検が見つけた、出発の値に戻すパラメータ。"""
+
+    #: 名前 → 戻す値
+    revert: dict[str, float] = field(default_factory=dict)
+    #: 名前 → 標準不確かさ(座標は Å、変位パラメータは Å²、格子定数は長さに対する割合)
+    esds: dict[str, float] = field(default_factory=dict)
+    #: ログに出す文(相と種類ごと)
+    lines: list[str] = field(default_factory=list)
+
+
+@dataclass
 class Recipe:
     name: str
     steps: list[Step] = field(default_factory=list)
@@ -160,6 +172,11 @@ class Recipe:
     guard_widths: bool = True
     #: 真なら、最後に「このデータでどこまで決まったか」(`Project.reach_report`)をログに出す
     report_reach: bool = False
+    #: 真なら、変位パラメータが 0 のサイトに既定の値を入れてから始める(`_fill_missing_adp`)
+    fill_missing_adp: bool = False
+    #: この `run` でログ(`Project.log`)に足した行(試行の採否、点検が戻したもの、段階の R 因子、
+    #: 最後の報告)。画面はここから説明の行を拾ってログ欄に流す
+    messages: list[str] = field(default_factory=list, init=False, repr=False)
     #: `run` の開始時のピーク位置の補正(ゼロ点・試料変位)の値。位置の試行で動かさない候補は
     #: この値(校正済みのゼロ点など)に戻す
     _position_start: dict[str, float] = field(default_factory=dict, init=False, repr=False)
@@ -180,14 +197,14 @@ class Recipe:
 
         レシピ名と段階名は ID なので、ここで表示の言語にする(辞書に無い利用者定義の名前はそのまま)。
         """
-        project.log.append(
-            tr(
-                "レシピ '{recipe}' 段階 '{step}': {text}",
-                recipe=tr(self.name),
-                step=tr(step.name),
-                text=text,
-            )
+        line = tr(
+            "レシピ '{recipe}' 段階 '{step}': {text}",
+            recipe=tr(self.name),
+            step=tr(step.name),
+            text=text,
         )
+        project.log.append(line)
+        self.messages.append(line)
 
     def steps_for(self, project: Project) -> list[Step]:
         """このプロジェクトで通る段階(対象のパラメータが無い optional な段階を除いたもの)。"""
@@ -231,7 +248,10 @@ class Recipe:
             if any(p.name.endswith(f":{tail}") for tail in POSITION_TAILS)
         }
         self._guard_fixed = []
+        self.messages = []
         self._hump_adopted = False
+        if self.fill_missing_adp:
+            self._fill_missing_adp(project)
         self._run_start = project.snapshot()
         lb_cycles = 3 if _has_le_bail(project) else 0
         lb_initialized = False
@@ -374,9 +394,43 @@ class Recipe:
             # どこまでを結果として読んでよいかを、最後にまとめて言う
             reach = project.reach_report()
             if reach:
-                project.log.append(tr("どこまで決まったか: {text}", text=reach[0]))
-                project.log.extend("  " + line for line in reach[1:])
+                lines = [tr("どこまで決まったか: {text}", text=reach[0])]
+                lines += ["  " + line for line in reach[1:]]
+                project.log.extend(lines)
+                self.messages.extend(lines)
         return results
+
+    def _fill_missing_adp(self, project: Project) -> None:
+        """変位パラメータが 0 のサイト(CIF に書かれていない)に、既定の値を入れてから始める。
+
+        0 のままだと高角の計算強度が強すぎ、変位パラメータを動かさない解析では相の割合が偏る
+        (変位パラメータの無い方解石の CIF: 0 のままで 31.5 wt%、0.01 Å² を入れると 33.5 wt%、
+        量った値は 33.3 wt%)。GSAS-II は読み込むときに 0.01 Å² を入れる。
+        """
+        filled: dict[str, list[str]] = {}
+        for q in project.params:
+            parts = q.name.split(":")
+            if len(parts) != 3 or parts[2] != "uiso" or q.locked or q.tie is not None:
+                continue
+            phase = project.phases.get(parts[0])
+            if phase is not None and not phase.le_bail and q.value == 0.0:
+                q.value = STRUCTURE_CHECK_U_DEFAULT
+                filled.setdefault(parts[0], []).append(parts[1])
+        if not filled:
+            return
+        project.params.evaluate_ties()
+        project.params.apply_all()
+        project.invalidate_results()
+        for pname, sites in filled.items():
+            line = tr(
+                "相 {phase}: CIF に変位パラメータが無いサイト({sites})は、U_iso = {value:g} Å² "
+                "から始めます",
+                phase=pname,
+                sites=tr("、").join(sites[:6]) + ("…" if len(sites) > 6 else ""),
+                value=STRUCTURE_CHECK_U_DEFAULT,
+            )
+            project.log.append(line)
+            self.messages.append(line)
 
     def _guard_widths(
         self,
@@ -898,7 +952,7 @@ class Recipe:
         step: Step,
         iteration_progress: Callable[[int, float], None] | None,
     ) -> FitResult | None:
-        """このデータで決まらなかった原子座標・変位パラメータを、出発の値に戻して固定する。
+        """このデータで決まらなかった構造のパラメータを、出発の値に戻して固定する。
 
         統計の足りないデータや相の多いデータでは、原子座標と変位パラメータを動かしても合い方は
         ほとんど変わらず、値だけがあり得ない所に流れる(卓上型の装置で測ったゾルゲルの NiTiO3、
@@ -906,18 +960,30 @@ class Recipe:
         重量分率が人の解析から平均 2.7 ポイント離れる。docs/validation/analogue_start.md 7 節)。
         人はこういうデータでは構造を固定する。
 
-        サイトごとに、標準不確かさで見る。
+        見るもの(`_undetermined_structure_parameters`)。
 
-        - 変位パラメータ: 標準不確かさが STRUCTURE_CHECK_U_ESD(0.005 Å²)を超えたサイトは、その
-          サイトの変位パラメータを戻す(普通の値は 0.003〜0.02 Å² なので、それと同じ大きさの
-          標準不確かさは「分からない」と同じ)。
+        - 量の少ない相の格子定数: 標準不確かさが長さの STRUCTURE_CHECK_CELL_ESD を超えるか、
+          出発の値から STRUCTURE_CHECK_CELL_DRIFT 以上動いた相。
         - 原子座標: 標準不確かさが STRUCTURE_CHECK_POSITION_ESD(0.05 Å)を超える成分のある
-          サイトは、そのサイトの座標を戻す。
+          サイト。
+        - 変位パラメータ: 標準不確かさが STRUCTURE_CHECK_U_ESD(0.005 Å²)を超えたサイト
+          (普通の値は 0.003〜0.02 Å² なので、それと同じ大きさの標準不確かさは「分からない」と
+          同じ)と、値が STRUCTURE_CHECK_U_MAX(0.15 Å²)を超えたサイト。
 
-        値が負かどうかは見ない。標準不確かさが小さいのに負の変位パラメータは、決まらないのでは
-        なく、吸収・表面粗さ・背景のような別の系統誤差を吸っている。それを出発の値に戻すと
-        合い方が大きく悪くなる(5 K の Rb2ReCl6: Re の U_iso = −0.0018 ± 0.0004 Å² を戻すと
-        Rwp 11.05 → 11.46%)。そちらは結果の注意(`Project.diagnostics`)が知らせる。
+        大きすぎる変位パラメータは、標準不確かさが小さくても戻す。そのサイトの散乱を消して、
+        モデルに無い効果(選択配向、足りない相、占有率の違い)を吸っている値で、動かしたままに
+        すると Rwp は下がるが、ほかの結果が壊れる(選択配向のある石膏を含む混合物: 石膏の
+        U11 = 0.25 ± 0.02 Å² などを残すと Rwp は 21.4 → 14.4% に下がるが、相の割合が
+        23 ± 17 wt% のように決まらなくなる。戻せば ± 0.4〜0.6 wt%)。戻すと Rwp は上がる。
+        それは合わなさを吸っていた値を外したからで、ログでそう説明する。「戻して Rwp が
+        悪くなるなら戻さない」という歯止めは、同じデータで逆効果だったので入れていない
+        (docs/validation/open_data_checks.md)。
+
+        値が負かどうかは見ない。標準不確かさが小さいのに少し負の変位パラメータは、吸収・
+        表面粗さのような、角度に対してなめらかな強度の誤差を吸っている。この場合は動かした
+        ままの方がほかのパラメータを偏らせない(5 K の Rb2ReCl6: Re の U_iso =
+        −0.0018 ± 0.0004 Å² を戻すと Rwp 11.05 → 11.46%)。そちらは結果の注意と報告
+        (`Project.diagnostics`、`Project.reach_report`)が「あり得ない値」として知らせる。
 
         戻す先はこの実行の開始時の値(CIF の値)。変位パラメータが 0 以下で始まっていたとき
         (CIF に書かれていない)は STRUCTURE_CHECK_U_DEFAULT を入れる。戻したものは固定して、
@@ -926,21 +992,17 @@ class Recipe:
         res: FitResult | None = None
         reverted = False
         project.undetermined = {}
+        before = project.rfactors()["total"].rwp
         for _attempt in range(STRUCTURE_CHECK_PASSES):
             # 決まらないものを固定して精密化し直すと、残したものの標準不確かさが変わる
             # (NiTiO3 の Ni: 0.0098 → 0.0129 Å²)。戻すものが無くなるまで見直す
-            revert, lines = self._undetermined_structure_parameters(project)
-            if not revert:
+            found = self._undetermined_structure_parameters(project)
+            if not found.revert:
                 break
             reverted = True
-            for name in revert:
-                q = project.params[name]
-                tail = name.rsplit(":", 1)[1]
-                lengths = project.phases[name.split(":")[0]].structure.lattice
-                scale = {"x": lengths.a, "y": lengths.b, "z": lengths.c}.get(tail, 1.0)
-                project.undetermined[name] = (q.esd or 0.0) * scale
-            project.restore(revert)
-            project.fix(*revert)
+            project.undetermined.update(found.esds)
+            project.restore(found.revert)
+            project.fix(*found.revert)
             if project.params.free():
                 snapshot = project.snapshot()
                 res = project.refine(
@@ -952,66 +1014,137 @@ class Recipe:
                     res = self._guard_widths(
                         project, step, snapshot, res, iteration_progress, final=False
                     )
-            for line in lines:
+            for line in found.lines:
                 self._log(project, step, line)
             if res is None:
                 break
         if not reverted:
+            tails = ("x", "y", "z", "uiso", "u11", "u22", "u33", "u12", "u13", "u23")
+            moved = any(
+                q.is_free
+                and q.name.count(":") == 2
+                and q.name.split(":")[0] in project.phases
+                and q.name.rsplit(":", 1)[1] in tails
+                for q in project.params
+            )
             self._log(
-                project, step, tr("動かした原子座標と変位パラメータは、このデータで決まっています")
+                project,
+                step,
+                tr("動かした原子座標と変位パラメータは、このデータで決まっています")
+                if moved
+                else tr("原子座標と変位パラメータは動かしていないので、戻すものはありません"),
             )
             return None
+        after = project.rfactors()["total"].rwp
+        if after > before * (1.0 + STRUCTURE_CHECK_RWP_NOTE):
+            self._log(
+                project,
+                step,
+                tr(
+                    "戻して固定すると、合い方は悪くなりました(Rwp {before:.2f}% → {after:.2f}%)。"
+                    "戻した値が、モデルに無い効果(選択配向、足りない相、占有率の違いなど)を"
+                    "吸っていたためです。その値を動かして Rwp を下げても、結果としては"
+                    "読めません。残差の注意を見て、モデルに足りないものを探してください",
+                    before=100 * before,
+                    after=100 * after,
+                ),
+            )
         self._log(project, step, str(project.rfactors()["total"]))
         return res
 
-    def _undetermined_structure_parameters(
-        self, project: Project
-    ) -> tuple[dict[str, float], list[str]]:
-        """`_structure_check` の 1 回分: 戻すパラメータ(名前 → 戻す値)と、ログに出す文。"""
+    def _undetermined_structure_parameters(self, project: Project) -> _Undetermined:
+        """`_structure_check` の 1 回分: 戻すパラメータと、ログに出す文。"""
         adp_tails = ("uiso", "u11", "u22", "u33", "u12", "u13", "u23")
         diagonal = ("uiso", "u11", "u22", "u33")
-        revert: dict[str, float] = {}
-        lines: list[str] = []
         sep = tr("、")
+        found = _Undetermined()
+        fraction: dict[str, float] = {}
+        for i in range(len(project.histograms)):
+            shares = project.phase_fractions(i)
+            if len(shares) > 1:
+                for pname, (w, _e) in shares.items():
+                    fraction[pname] = max(fraction.get(pname, 0.0), w)
         for pname, phase in project.phases.items():
             lat = phase.structure.lattice
             length = {"x": lat.a, "y": lat.b, "z": lat.c}
+            free_cell = [
+                q
+                for q in (
+                    project.params[k]
+                    for k in (f"{pname}:cell:{a}" for a in "abc")
+                    if k in project.params
+                )
+                if q.is_free and q.value
+            ]
+            if free_cell and fraction.get(pname, 1.0) < STRUCTURE_CHECK_MINOR_FRACTION:
+                wide = max((q.esd or 0.0) / abs(q.value) for q in free_cell)
+                moved = max(
+                    (
+                        abs(q.value / self._run_start[q.name] - 1.0)
+                        for q in free_cell
+                        if self._run_start.get(q.name)
+                    ),
+                    default=0.0,
+                )
+                if wide > STRUCTURE_CHECK_CELL_ESD or moved > STRUCTURE_CHECK_CELL_DRIFT:
+                    for q in project.params:
+                        if q.is_free and q.name.startswith(f"{pname}:cell:"):
+                            found.revert[q.name] = self._run_start.get(q.name, q.value)
+                            found.esds[q.name] = (q.esd or 0.0) / abs(q.value) if q.value else 0.0
+                    found.lines.append(
+                        tr(
+                            "相 {phase}(約 {percent:.1f} wt%)の格子定数は、このデータでは"
+                            "決まりません(標準不確かさが長さの {esd:.2g}%、出発の値からの動きが "
+                            "{moved:.2g}%)。出発の値に戻して固定しました",
+                            phase=pname,
+                            percent=100 * fraction[pname],
+                            esd=100 * wide,
+                            moved=100 * moved,
+                        )
+                    )
             by_site: dict[str, list[Parameter]] = {}
             for q in project.params:
                 parts = q.name.split(":")
                 if q.is_free and len(parts) == 3 and parts[0] == pname:
                     by_site.setdefault(parts[1], []).append(q)
             bad_u: list[str] = []
+            big_u: list[str] = []
             bad_c: list[str] = []
             for site, params in by_site.items():
-                adps = [q for q in params if q.name.rsplit(":", 1)[1] in adp_tails]
-                worst = max(
-                    ((q.esd or 0.0, q) for q in adps if q.name.rsplit(":", 1)[1] in diagonal),
-                    key=lambda item: item[0],
-                    default=None,
-                )
-                if worst is not None and worst[0] > STRUCTURE_CHECK_U_ESD:
-                    for q in adps:
+                site_adps = [q for q in params if q.name.rsplit(":", 1)[1] in adp_tails]
+                main = [q for q in site_adps if q.name.rsplit(":", 1)[1] in diagonal]
+                loose = max(main, key=lambda q: q.esd or 0.0, default=None)
+                large = max(main, key=lambda q: q.value, default=None)
+                is_loose = loose is not None and (loose.esd or 0.0) > STRUCTURE_CHECK_U_ESD
+                is_large = large is not None and large.value > STRUCTURE_CHECK_U_MAX
+                if is_loose or is_large:
+                    for q in site_adps:
                         start = self._run_start.get(q.name, q.value)
                         if q.name.rsplit(":", 1)[1] in diagonal and start <= 0.0:
                             start = STRUCTURE_CHECK_U_DEFAULT
-                        revert[q.name] = start
-                    tail = worst[1].name.rsplit(":", 1)[1]
-                    bad_u.append(f"{site} {tail} = {worst[1].value:.4f} ± {worst[0]:.4f}")
+                        found.revert[q.name] = start
+                        found.esds[q.name] = q.esd or 0.0
+                    shown = loose if is_loose else large
+                    assert shown is not None
+                    tail = shown.name.rsplit(":", 1)[1]
+                    text = f"{site} {tail} = {shown.value:.4f} ± {shown.esd or 0.0:.4f}"
+                    (bad_u if is_loose else big_u).append(text)
                 coords = [q for q in params if q.name.rsplit(":", 1)[1] in length]
-                wide = [
-                    (esd, q.name.rsplit(":", 1)[1])
+                wide_c = [
+                    (esd_c, q.name.rsplit(":", 1)[1])
                     for q in coords
-                    if (esd := (q.esd or 0.0) * length[q.name.rsplit(":", 1)[1]])
+                    if (esd_c := (q.esd or 0.0) * length[q.name.rsplit(":", 1)[1]])
                     > STRUCTURE_CHECK_POSITION_ESD
                 ]
-                if wide:
+                if wide_c:
                     for q in coords:
-                        revert[q.name] = self._run_start.get(q.name, q.value)
-                    esd, axis = max(wide)
-                    bad_c.append(f"{site} {axis} ± {esd:.2f} Å")
+                        axis_len = length[q.name.rsplit(":", 1)[1]]
+                        found.revert[q.name] = self._run_start.get(q.name, q.value)
+                        found.esds[q.name] = (q.esd or 0.0) * axis_len
+                    esd_c, axis = max(wide_c)
+                    bad_c.append(f"{site} {axis} ± {esd_c:.2f} Å")
             if bad_u:
-                lines.append(
+                found.lines.append(
                     tr(
                         "相 {phase} の変位パラメータのうち、このデータで決まらないもの"
                         "({examples})を出発の値に戻して固定しました",
@@ -1019,8 +1152,18 @@ class Recipe:
                         examples=sep.join(bad_u[:4]),
                     )
                 )
+            if big_u:
+                found.lines.append(
+                    tr(
+                        "相 {phase} の変位パラメータのうち、大きすぎる値になったもの"
+                        "({examples})を出発の値に戻して固定しました。そのサイトの散乱を消して、"
+                        "モデルに無い効果を吸っている値です",
+                        phase=pname,
+                        examples=sep.join(big_u[:4]),
+                    )
+                )
             if bad_c:
-                lines.append(
+                found.lines.append(
                     tr(
                         "相 {phase} の原子座標のうち、このデータで決まらないもの"
                         "(標準不確かさ: {examples})を出発の値に戻して固定しました",
@@ -1028,7 +1171,7 @@ class Recipe:
                         examples=sep.join(bad_c[:4]),
                     )
                 )
-        return revert, lines
+        return found
 
     def _hump_trial(
         self,
@@ -1270,7 +1413,13 @@ class Recipe:
         # 以前は採った上で注意を出すだけだった。相関の問題が無い候補のうち良い方に落とす
         degenerate = position_correlations(best.fit)
         if degenerate:
-            singles = [t for t in tried if t is not best and not position_correlations(t.fit)]
+            singles = [
+                t
+                for t in tried
+                if t is not best
+                and not position_correlations(t.fit)
+                and not displacement_cell_correlations(t.fit)
+            ]
             if singles:
                 fallback = min(singles, key=lambda t: t.chi2)
                 z, d, rho = degenerate[0]
@@ -1286,6 +1435,40 @@ class Recipe:
                         chi2=best.chi2,
                         zero=z,
                         displacement=d,
+                        rho=rho,
+                        fallback=fallback.label,
+                        fallback_chi2=fallback.chi2,
+                    ),
+                )
+                best = fallback
+        # 試料変位が格子定数と区別できない候補も採らない(キャピラリで 2θ の範囲が低角に寄った
+        # データ。`displacement_cell_correlations`)。χ² は少し良くなるが、変位が数 mm、
+        # 格子定数が 1% 以上流れる
+        stuck = displacement_cell_correlations(best.fit)
+        if stuck:
+            clean = [
+                t
+                for t in tried
+                if t is not best
+                and not position_correlations(t.fit)
+                and not displacement_cell_correlations(t.fit)
+            ]
+            if clean:
+                # 残った候補では、変数の少ない方を先に採る(差が小さければ単純な方、の原則)
+                fallback = min(clean, key=lambda t: (len(t.names), t.chi2))
+                disp_name, cell_name, rho = stuck[0]
+                self._log(
+                    project,
+                    step,
+                    tr(
+                        "{best} は χ² が最小(χ² = {chi2:.4f})ですが、{displacement} と {cell} の"
+                        "相関が {rho:+.3f} で、このデータでは試料変位と格子定数を区別できません。"
+                        "採ると格子定数が流れるので、{fallback}(χ² = {fallback_chi2:.4f})を"
+                        "採ります",
+                        best=best.label,
+                        chi2=best.chi2,
+                        displacement=disp_name,
+                        cell=cell_name,
                         rho=rho,
                         fallback=fallback.label,
                         fallback_chi2=fallback.chi2,
@@ -1597,8 +1780,25 @@ HUMP_MIN_WIDTH_FACTOR = 10.0
 #: (7 wt% の内部標準の Si)、ほかは 0.0004〜0.0028。統計の足りない多相の NiTiO3 は 0.006〜0.11
 #: (docs/validation/analogue_start.md 7 節)
 STRUCTURE_CHECK_U_ESD = 0.005
-#: 構造の点検を繰り返す回数の上限
+#: 構造の点検を繰り返す回数の上限(種類ごと)
 STRUCTURE_CHECK_PASSES = 3
+#: 構造の点検: これを超える変位パラメータは、標準不確かさが小さくても戻す [Å²]
+#: (B = 8π²U で約 12 Å²。室温の無機物は 0.003〜0.03、水和物や有機物の端の原子でも 0.1 程度。
+#: 選択配向を入れていない石膏で 0.25、足りない相のある Raney Ni で 0.79)
+STRUCTURE_CHECK_U_MAX = 0.15
+#: 構造の点検: 戻して固定したあとの Rwp が、戻す前のこの割合より悪くなったら、理由を説明する
+STRUCTURE_CHECK_RWP_NOTE = 0.05
+#: 構造の点検: 重量分率がこれより小さい相は、格子定数が決まっているかも見る。無い相や微量の相の
+#: 格子定数は、動かすと別の相の残差に合う所へ流れ、その相が「有る」ことになってしまう
+#: (石英・方解石・石膏の混合物に、入っていない紅亜鉛鉱を足した対照: c が −1.5% 動いて
+#: 0.16 ± 0.04 wt%。docs/validation/open_data_checks.md)
+STRUCTURE_CHECK_MINOR_FRACTION = 0.05
+#: 構造の点検: 量の少ない相の格子定数を「決まらない」とみなす、長さに対する標準不確かさ。
+#: 定量の実データで、無い相は 0.06〜0.2%、0.3 wt% の相は 0.09%、4 wt% の相は 0.009%、主な相は
+#: 0.003〜0.005%。放射光で測った 1.2 wt% の CaF2 は 0.001%(戻さない)
+STRUCTURE_CHECK_CELL_ESD = 3.0e-4
+#: 同じく、出発の値からの動きがこれを超えたら決まらないとみなす(量の少ない相だけ)
+STRUCTURE_CHECK_CELL_DRIFT = 5.0e-3
 #: 構造の点検: 原子座標の標準不確かさがこれ [Å] を超えたら、このデータでは決まらないとみなす
 STRUCTURE_CHECK_POSITION_ESD = 0.05
 #: 構造の点検で変位パラメータを戻すとき、出発の値が 0 以下(CIF に書かれていない)なら入れる値 [Å²]
@@ -2059,7 +2259,7 @@ def standard_recipe(
             とおりのモデルにして、試行はしない(`Recipe._kalpha2_set`)。None(既定)は
             try_no_kalpha2 に従う
         structure_check: 座標と変位パラメータを動かしたあとで、このデータで決まらなかったもの
-            (標準不確かさが大きすぎるサイト)を出発の値に戻して固定する
+            (標準不確かさが大きすぎるサイト、量の少ない相の格子定数)を出発の値に戻して固定する
             (`Recipe._structure_check`)
         light_atom_uiso: 重原子が散乱能の 70% 以上を占める相では、軽原子(Z ≤ 10)の U_iso を
             共通の 1 つにする(個別には決まらず下限に張り付くため)。閾値未満で個別に動かした
@@ -2093,6 +2293,7 @@ def standard_recipe(
         raise ValueError(tr("kalpha2 は auto / yes / no のどれかです: {value!r}", value=kalpha2))
     r = Recipe("標準")
     r.report_reach = True
+    r.fill_missing_adp = True
     if kalpha2 == "yes":
         r.add("Kα2 ありにする", [], 1, kind="kalpha2_on")
     elif kalpha2 == "no":
@@ -2221,8 +2422,9 @@ def standard_recipe(
             15,
             filter=_occupancy_is_refinable,
         )
-    if structure_check and (coordinates or adp):
-        # 決まらなかった構造のパラメータを戻してから、こぶと非対称の試行、最終の精密化に進む
+    if structure_check:
+        # 決まらなかった構造のパラメータ(と、量の少ない相の格子定数)を戻してから、こぶと非対称の
+        # 試行、最終の精密化に進む
         r.add("構造のパラメータを点検する", [], 15, kind="structure_check")
     if humps and (coordinates or adp):
         # 構造が合ったところで、先の試行で採らなかったこぶをもう一度試す
