@@ -288,3 +288,117 @@ def test_reach_report_head_when_undetermined_values_are_still_refined(refined: P
     assert "格子定数の値までです" in report[0]
     assert "出発の値のまま" not in report[0] and "結果として読まないでください" in report[0]
     assert any("変位パラメータ: 動かしていますが決まっていません(La、B)" in line for line in report)
+
+
+def test_reach_report_does_not_call_a_singular_direction_determined(refined: Project) -> None:
+    """行列が特異な方向に入っている値と、感度の無い値は、標準不確かさが小さくても決まっていない。
+
+    最小二乗は特異な方向を捨てて解くので、標準不確かさは小さく出る(範囲内の反射が 1 本だけの
+    ルチル: O の x = 0.3706 ± 0.0006、本当の値は 0.305 を「決まりました」と言っていた)。
+    """
+    assert any("原子座標: 決まりました(B)" in line for line in refined.reach_report())
+    fit = refined.last_fit
+    assert fit is not None
+    fit.degenerate = [["L:B:z", "h0:L:scale"]]
+    report = refined.reach_report()
+    assert any("原子座標: 動かしていますが決まっていません(B)" in line for line in report), report
+    assert "結果として読まないでください" in report[0]
+    fit.degenerate = [["L:cell:a", "h0:inst:zero"]]
+    fit.insensitive = ["L:La:uiso"]
+    report = refined.reach_report()
+    assert any(line.strip() == "格子定数: 動かしていますが決まっていません" for line in report)
+    assert any("動かしていますが決まっていません(La)" in line for line in report), report
+    assert report[0].startswith("格子定数は、動かしていますが決まっていません。")
+
+
+def test_reach_report_does_not_call_an_unrefined_parameter_determined() -> None:
+    """チェックを入れただけで精密化していない値(標準不確かさが無い)を「決まりました」と言わない。"""
+    proj = _project(_synthetic(SH_L_SETTING), sh_l=SH_L_SETTING)
+    standard_recipe(
+        "*", "h0", humps=False, cell_scan=False, asymmetry=False, coordinates=False, adp=False
+    ).run(proj)
+    proj.vary("L:B:z", "L:B:uiso")
+    report = proj.reach_report()
+    assert "構造のパラメータは動かしていません" in report[0], report[0]
+    assert any(
+        "原子座標: チェックを入れましたが、まだ精密化していません(B)" in line for line in report
+    ), report
+    assert not any("決まりました(B)" in line for line in report)
+
+
+def test_reach_report_head_follows_the_state_of_the_lattice(refined: Project) -> None:
+    """先頭の結論は、格子定数を動かしていない・戻して固定したときに「決まりました」と言わない。"""
+    proj = _project(_synthetic(SH_L_SETTING), sh_l=SH_L_SETTING)
+    proj.vary("h0:L:scale", "h0:bkg:*")
+    proj.refine(max_cycles=5)
+    report = proj.reach_report()
+    assert report[0] == "格子定数は動かしていません。構造のパラメータは動かしていません"
+    assert any(line.strip() == "格子定数: 動かしていません" for line in report)
+
+    # 点検が格子定数を戻して固定した(単相)
+    refined.fix("L:cell:a")
+    refined.undetermined = {"L:cell:a": 0.0}
+    report = refined.reach_report()
+    assert report[0].startswith(
+        "格子定数は、このデータでは決まらなかったので、出発の値に固定しました。"
+    )
+    assert "動かした構造のパラメータは決まりました" in report[0]
+    assert "格子定数の値" not in report[0]
+
+
+def test_reach_report_head_for_several_phases() -> None:
+    """相が 2 つ以上のとき: 格子定数が粗ければ「おおよその値」、動かしていなければ相の割合だけ。"""
+    proj = _two_phase()
+    standard_recipe(
+        "*", "h0", humps=False, cell_scan=False, asymmetry=False, coordinates=False, adp=False
+    ).run(proj)
+    assert "相の割合と格子定数が決まりました" in proj.reach_report()[0]
+    for name in ("L:cell:a", "D:cell:a"):
+        if proj.params[name].is_free:
+            proj.params[name].esd = 0.5 * proj.params[name].value
+    assert "相の割合と格子定数のおおよその値が決まりました" in proj.reach_report()[0]
+    proj.fix("L:cell:a", "D:cell:a")
+    proj.undetermined = {}
+    assert "このデータで、相の割合が決まりました" in proj.reach_report()[0]
+
+
+def test_reach_report_uses_the_histogram_that_determines_a_fraction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ヒストグラムが 2 本以上あるとき、1 本で割合が決まっている相は「言い切れない」としない。
+
+    低角の 1 本で 2.28 ± 0.07 wt% の相を、弱い高角の 1 本の 2.16 ± 8.01 wt% のために
+    「有るとは言い切れません」と言っていた。
+    """
+    proj = _two_phase()
+    proj.add_histogram(
+        _synthetic(SH_L_SETTING), _instrument(SH_L_SETTING), SampleGeometry(), n_background=4
+    )
+    proj.build_parameters()
+    proj.vary("h*:*:scale", "h*:bkg:*")
+    proj.refine(max_cycles=3)
+    shares = [
+        {"L": (0.9772, 0.0007), "D": (0.0228, 0.0007)},
+        {"L": (0.9784, 0.0801), "D": (0.0216, 0.0801)},
+    ]
+    monkeypatch.setattr(proj, "phase_fractions", lambda hist=0: shares[hist])
+    assert not any("有るとは言い切れません" in line for line in proj.reach_report())
+    # どの 1 本でも決まっていなければ言う。値は、いちばん決まっている 1 本のもの
+    shares[0] = {"L": (0.97, 0.02), "D": (0.03, 0.02)}
+    lines = [line for line in proj.reach_report() if "有るとは言い切れません" in line]
+    assert lines == ["相 D の割合は 3.00 ± 2.00 wt% で、このデータからは有るとは言い切れません"]
+
+
+def test_structure_check_refines_first_when_the_uncertainties_were_wiped(refined: Project) -> None:
+    """直前の試行が値を戻して標準不確かさが消えていたら、点検は先に精密化してから見る。
+
+    座標と変位パラメータを動かさない手順では、点検の前に精密化の段階が無い。こぶの試行が
+    採られないと標準不確かさが消えたまま点検に入り、量の少ない相の決まらない格子定数が
+    戻らなかった(1.5〜2.3 wt% の酸化亜鉛を含む実データ 3 本)。
+    """
+    refined.restore(refined.snapshot())  # 値はそのままで、標準不確かさだけ消える
+    assert all(q.esd is None for q in refined.params.free())
+    recipe = Recipe("t").add(CHECK, [], 10, kind="structure_check")
+    recipe.run(refined, reset=False)
+    assert all(q.esd is not None for q in refined.params.free())
+    assert any("このデータで決まっています" in line for line in _log_of(refined, CHECK))

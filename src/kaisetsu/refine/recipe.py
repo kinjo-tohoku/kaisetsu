@@ -1001,6 +1001,16 @@ class Recipe:
         res: FitResult | None = None
         reverted = False
         project.undetermined = {}
+        free = project.params.free()
+        if free and all(q.esd is None for q in free):
+            # 直前の試行が採られずに値を戻すと、標準不確かさも消える(座標と変位パラメータを
+            # 動かさない手順では、点検の前に精密化の段階が無い)。標準不確かさが無いままでは
+            # 何も戻せないので、先に今の変数で精密化する
+            res = project.refine(
+                max_cycles=step.max_cycles,
+                progress=iteration_progress,
+                le_bail_cycles=3 if _has_le_bail(project) else 0,
+            )
         before = project.rfactors()["total"].rwp
         for _attempt in range(STRUCTURE_CHECK_PASSES):
             # 決まらないものを固定して精密化し直すと、残したものの標準不確かさが変わる
@@ -1189,6 +1199,11 @@ class Recipe:
                         moved=100 * moved,
                     )
                 )
+        # 戻して固定するものは、動かし直す側から外す。両方に入っていると、戻したあとで走査の
+        # 選んだ値に上書きされ、「出発の値に戻して固定しました」と言いながら別の値で固定される
+        # (流れた相と、量の少ない相が同じ回に見つかったとき)
+        for name in found.revert:
+            found.restart.pop(name, None)
         return found
 
     def _undetermined_structure_parameters(self, project: Project) -> _Undetermined:
@@ -2639,10 +2654,13 @@ def pdf_recipe(
     r = Recipe("PDF 標準")
     # 相が 2 つ以上のときは、相ごとのスケール(相の割合)を動かす。以前はデータセットの
     # スケールしか動かさず、2 相のデータで相の割合が 1:1 のまま終わっていた(Si + Ni: Rw 40%。
-    # 相ごとに動かすと 9.3% で、PDFgui の解答と同じ)
+    # 相ごとに動かすと 9.3% で、PDFgui の解答と同じ)。相ごとのスケールは、対象の相を 1 つに
+    # 絞ったときも全部の相で動かす。対象の相だけを動かすと、データセットのスケールは固定なので
+    # ほかの相の量を合わせる手段が無くなる(Ni 0.7 + Pt 0.3 の合成データで対象を Ni にすると
+    # Rw 70%。全部の相で動かせば 1.8%)
     r.add(
         "スケール",
-        [f"{dataset}:pdf:scale", f"{dataset}:{phase}:scale"],
+        [f"{dataset}:pdf:scale", f"{dataset}:*:scale"],
         10,
         filter=_pdf_scale_to_refine,
     )

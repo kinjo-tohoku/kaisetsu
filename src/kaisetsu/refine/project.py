@@ -3000,13 +3000,18 @@ class Project:
           (`_bond_drift`)。標準不確かさが小さくても、モデルに無い効果を吸っている印なので
           「決まった」とは言わない(COD の粉末データ 26 件のうち 8 件で、負の変位パラメータを
           「決まりました」と報告していた。docs/validation/open_data_checks.md)
-        - 決まっていない: 動かしているが、標準不確かさが基準を超えている
+        - 決まっていない: 動かしているが、標準不確かさが基準を超えている。または、行列が
+          特異な方向に入っているか、データに感度が無い(`FitResult.degenerate`、
+          `insensitive`。標準不確かさは小さく出るが、値はデータから決まっていない)
+        - まだ精密化していない: チェックは入っているが、標準不確かさが無い
         - 決まらなかったので固定: 点検が出発の値に戻して固定した(`undetermined`)
         - 動かしていない: 上のどれでもなく固定のまま
 
         格子定数は、標準不確かさが長さの REACH_CELL_COARSE を超えていれば「粗くしか
         決まっていない」と言う。相の割合は、標準不確かさの 2 倍より小さい相を「有るとは
-        言い切れない」とする。強い反射の強度が合っていないとき、χ² が大きいときは但し書きを
+        言い切れない」とする(ヒストグラムが 2 本以上あるときは、どの 1 本でも 2 倍に満たない
+        相だけ)。先頭の結論は、格子定数の状態(決まった・粗い・動かしていない・戻して固定した)
+        に合わせて言う。強い反射の強度が合っていないとき、χ² が大きいときは但し書きを
         付ける。粉末回折のヒストグラムが無い、または精密化していなければ空を返す。
         """
         from kaisetsu.refine.lsq import displacement_cell_correlations, position_correlations
@@ -3023,6 +3028,15 @@ class Project:
         sep = tr("、")
         coord_tails = ("x", "y", "z")
         adp_tails = ("uiso", "u11", "u22", "u33")
+        # 行列が特異な方向に入っている変数と、データに感度の無い変数。最小二乗は特異な方向を
+        # 捨てて解くので、標準不確かさは小さく(感度の無い変数では 0 に)出る。値はデータから
+        # 決まっていない(範囲内の反射が 1 本だけのルチル: O の x = 0.3706 ± 0.0006、
+        # 本当の値は 0.305)
+        unresolved: set[str] = set()
+        if self.last_fit is not None:
+            unresolved.update(self.last_fit.insensitive)
+            for group in self.last_fit.degenerate:
+                unresolved.update(group)
 
         def status(q: Parameter, limit: float, scale: float, adp: bool) -> str | None:
             """パラメータ 1 つの分類(対称性で動かせないものは None)。"""
@@ -3033,7 +3047,11 @@ class Project:
                 return status(ps[master], limit, scale, adp) if master in ps else None
             if not q.is_free:
                 return "reverted" if q.name in self.undetermined else "fixed"
-            esd = (q.esd or 0.0) * scale
+            if q.esd is None:
+                return "pending"  # チェックを入れただけで、まだ精密化していない
+            if q.name in unresolved:
+                return "open"
+            esd = q.esd * scale
             if not adp:
                 return "open" if esd > limit else "determined"
             at_bound = q.value <= q.min + 1e-9 or q.value >= q.max - 1e-9
@@ -3041,20 +3059,24 @@ class Project:
                 return "implausible"
             return "open" if esd > limit else "determined"
 
-        order = ("implausible", "open", "reverted", "determined", "fixed")
+        order = ("implausible", "open", "pending", "reverted", "determined", "fixed")
         drifted = self._bond_drift()
         body: list[str] = []
         totals = {"determined": 0, "reverted": 0, "open": 0, "implausible": 0}
-        coarse = False
+        #: 格子定数の状態(相のどれか 1 つでも当てはまれば真)。先頭の結論はこれで言い分ける
+        cell_state = {"determined": False, "coarse": False, "open": False, "reverted": False}
         odd_adp = False
         for name, entry in self.phases.items():
             lines: list[str] = []
             cell = [ps[k] for k in (f"{name}:cell:{a}" for a in "abc") if k in ps]
-            free_cell = [q for q in cell if q.is_free and q.esd]
-            if free_cell:
-                worst = max(q.esd / abs(q.value) for q in free_cell if q.value)  # type: ignore[operator]
+            free_cell = [q for q in cell if q.is_free and q.esd is not None and q.value]
+            if free_cell and any(q.name in unresolved for q in free_cell):
+                cell_state["open"] = True
+                lines.append(tr("格子定数: 動かしていますが決まっていません"))
+            elif free_cell:
+                worst = max((q.esd or 0.0) / abs(q.value) for q in free_cell)
                 if worst > REACH_CELL_COARSE:
-                    coarse = True
+                    cell_state["coarse"] = True
                     lines.append(
                         tr(
                             "格子定数: 粗くしか決まっていません(標準不確かさは長さの "
@@ -3063,13 +3085,15 @@ class Project:
                         )
                     )
                 else:
+                    cell_state["determined"] = True
                     lines.append(
                         tr(
                             "格子定数: 決まりました(標準不確かさは長さの {percent:.2g}% 以内)",
                             percent=100 * worst,
                         )
                     )
-            elif any(q.name in self.undetermined for q in cell):
+            elif any(q.name in self.undetermined and not q.is_free for q in cell):
+                cell_state["reverted"] = True
                 lines.append(tr("格子定数: 決まらなかったので出発の値に固定しました"))
             elif cell:
                 lines.append(tr("格子定数: 動かしていません"))
@@ -3108,6 +3132,10 @@ class Project:
                             ("implausible", odd),
                             ("reverted", tr("決まらなかったので出発の値に固定しました({sites})")),
                             ("open", tr("動かしていますが決まっていません({sites})")),
+                            (
+                                "pending",
+                                tr("チェックを入れましたが、まだ精密化していません({sites})"),
+                            ),
                             ("fixed", tr("動かしていません({sites})")),
                         )
                         if groups[key]
@@ -3120,23 +3148,36 @@ class Project:
             if lines:
                 body.append(tr("相 {name}", name=name))
                 body.extend("  " + line for line in lines)
-        doubtful: list[str] = []
+        # 割合が標準不確かさの 2 倍に満たない相。ヒストグラムが 2 本以上あるときは、どれか 1 本で
+        # はっきり決まっていれば言わない(低角の 1 本で 2.28 ± 0.07 wt% の相を、弱い高角の 1 本の
+        # 2.16 ± 8.01 wt% で「言い切れない」としていた)。言うときは、いちばん決まっている値で言う
         several = False
+        present: set[str] = set()
+        faint: dict[str, tuple[float, float]] = {}
         for i in range(len(self.histograms)):
             fractions = self.phase_fractions(i)
-            several = several or len(fractions) > 1
+            if len(fractions) < 2:
+                continue
+            several = True
             for pname, (w, e) in fractions.items():
-                if len(fractions) > 1 and e is not None and w < 2.0 * e and pname not in doubtful:
-                    doubtful.append(pname)
-                    body.append(
-                        tr(
-                            "相 {name} の割合は {w:.2f} ± {e:.2f} wt% で、このデータからは"
-                            "有るとは言い切れません",
-                            name=pname,
-                            w=100 * w,
-                            e=100 * e,
-                        )
-                    )
+                if e is None:
+                    continue
+                if w >= 2.0 * e:
+                    present.add(pname)
+                elif pname not in faint or w * faint[pname][1] > faint[pname][0] * e:
+                    faint[pname] = (w, e)
+        for pname, (w, e) in faint.items():
+            if pname in present:
+                continue
+            body.append(
+                tr(
+                    "相 {name} の割合は {w:.2f} ± {e:.2f} wt% で、このデータからは"
+                    "有るとは言い切れません",
+                    name=pname,
+                    w=100 * w,
+                    e=100 * e,
+                )
+            )
         if odd_adp:
             body.append(
                 tr(
@@ -3165,12 +3206,45 @@ class Project:
             )
         if not body:
             return []
+        # 先頭の結論は、格子定数の状態を見て言う。動かしていない・戻して固定した・特異で決まって
+        # いない格子定数を「決まりました」と言わない
         if several:
-            upto = tr("相の割合と格子定数")
+            if cell_state["determined"]:
+                upto = tr("相の割合と格子定数")
+            elif cell_state["coarse"]:
+                upto = tr("相の割合と格子定数のおおよその値")
+            else:
+                upto = tr("相の割合")
+        elif cell_state["determined"]:
+            upto = tr("格子定数の値")
+        elif cell_state["coarse"]:
+            upto = tr("格子定数のおおよその値")
         else:
-            upto = tr("格子定数のおおよその値") if coarse else tr("格子定数の値")
+            upto = ""
         unreadable = totals["open"] or totals["implausible"]
-        if unreadable and totals["determined"]:
+        if not upto:
+            # 相が 1 つで、格子定数が決まっていない。格子定数のことを先に言う
+            if cell_state["reverted"]:
+                lead = tr("格子定数は、このデータでは決まらなかったので、出発の値に固定しました")
+            elif cell_state["open"]:
+                lead = tr("格子定数は、動かしていますが決まっていません")
+            else:
+                lead = tr("格子定数は動かしていません")
+            if totals["determined"] and (unreadable or totals["reverted"]):
+                rest = tr(
+                    "構造のパラメータは一部だけ決まりました(下の内訳で「決まりました」以外の"
+                    "ものは、結果として読まないでください)"
+                )
+            elif unreadable:
+                rest = tr("原子座標と変位パラメータの値は、結果として読まないでください")
+            elif totals["reverted"]:
+                rest = tr("原子座標と変位パラメータは決まらないので、出発の値のままです")
+            elif totals["determined"]:
+                rest = tr("動かした構造のパラメータは決まりました")
+            else:
+                rest = tr("構造のパラメータは動かしていません")
+            head = tr("{lead}。{rest}", lead=lead, rest=rest)
+        elif unreadable and totals["determined"]:
             head = tr(
                 "このデータで決まったのは、{upto}と、構造のパラメータの一部です"
                 "(下の内訳で「決まりました」以外のものは、結果として読まないでください)",

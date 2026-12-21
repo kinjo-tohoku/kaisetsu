@@ -14,11 +14,13 @@ import numpy as np
 import pytest
 
 from kaisetsu.api import CWInstrument, Project, Radiation, SampleGeometry, Structure
+from kaisetsu.crystal import AtomSite, Lattice, SpaceGroup
 from kaisetsu.pattern.histogram import PowderData
 from kaisetsu.profile.background import ChebyshevBackground
 from kaisetsu.refine.search import Assessment, Issue, Move, apply_move, assess, judge, propose
 from kaisetsu.refine.search.criteria import f_critical, reduction
 from kaisetsu.refine.search.engine import _adopt, auto_search
+from kaisetsu.refine.search.moves import recheck_moves
 
 ROOT = Path(__file__).resolve().parents[2]
 LAB6_CIF = ROOT / "data" / "public" / "lab6" / "LaB6_COD1000055.cif"
@@ -406,3 +408,68 @@ def test_search_adds_nothing_when_the_model_is_already_right() -> None:
     assert not res.adopted, res.summary()
     assert "有意に良くならない" in res.stopped
     assert len(res.steps) >= 5  # 配向 3 軸・非対称・背景は試した
+
+
+# ---------------------------------------------------------------- 点検が固定した値の動かし直し
+def test_recheck_move_lists_the_site_parameters_the_check_fixed() -> None:
+    """標準の手順の点検が固定した原子座標・変位パラメータだけを、動かし直す手にする。"""
+    proj = _refined(_synthetic())
+    assert recheck_moves(proj) == []
+    proj.undetermined = {"L:B:uiso": 0.01, "L:La:uiso": 0.01, "L:cell:a": 0.001, "L:B:z": 0.1}
+    proj.vary("L:B:z")  # 人が動かし直したものは対象にしない。格子定数も対象にしない
+    (move,) = recheck_moves(proj)
+    assert move.kind == "recheck" and move.args == (("L:B:uiso", "L:La:uiso"),)
+    apply_move(proj, move)
+    assert proj.params["L:B:uiso"].is_free and proj.params["L:La:uiso"].is_free
+
+
+@pytest.mark.slow
+def test_search_refines_again_what_the_check_fixed_once_orientation_is_adopted() -> None:
+    """配向を採ったあとは、標準の手順の点検が固定した変位パラメータを動かし直す。
+
+    配向を入れる前は、変位パラメータが強度のずれを吸って決まらず、点検が出発の値に固定する。
+    配向を採ったあとも固定のままだと、探索の結果が CIF の値のままになる((001) 配向 r = 0.35 の
+    合成データ、本当の値 0.015 Å²: 3 サイトとも 0.010 Å² で固定のままだった)。
+    """
+    from tests.unit.test_recipe_end_trials import SH_L_SETTING, _instrument
+
+    def layered(u: float) -> Structure:
+        return Structure(
+            Lattice.hexagonal(4.264, 30.458),
+            SpaceGroup.from_symbol("R -3 m:H"),
+            [
+                AtomSite("Sb", "Sb", [0, 0, 0.3988], u_iso=u),
+                AtomSite("Te1", "Te", [0, 0, 0], u_iso=u),
+                AtomSite("Te2", "Te", [0, 0, 0.2128], u_iso=u),
+            ],
+            name="S",
+        )
+
+    x = np.arange(12.0, 90.0, 0.03)
+    sim = Project("sim")
+    sim.add_phase(layered(0.015), name="S")
+    sim.add_histogram(
+        PowderData(x, np.ones_like(x)), _instrument(SH_L_SETTING), SampleGeometry(), n_background=2
+    )
+    sim.build_parameters()
+    sim.histograms[0].contributions["S"].march_dollase_axis = (0, 0, 1)
+    sim.params["h0:S:md_r"].value = 0.35
+    sim.params.apply_all()
+    sim.invalidate_results()
+    y_peaks = sim.calculate(0).y_bragg
+    y_true = 5000.0 * y_peaks / y_peaks.max() + 50.0
+    data = PowderData(x, np.random.default_rng(3).poisson(y_true).astype(np.float64))
+    proj = Project("fit")
+    proj.add_phase(layered(0.010), name="S")
+    proj.add_histogram(data, _instrument(SH_L_SETTING), SampleGeometry(), n_background=4)
+    proj.build_parameters()
+    lines: list[str] = []
+    res = auto_search(proj, progress=lines.append, max_rounds=3, time_budget=600, jobs=1)
+    titles = [s.move.title for s in res.adopted]
+    assert any("選択配向 (001)" in t for t in titles), lines
+    assert any("もう一度動かす" in t for t in titles), lines
+    for name in ("S:Sb:uiso", "S:Te1:uiso", "S:Te2:uiso"):
+        q = proj.params[name]
+        assert q.is_free and q.value == pytest.approx(0.015, abs=0.005), (name, q.value, lines)
+    assert not any(n.endswith(":uiso") for n in proj.undetermined)
+    assert any("変位パラメータ: 決まりました(Sb、Te1、Te2)" in line for line in proj.reach_report())

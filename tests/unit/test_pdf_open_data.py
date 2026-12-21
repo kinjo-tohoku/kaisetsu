@@ -197,3 +197,23 @@ def test_transform_does_not_depend_on_the_spacing_of_the_q_points() -> None:
     peak = (r > 2.2) & (r < 2.8)
     assert np.sqrt(np.mean((dense.gr[low] - even.gr[low]) ** 2)) < 0.02 * even.gr[peak].max()
     assert dense.gr[peak].max() == pytest.approx(even.gr[peak].max(), rel=5e-3)
+
+
+def test_pdf_recipe_refines_every_phase_scale_when_one_phase_is_the_target() -> None:
+    """対象の相を 1 つに絞っても、相ごとのスケールは全部の相で動かす。
+
+    対象の相のスケールだけを動かすと、データセットのスケールは固定なので、ほかの相の量を
+    合わせる手段が無い(Ni 0.7 + Pt 0.3 で対象を Ni にすると、Pt が 1.0 のまま Rw 70%)。
+    """
+    proj = Project()
+    proj.add_phase(_fcc("Ni", 3.524, "Ni"), name="Ni")
+    proj.add_phase(_fcc("Pt", 3.924, "Pt", 0.007), name="Pt")
+    proj.add_pdf(_two_phase_data(), "xray", qmax=25.0, qdamp=0.04, r_min=1.5, r_max=12.0)
+    pdf_recipe("Ni", "g*", coordinates=False, qdamp=False).run(proj)
+    ps = proj.params
+    assert ps["g0:Ni:scale"].vary and ps["g0:Pt:scale"].vary and not ps["g0:pdf:scale"].vary
+    assert ps["g0:Ni:scale"].value == pytest.approx(0.7, rel=0.05)
+    assert ps["g0:Pt:scale"].value == pytest.approx(0.3, rel=0.05)
+    assert proj.rfactors()["g0"].rwp < 0.10
+    # 対象でない相の構造は動かさない
+    assert not ps["Pt:cell:a"].vary and ps["Ni:cell:a"].vary

@@ -29,7 +29,7 @@ from kaisetsu.i18n import tr
 from kaisetsu.refine.search.assess import Assessment, assess
 from kaisetsu.refine.search.criteria import ALPHA, Verdict, judge, thresholds
 from kaisetsu.refine.search.explain import improvement_shares, strong_correlations
-from kaisetsu.refine.search.moves import Move, apply_move, propose
+from kaisetsu.refine.search.moves import Move, apply_move, propose, recheck_moves
 from kaisetsu.refine.search.parallel import TrialPool
 
 if TYPE_CHECKING:
@@ -274,15 +274,62 @@ def _trial(
     if clone is None:
         clone = clone_project(project)
     try:
-        apply_move(clone, move)
-        clone.refine(max_cycles=max_cycles, progress=tick)
+        if move.kind == "recheck":
+            _recheck(clone, move, max_cycles, tick)
+        else:
+            apply_move(clone, move)
+            clone.refine(max_cycles=max_cycles, progress=tick)
         after = assess(clone)
     except Exception as exc:  # 試行の失敗で探索全体を止めない(中止の例外は BaseException で通る)
         verdict = Verdict(False, tr("精密化でエラー({error})", error=exc), 0, float("nan"))
         return _Trial(move, None, None, verdict, time.perf_counter() - t0)
     verdict = judge(before, after, alpha=alpha, drop=move.kind == "drop_po")
+    if move.kind == "recheck":
+        verdict = _recheck_verdict(before, after, verdict)
     notes = _notes(project, clone, move, before, after, verdict)
     return _Trial(move, clone, after, verdict, time.perf_counter() - t0, notes)
+
+
+def _recheck(
+    clone: Project, move: Move, max_cycles: int, tick: Callable[[int, float], None] | None
+) -> None:
+    """標準の手順の点検が固定した原子座標・変位パラメータを動かし直して、点検し直す。
+
+    動かして精密化したあと、標準の手順と同じ点検(`Recipe._structure_check`)に掛ける。まだ
+    決まらないものは、同じ基準でまた出発の値に戻って固定される。戻す先は、動かし直す前の値
+    (点検が戻した出発の値)。対象にしなかったもの(格子定数)の点検の記録は残す。
+    """
+    from kaisetsu.refine.recipe import Recipe
+
+    (names,) = move.args
+    kept = {k: v for k, v in clone.undetermined.items() if k not in names}
+    recipe = Recipe("自動探索", guard_widths=False)
+    recipe.add("点検が固定した値をもう一度動かす", list(names), max_cycles)
+    recipe.add("構造のパラメータを点検する", [], max_cycles, kind="structure_check")
+    recipe.run(clone, reset=False, iteration_progress=tick)
+    clone.undetermined = {**kept, **clone.undetermined}
+
+
+def _recheck_verdict(before: Assessment, after: Assessment, verdict: Verdict) -> Verdict:
+    """点検が固定した値を動かし直す手の採否。
+
+    補正を足す手と違って、残差の有意な改善は求めない。標準の手順は原子座標と変位パラメータを
+    はじめから動かし、決まらなかったものだけを固定する。動かし直して点検を通った値(標準
+    不確かさが点検の基準以内)は、データで決まっているので、動かしたままにする(配向 r = 0.35 の
+    合成データ: 変位パラメータ 3 つは 0.013〜0.017 ± 0.0015 Å² と決まるが、Rwp は 12.13 →
+    12.06% で、有意な改善の基準には届かない)。新しくあり得ない値・決まらない変数が出たとき、
+    1 つも残らなかったとき、残差が悪くなったときは採らない。
+    """
+    if verdict.accepted or verdict.new_problems or not math.isfinite(verdict.gain):
+        return verdict
+    kept = after.free - before.free
+    if not kept:
+        reason = tr("動かし直しても決まらないので、固定のままにします")
+        return Verdict(False, reason, verdict.resolved, verdict.gain)
+    if verdict.gain < 0.0:
+        return verdict
+    reason = tr("動かし直した値が点検を通ったので、動かしたままにします({n} 個)", n=len(kept))
+    return Verdict(True, reason, verdict.resolved, verdict.gain)
 
 
 _RemoteTrial = tuple[dict[str, Any] | None, Assessment | None, Verdict, float, tuple[str, ...]]
@@ -465,7 +512,7 @@ def _combo(trials: list[_Trial]) -> Move | None:
             and not t.verdict.new_problems
             and math.isfinite(t.verdict.gain)
             and t.verdict.gain > 0.0
-            and t.move.kind not in ("fix", "drop_po", "combo")
+            and t.move.kind not in ("fix", "drop_po", "combo", "recheck")
         ),
         key=lambda t: -t.verdict.gain,
     )
@@ -651,6 +698,9 @@ def auto_search(
                 listed = "; ".join(i.message for i in hard[:4]) + ("…" if len(hard) > 4 else "")
                 say(tr("問題: {problems}", problems=listed))
             moves = _filter(project, propose(project, a))
+            if rounds > 0:
+                # 補正を採ったあとは、標準の手順の点検が固定した値を動かし直してみる
+                moves += recheck_moves(project)
             if not moves:
                 stopped = tr("試す手が残っていません")
                 break

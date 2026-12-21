@@ -69,7 +69,8 @@ class Move:
 
     kind: str
     """po, drop_po, extinction, asymmetry, roughness, roughness_b, absorption, polarization, hump,
-    background, fix, combo, drop(補正をやめて初期値に固定。結果の確かさの点検用)"""
+    background, fix, combo, drop(補正をやめて初期値に固定。結果の確かさの点検用)、
+    recheck(標準の手順の点検が固定した値をもう一度動かして点検し直す)"""
     args: tuple[Any, ...] = ()
     title: str = ""
     """ログに出す名前(作ったときの表示の言語。key には使わない)"""
@@ -335,6 +336,44 @@ def _drop_variants(project: Project, free: set[str]) -> list[Move]:
     return out
 
 
+#: 標準の手順の点検(`Recipe._structure_check`)が見る、サイトのパラメータの名前の末尾
+_SITE_TAILS = ("x", "y", "z", "uiso", "u11", "u22", "u33", "u12", "u13", "u23")
+
+
+def recheck_moves(project: Project) -> list[Move]:
+    """標準の手順の点検が出発の値に固定した原子座標・変位パラメータを、もう一度動かす手。
+
+    点検は、補正を足す前のモデルで決まらなかった値を固定する。選択配向のある試料では、配向を
+    入れる前は変位パラメータが強度のずれを吸って大きな値になり、点検が出発の値に戻す。配向を
+    採ったあとなら決まるので、補正を採るたびに動かし直して点検し直す((001) 配向 r = 0.35 の
+    合成データ: 固定のままだと 3 サイトとも CIF の 0.010 Å²、動かし直すと 0.013〜0.017 Å² で、
+    本当の値は 0.015 Å²)。格子定数は対象にしない(流れた格子定数を動かし直すと、また流れる)。
+    """
+    names = tuple(
+        sorted(
+            name
+            for name in project.undetermined
+            if name in project.params
+            and not project.params[name].is_free
+            and not project.params[name].locked
+            and project.params[name].tie is None
+            and name.count(":") == 2
+            and name.split(":")[0] in project.phases
+            and name.rsplit(":", 1)[1] in _SITE_TAILS
+        )
+    )
+    if not names:
+        return []
+    return [
+        Move(
+            "recheck",
+            (names,),
+            tr("点検が固定した原子座標・変位パラメータをもう一度動かす"),
+            tr("補正を採る前のモデルで決まらなかった値は、補正を採ると決まることがある"),
+        )
+    ]
+
+
 def correction_variants(project: Project, a: Assessment) -> list[Move]:
     """補正モデルを変えた比べ方に使う手: 使っている補正をやめる手と、使っていない補正を足す手。
 
@@ -434,5 +473,10 @@ def apply_move(project: Project, move: Move) -> None:
     if k == "fix":
         (name,) = args
         project.fix(name)
+        return
+    if k == "recheck":
+        # 動かし直すだけ。精密化のあとの点検は、試行の側(`engine._recheck`)がやる
+        (names,) = args
+        project.vary(*names)
         return
     raise ValueError(f"知らない手の種類です: {k}")

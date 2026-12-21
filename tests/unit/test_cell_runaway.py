@@ -121,3 +121,32 @@ def test_a_minor_phase_is_still_handled_as_before(monkeypatch: pytest.MonkeyPatc
     q = proj.params["D:cell:a"]
     q.value, q.esd = a_d * 1.0001, 1.0e-5 * a_d
     assert recipe._undetermined_cells(proj).revert == {}
+
+
+def test_a_phase_that_is_reverted_is_not_restarted_from_the_scan_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """戻して固定する相は、「動かし直す」側に入れない。
+
+    流れた相と、量の少ない決まらない相が同じ回に見つかると、量の少ない相の格子定数は、戻した
+    あとで走査の選んだ値に上書きされていた。「出発の値に戻して固定しました」と言うのに、固定値が
+    CIF から 0.3〜1.1% ずれていた(208 本のうち 5 本)。
+    """
+    shares: Shares = {"L": (0.97, 0.01), "D": (0.03, 0.001)}
+    proj, recipe, a_l, a_d = _case(monkeypatch, shares, moved=0.01, esd=1.0e-5)
+    proj.params["L:cell:a"].value = a_l * 1.06  # 主な相が流れた
+    recipe._scan_start = {"L:cell:a": a_l * 1.002, "D:cell:a": a_d * 1.004}
+    found = recipe._undetermined_cells(proj)
+    assert found.revert == {"L:cell:a": pytest.approx(a_l), "D:cell:a": pytest.approx(a_d)}
+    assert found.restart == {"h0:inst:zero": pytest.approx(0.0)}
+    # 点検を通すと、どちらも CIF の値で固定される
+    monkeypatch.setattr(recipe, "_undetermined_structure_parameters", lambda project: found)
+    monkeypatch.setattr(proj, "refine", lambda **kw: None)
+    recipe.guard_widths = False
+    recipe.add("構造のパラメータを点検する", [], 5, kind="structure_check")
+    for q in proj.params:
+        q.esd = q.esd or 0.0
+    recipe._structure_check(proj, recipe.steps[0], None)
+    assert proj.params["D:cell:a"].value == pytest.approx(a_d)
+    assert proj.params["L:cell:a"].value == pytest.approx(a_l)
+    assert not proj.params["D:cell:a"].is_free and not proj.params["L:cell:a"].is_free
