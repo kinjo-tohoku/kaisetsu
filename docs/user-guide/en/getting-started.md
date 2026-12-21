@@ -382,9 +382,12 @@ If you have a G(r) file (.gr from PDFgetX2/X3, PDFgetN, xPDFsuite, or a two-colu
 1. Add the phase from a CIF (powder data are not needed).
 2. Data → "Load PDF data G(r)…". Enter the radiation, Q_max (taken from the header if present), an initial
    Q_damp (0.03–0.07 for synchrotron X-rays, 0.01–0.03 for neutrons) and the fit range (r = 1.5–20 Å is a good
-   start).
-3. Refine → "Refine PDF with standard recipe…". The order is scale → lattice parameters → U and δ2 → Q_damp →
-   atomic coordinates → final.
+   start). By default the fit range ends at 30 Å (the computing time grows with the cube of r).
+3. Refine → "Refine PDF with standard recipe…". The order is scale → lattice parameters → (particle
+   diameter) → U and δ2 → Q_damp → atomic coordinates → final. With two or more phases, the scale stage
+   refines the per-phase scales (the phase fractions). If you tick "Refine the diameter of spherical
+   particles" for nanoparticles, Q_damp stays fixed (both damp the signal at large r and a single data set
+   can hardly tell them apart), so enter the Q_damp determined with a standard sample such as Ni.
 4. "Summary" gives Rw and χ². An Rw of 5–15% is typical (PDF values are larger than Rwp).
 
 To try it, use Ni in `data/public/pdf/` (`Ni-xray.gr`, `Ni.cif`): Rw ≈ 7%, a ≈ 3.532 Å.
