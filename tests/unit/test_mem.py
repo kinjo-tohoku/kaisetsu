@@ -384,7 +384,8 @@ def test_lambda_search_ignores_truncated_chi2_for_bracket(monkeypatch: pytest.Mo
         core._Model, "chi2", lambda self, fc: float(np.real(fc[0])) if fc[0].real > 0.1 else 1e4
     )
     monkeypatch.setattr(core._Model, "f_calc_eq", lambda self, m: m.astype(np.complex128))
-    res = run_mem(inp, max_inner=2000, lam0=lam_star * 1e-3)
+    # 模擬しているのは単位胞全体のモデル(_Model)なので、そちらで解く
+    res = run_mem(inp, max_inner=2000, lam0=lam_star * 1e-3, variables="cell")
     assert "収束" in res.message
     assert res.lam == pytest.approx(lam_star, rel=0.02)
     assert len(res.history) <= 10

@@ -258,9 +258,15 @@ def test_mem_dialog_runs_small_grid(qtbot, data_dir: Path, tmp_path: Path) -> No
     assert dlg.grid[0].value() >= 8
     dlg.spacing.setValue(0.3)  # 粗い格子(約 30 × 18 × 24)で時間を節約(GUI の動作確認が目的)
     assert dlg.grid[0].value() >= 28
+    # 提案する格子点数は空間群(Pnma)の対称操作に合う数で、非対称単位の点を変数にして解ける
+    from kaisetsu.mem.core import _grid_orbits
+
+    suggested = (dlg.grid[0].value(), dlg.grid[1].value(), dlg.grid[2].value())
+    assert _grid_orbits(win.project.phases["PbSO4"].structure.spacegroup, suggested) is not None
     with _run(dlg, qtbot):
         pass
     assert dlg.result is not None
+    assert dlg.result.variables == "asymmetric"
     # 粗いモデルの F_obs と粗い格子なので C は 1 に届かない(正値性と矛盾する F が混じる)。
     # GUI の確認としては、密度が得られて最大が Pb の位置にあればよい
     assert np.all(np.isfinite(dlg.result.density)) and dlg.result.chi2 < 100.0

@@ -25,6 +25,16 @@ F000 の規格化は (000) 反射を小さな σ で観測値に含めて扱う�
 F(hR) = F(h) exp(-2πi h·t)、Friedel 対 F(-h) = F(h)*。
 事前分布が一様で観測が対称なら密度も対称になる。
 
+変数の取り方(run_mem の variables):
+    - 'asymmetric': 対称操作で移り合う格子点(軌道)を 1 つの変数にまとめ、観測した独立反射の
+      F だけを、反射 × 軌道の表との積で出す(_OrbitModel)。格子点数が対称操作に合うこと
+      (symmetric_grid)と、表が記憶に収まることが要る。
+    - 'cell': 単位胞の全部の格子点を変数にし、FFT で全部のフーリエ係数を出して、反射の分だけ
+      使う(_Model)。格子点数や事前分布が対称性に合わなくても解ける。
+    解は同じ(対称な密度に限っても、最大エントロピーの解は変わらない)。既定の 'auto' は、
+    使えるときに 'asymmetric' を選ぶ。中性子のルチルの例題(128×128×64、反射 46 本、P4₂/mnm)で
+    変数が 1/15、目的関数 1 回が約 1/70 になる。
+
 負の散乱長(中性子)には 2 チャンネル MEM を使う(密度を正と負に分けて別々に規格化する
 考え方は Sakata, Uno, Takata & Howard 1993)。m = m⁺ - m⁻(m± ≥ 0)と置き、
     S = -Σ m⁺ ln(m⁺/τ⁺) - Σ m⁻ ln(m⁻/τ⁻)
@@ -55,6 +65,7 @@ import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import Any
 
 import numpy as np
@@ -159,6 +170,9 @@ class MEMResult:
     history_converged: list[bool] = field(default_factory=list)
     #: 入力の σ(|F_obs|)。inf は観測していない反射(測定範囲の外)。None なら全部を観測として扱う
     sigma: FloatArray | None = None
+    #: 解くときに変数にした点。'asymmetric'(非対称単位の点。反射を直接足す)か 'cell'
+    #: (単位胞の全部の格子点。FFT)。run_mem の variables
+    variables: str = "cell"
 
     @property
     def grid(self) -> tuple[int, int, int]:
@@ -391,6 +405,451 @@ class _Model:
         fc = self.f_calc_eq(m)
         return np.asarray(fc[self.owner_first])
 
+    # --- run_mem が _OrbitModel と同じ呼び方で使う部分 ---
+    #: 変数にしている点('cell' = 単位胞の全部の格子点)
+    variables = "cell"
+
+    @property
+    def n_grid(self) -> int:
+        """単位胞の格子点の数。"""
+        return self.n
+
+    def data_terms(self, m: FloatArray) -> tuple[float, FloatArray]:
+        """Σ w |F_o - F_c|²(+ G 拘束)と、その m についての勾配。
+
+        F 拘束と G 拘束の勾配は係数を足してから 1 回の FFT で出す
+        (-2 N Re[ifftn(A)] - 4 N Re[ifftn(A2)] = -2 N Re[ifftn(A + 2 A2)])。
+        """
+        fc = self.f_calc_eq(m)
+        d = self.f_obs_eq - fc
+        data = float(np.sum(self.w_eq * (d.real**2 + d.imag**2)))
+        coef = self.w_eq * np.conj(d)
+        if self.groups:
+            g_val, resid = self.group_terms(fc)
+            data += g_val
+            for (r_idx, _g_obs, sig_g, mult), r_g in zip(self.groups, resid, strict=True):
+                w_g = 1.0 / (sig_g * sig_g)
+                for r, m_h in zip(r_idx, mult, strict=True):
+                    sel = self.owner == r
+                    coef[sel] += (2.0 * w_g * r_g * m_h / self.counts[r]) * np.conj(fc[sel])
+        a = np.bincount(self.idx, weights=coef.real, minlength=self.n) + 1j * np.bincount(
+            self.idx, weights=coef.imag, minlength=self.n
+        )
+        g = np.fft.ifftn(a.reshape(self.grid)).real.ravel()
+        return data, np.asarray(-2.0 * self.n * g)
+
+    def expand(self, m: FloatArray) -> FloatArray:
+        """変数の質量を、単位胞の格子点ごとの質量にする(ここではそのまま)。"""
+        return m
+
+    def prior_masses(self, total: float, prior: FloatArray | None) -> FloatArray:
+        """事前分布を、総量 total に規格化した質量にする(prior が None なら一様)。"""
+        if prior is None:
+            return np.full(self.n, total / self.n)
+        p = np.maximum(np.asarray(prior, dtype=np.float64).ravel(), 1e-12)
+        return np.asarray(p * (total / float(np.sum(p))))
+
+    def observed_power(self) -> float:
+        """Σ |F_obs|² / σ²(λ の初期値の見積もり用)。
+
+        (000) は入れない。F000 の σ を小さく指定すると (000) の項が和を支配して λ が小さすぎる
+        所から始まり、C が動かないうちに「λ を大きくしても C が下がらない」の判定にかかって
+        止まっていた(σ = 10⁻⁶ F000 で C = 7997 のまま 0.3 秒で返る)。
+        G 拘束の群に入った反射は F 拘束の重みが 0 なので、群の分は (G_obs/σ_G)² で数える
+        (全部の反射が群に入っていると、F の和が 0 になる)。
+        """
+        rest = self.owner != 0
+        fo2 = float(np.sum(self.w_eq[rest] * np.abs(self.f_obs_eq[rest]) ** 2))
+        fo2 += sum((g_obs / sig_g) ** 2 for _r, g_obs, sig_g, _m in self.groups if sig_g > 0)
+        if fo2 <= 0.0:
+            fo2 = float(np.sum(self.w_eq * np.abs(self.f_obs_eq) ** 2))
+        return fo2
+
+
+#: 非対称単位の点と反射の表(_OrbitModel の基底)に使う記憶の上限 [バイト]。超えるときは
+#: 単位胞全体の FFT で解く
+_BASIS_MAX_BYTES = 2**30
+#: 表の要素数(反射 × 軌道。複素数なら 2 倍)が格子点数のこの倍より多いときは、直接足すより
+#: FFT の方が速いので FFT で解く。目的関数 1 回は、直接の和が 2 × 要素数 × 0.1〜0.5 ns、
+#: FFT の経路が格子点 1 個あたり約 300 ns(128×128×64、中性子のルチルで測った値)
+_DIRECT_COST_RATIO = 100.0
+#: 表を作る手間は 反射 × 格子点 × 約 20 ns。反射がこれより多いと、作る時間が解く時間に対して
+#: 無視できなくなるので FFT で解く
+_DIRECT_MAX_REFLECTIONS = 2000
+
+
+def grid_requirements(spacegroup: SpaceGroup) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
+    """空間群の対称操作で格子点が格子点に移るための、格子点数の条件。
+
+    操作 x' = R x + t を格子の添字で書くと j'_k = Σ_l (n_k R_kl / n_l) j_l + n_k t_k。
+    整数になるには、(1) 回転で混ざる軸どうしの点数が等しく、(2) 各軸の点数が並進 t_k の分母の
+    倍数であることが要る。
+
+    Returns:
+        (各軸の点数が倍数でなければならない数, 各軸の組の番号。同じ番号の軸は点数を等しくする)
+    """
+    label = [0, 1, 2]
+    divisor = [1, 1, 1]
+    for r, t in zip(spacegroup.rotations, spacegroup.translations, strict=True):
+        for k in range(3):
+            den = Fraction(float(t[k])).limit_denominator(48).denominator
+            divisor[k] = math.lcm(divisor[k], den)
+            for other in range(3):
+                if other != k and round(float(r[k][other])) != 0:
+                    lo, hi = sorted((label[k], label[other]))
+                    label = [lo if v == hi else v for v in label]
+    for k in range(3):
+        divisor[k] = math.lcm(*(divisor[j] for j in range(3) if label[j] == label[k]))
+    return (divisor[0], divisor[1], divisor[2]), (label[0], label[1], label[2])
+
+
+def _grid_matches_symmetry(spacegroup: SpaceGroup, grid: tuple[int, int, int]) -> bool:
+    """対称操作で、格子点が格子点に移るか。"""
+    g = np.asarray(grid, dtype=np.float64)
+    for r, t in zip(spacegroup.rotations, spacegroup.translations, strict=True):
+        rr = np.asarray(r, dtype=np.float64) * g[:, None] / g[None, :]
+        tt = np.asarray(t, dtype=np.float64) * g
+        if np.max(np.abs(rr - np.rint(rr))) > 1e-6 or np.max(np.abs(tt - np.rint(tt))) > 1e-6:
+            return False
+    return True
+
+
+def symmetric_grid(
+    spacegroup: SpaceGroup,
+    grid: tuple[int, int, int],
+    *,
+    even: bool = True,
+    maximum: int | None = None,
+) -> tuple[int, int, int]:
+    """grid 以上の点数で、空間群の対称操作に合う格子点数(run_mem が非対称単位で解ける数)。
+
+    even が真なら各軸を偶数にする。maximum を超えるときは、条件に合う範囲で maximum 以下に下げる。
+    条件に合う数が作れなければ grid をそのまま返す。
+    """
+    divisor, label = grid_requirements(spacegroup)
+    out = [int(v) for v in grid]
+    for k in range(3):
+        step = math.lcm(divisor[k], 2) if even else divisor[k]
+        want = max(out[j] for j in range(3) if label[j] == label[k])
+        n = -(-want // step) * step
+        if maximum is not None and n > maximum:
+            n = max((maximum // step) * step, step)
+        out[k] = n
+    result = (out[0], out[1], out[2])
+    return result if _grid_matches_symmetry(spacegroup, result) else grid
+
+
+def _grid_orbits(
+    spacegroup: SpaceGroup, grid: tuple[int, int, int]
+) -> tuple[IntArray, IntArray] | None:
+    """格子点を、空間群の操作で移り合うもの(軌道)にまとめる。
+
+    Returns:
+        (各格子点の軌道の番号 (N,), 各軌道の点の数 (A,))。格子点数が対称操作に合わない
+        (操作で格子点が格子点に移らない)ときは None。
+    """
+    if not _grid_matches_symmetry(spacegroup, grid):
+        return None
+    generators = _symmetry_generators(spacegroup)
+    if generators is None:
+        return None
+    g = np.asarray(grid, dtype=np.float64)
+    n1, n2, n3 = (int(v) for v in grid)
+    n = n1 * n2 * n3
+    j1 = np.arange(n1, dtype=np.int64)[:, None, None]
+    j2 = np.arange(n2, dtype=np.int64)[None, :, None]
+    j3 = np.arange(n3, dtype=np.int64)[None, None, :]
+    # 生成元ごとに、格子点の移り先の番号を作る(x' = R x + t を格子の添字で)
+    images: list[IntArray] = []
+    for k in generators:
+        rr = np.rint(
+            np.asarray(spacegroup.rotations[k], dtype=np.float64) * g[:, None] / g[None, :]
+        )
+        tt = np.rint(np.asarray(spacegroup.translations[k], dtype=np.float64) * g)
+        ri, ti = rr.astype(np.int64), tt.astype(np.int64)
+        a, b, c = (
+            (ri[axis, 0] * j1 + ri[axis, 1] * j2 + ri[axis, 2] * j3 + ti[axis]) % grid[axis]
+            for axis in range(3)
+        )
+        images.append(((a * n2 + b) * n3 + c).ravel())
+    # 軌道の番号を、移り先の小さい方の番号に寄せていく。生成元だけで全部の操作を尽くせる
+    # (どの生成元でも番号が変わらなくなれば、軌道の中で番号が 1 つになっている)。
+    # rep = rep[rep] で、番号をたどる長さを毎回半分にする
+    rep = np.arange(n, dtype=np.int64)
+    for _ in range(4 * 64):
+        before = rep
+        rep = rep.copy()
+        for image in images:
+            np.minimum(rep, rep[image], out=rep)
+        rep = rep[rep]
+        if np.array_equal(rep, before):
+            break
+    else:
+        return None
+    is_first = rep == np.arange(n, dtype=np.int64)
+    inv = (np.cumsum(is_first) - 1)[rep]
+    return inv, np.bincount(inv).astype(np.int64)
+
+
+def _symmetry_generators(spacegroup: SpaceGroup) -> list[int] | None:
+    """空間群の操作の組を生成する、少数の操作の番号。組が群として閉じていなければ None。
+
+    操作を順に見て、それまでの生成元で作れないものを生成元に足す。格子点の軌道を作るとき、
+    全部の操作(面心立方で 192 個)を格子点全体に掛けなくて済む。
+    """
+    rots = [np.rint(np.asarray(r, dtype=np.float64)).astype(np.int64) for r in spacegroup.rotations]
+    trans = [np.asarray(t, dtype=np.float64) for t in spacegroup.translations]
+
+    def key(r: IntArray, t: FloatArray) -> tuple[tuple[int, ...], tuple[int, ...]]:
+        # 並進は 1/48 の単位で 1 を法として比べる(空間群の並進の分母は 2、3、4、6、8 まで)
+        return (
+            tuple(int(v) for v in r.ravel()),
+            tuple(round(float(v) * 48.0) % 48 for v in t),
+        )
+
+    keys = [key(r, t) for r, t in zip(rots, trans, strict=True)]
+    known = set(keys)
+    eye = np.eye(3, dtype=np.int64)
+    identity = key(eye, np.zeros(3))
+    if identity not in known:
+        return None
+    generators: list[int] = []
+    have: dict[tuple[tuple[int, ...], tuple[int, ...]], tuple[IntArray, FloatArray]] = {
+        identity: (eye, np.zeros(3))
+    }
+    for i, k in enumerate(keys):
+        if k in have:
+            continue
+        generators.append(i)
+        have = {identity: (eye, np.zeros(3))}
+        frontier = [identity]
+        while frontier:
+            r_a, t_a = have[frontier.pop()]
+            for gen in generators:
+                r_c = r_a @ rots[gen]
+                t_c = r_a @ trans[gen] + t_a
+                k_c = key(r_c, t_c)
+                if k_c not in known:
+                    return None
+                if k_c not in have:
+                    have[k_c] = (r_c, t_c)
+                    frontier.append(k_c)
+        if len(have) == len(known):
+            break
+    return generators
+
+
+def _inversion_at_origin(spacegroup: SpaceGroup) -> bool:
+    """原点に対称心があるか(あれば、軌道の位相因子の和は実数になる)。"""
+    for r, t in zip(spacegroup.rotations, spacegroup.translations, strict=True):
+        tf = np.asarray(t, dtype=np.float64)
+        if np.array_equal(np.rint(np.asarray(r)), -np.eye(3)) and np.allclose(tf, np.rint(tf)):
+            return True
+    return False
+
+
+class _OrbitModel:
+    """非対称単位の点を変数にし、要る反射の F だけを直接足す目的関数・勾配。
+
+    密度が空間群の対称性を持つとき、対称操作で移り合う格子点(軌道 a、点の数 μ_a)の質量は等しい。
+    軌道の質量の和 M_a を未知数にすると
+
+        F(h) = Σ_a M_a C[h, a]、  C[h, a] = (1/μ_a) Σ_{i ∈ a} exp(2πi h·x_i)
+        S    = Σ_a [M_a - T_a - M_a ln(M_a / T_a)]   (T_a = 軌道の事前分布の和)
+
+    と、単位胞全体を変数にしたときと同じ形になる(M/T は格子点ごとの m/τ に等しい)。
+    v = 2 sqrt(M) の空間は、全体の v の空間のうち対称な部分と距離が同じなので、L-BFGS の道筋も
+    同じになる。等価反射の残差は独立反射の残差と大きさが同じなので、F 拘束は独立反射だけを
+    重み 1/σ² で数えればよい。
+
+    MEM が使うのは観測した独立反射の F だけなので、C を表(反射 × 軌道)にして行列の積で出す。
+    単位胞全体の FFT(格子点数だけの係数を出して、そのうち反射の分だけを使う)より、反射が
+    少なく対称性が高いほど速い。Dysnomia はこの形(非対称単位の密度と、独立反射の直接の和)で
+    解いている(docs/validation/phase6_mem.md 5.5 節)。
+
+    原点に対称心があれば C は実数。無ければ実部と虚部を別の表で持つ。
+    """
+
+    variables = "asymmetric"
+
+    def __init__(self, full: _Model, inv: IntArray, counts: IntArray, real: bool) -> None:
+        self.grid = full.grid
+        self._n_grid = full.n
+        self.inv = inv
+        self.counts = counts.astype(np.float64)
+        self.n = len(counts)
+        self.n_refl = full.n_refl
+        self.n_f = full.n_f
+        self.groups = full.groups
+        self.n_groups = full.n_groups
+        self.f_obs = np.asarray(full.f_obs_eq[full.owner_first])
+        # 等価反射に配った重みを独立反射に戻す(1/σ²。σ = inf と G 拘束の群の反射は 0)
+        self.w = np.bincount(full.owner, weights=full.w_eq, minlength=full.n_refl)
+        self.basis_re, self.basis_im = self._basis(full.hkl_all, real)
+
+    @property
+    def n_grid(self) -> int:
+        """単位胞の格子点の数。"""
+        return self._n_grid
+
+    def _basis(self, hkl: IntArray, real: bool) -> tuple[FloatArray, FloatArray | None]:
+        """C[h, a] の実部と虚部(real なら虚部は作らない)。
+
+        平面波 exp(2πi h·x) は 3 軸の積に分かれるので、格子点ごとの値は三角関数なしで出せる。
+        """
+        n1, n2, n3 = self.grid
+        axes = [np.arange(n, dtype=np.float64) / n for n in (n1, n2, n3)]
+        re = np.empty((len(hkl), self.n))
+        im = None if real else np.empty((len(hkl), self.n))
+        for k, h in enumerate(hkl):
+            e1, e2, e3 = (np.exp(2j * math.pi * float(h[i]) * axes[i]) for i in range(3))
+            wave = (e1[:, None, None] * e2[None, :, None] * e3[None, None, :]).ravel()
+            re[k] = np.bincount(self.inv, weights=wave.real, minlength=self.n)
+            if im is not None:
+                im[k] = np.bincount(self.inv, weights=wave.imag, minlength=self.n)
+        re /= self.counts
+        if im is not None:
+            im /= self.counts
+            if float(np.max(np.abs(im))) < 1e-12:
+                im = None
+        return re, im
+
+    def f_calc_eq(self, m: FloatArray) -> ComplexArray:
+        """独立反射の F(h) = Σ_a M_a C[h, a]((000) が先頭)。"""
+        re = self.basis_re @ m
+        if self.basis_im is None:
+            return np.asarray(re.astype(np.complex128))
+        return np.asarray(re + 1j * (self.basis_im @ m))
+
+    def f_calc_independent(self, m: FloatArray) -> ComplexArray:
+        return self.f_calc_eq(m)
+
+    def _adjoint(self, coef: ComplexArray) -> FloatArray:
+        """Re Σ_h coef_h C[h, a]。"""
+        out = coef.real @ self.basis_re
+        if self.basis_im is not None:
+            out -= coef.imag @ self.basis_im
+        return np.asarray(out)
+
+    def group_terms(self, fc: ComplexArray) -> tuple[float, list[float]]:
+        """Σ_g w_g r_g² と各群の残差 r_g = G_obs - Σ m_h |F_c|²。"""
+        total = 0.0
+        resid: list[float] = []
+        f2_all = fc.real**2 + fc.imag**2
+        for r_idx, g_obs, sig_g, mult in self.groups:
+            r_g = g_obs - float(np.sum(mult * f2_all[r_idx]))
+            resid.append(r_g)
+            total += (r_g / sig_g) ** 2
+        return total, resid
+
+    def _group_coefficients(self, fc: ComplexArray, resid: list[float]) -> ComplexArray:
+        """G 拘束の勾配の係数 c_h = w_g r_g m_h F_c(h)*(勾配は -4 Re Σ_h c_h C[h, a])。"""
+        coef = np.zeros(self.n_refl, dtype=np.complex128)
+        for (r_idx, _g_obs, sig_g, mult), r_g in zip(self.groups, resid, strict=True):
+            coef[r_idx] += (r_g / (sig_g * sig_g)) * mult * np.conj(fc[r_idx])
+        return coef
+
+    def group_gradient(self, fc: ComplexArray, resid: list[float]) -> FloatArray:
+        """∂/∂M_a Σ_g w_g r_g²。"""
+        if not self.groups:
+            return np.zeros(self.n)
+        return -4.0 * self._adjoint(self._group_coefficients(fc, resid))
+
+    def data_gradient(self, fc: ComplexArray) -> FloatArray:
+        """∂/∂M_a Σ_h w_h |F_o - F_c|² = -2 Re Σ_h w_h (F_o - F_c)* C[h, a]。"""
+        coef: ComplexArray = np.asarray(self.w * np.conj(self.f_obs - fc), dtype=np.complex128)
+        return -2.0 * self._adjoint(coef)
+
+    def chi2_total(self, fc: ComplexArray) -> float:
+        """C = (N_F C_F + N_G C_G) / (N_F + N_G)。"""
+        d = self.f_obs - fc
+        c_f = float(np.sum(self.w * (d.real**2 + d.imag**2)))
+        c_g, _ = self.group_terms(fc)
+        return (c_f + c_g) / max(self.n_f + self.n_groups, 1)
+
+    def chi2(self, fc: ComplexArray) -> float:
+        return self.chi2_total(fc)
+
+    def data_terms(self, m: FloatArray) -> tuple[float, FloatArray]:
+        """Σ w |F_o - F_c|²(+ G 拘束)と、その M についての勾配(行列の積 2 回)。"""
+        fc = self.f_calc_eq(m)
+        d = self.f_obs - fc
+        data = float(np.sum(self.w * (d.real**2 + d.imag**2)))
+        coef: ComplexArray = np.asarray(self.w * np.conj(d), dtype=np.complex128)
+        if self.groups:
+            g_val, resid = self.group_terms(fc)
+            data += g_val
+            coef = coef + 2.0 * self._group_coefficients(fc, resid)
+        return data, -2.0 * self._adjoint(coef)
+
+    def expand(self, m: FloatArray) -> FloatArray:
+        """軌道の質量を、単位胞の格子点ごとの質量にする(軌道の点に等分する)。"""
+        return np.asarray((m / self.counts)[self.inv])
+
+    def prior_masses(self, total: float, prior: FloatArray | None) -> FloatArray:
+        """事前分布を、総量 total に規格化した軌道ごとの質量にする(prior が None なら一様)。"""
+        if prior is None:
+            return np.asarray(total * self.counts / self._n_grid)
+        p = np.maximum(np.asarray(prior, dtype=np.float64).ravel(), 1e-12)
+        t = np.bincount(self.inv, weights=p, minlength=self.n)
+        return np.asarray(t * (total / float(np.sum(t))))
+
+    def observed_power(self) -> float:
+        """Σ |F_obs|² / σ²(λ の初期値の見積もり用。_Model.observed_power と同じ数え方)。"""
+        fo2 = float(np.sum(self.w[1:] * np.abs(self.f_obs[1:]) ** 2))
+        fo2 += sum((g_obs / sig_g) ** 2 for _r, g_obs, sig_g, _m in self.groups if sig_g > 0)
+        if fo2 <= 0.0:
+            fo2 = float(np.sum(self.w * np.abs(self.f_obs) ** 2))
+        return fo2
+
+
+def _choose_model(
+    inp: MEMInput, prior: FloatArray | None, variables: str
+) -> tuple[_Model | _OrbitModel, str]:
+    """変数の取り方を決めてモデルを作る。2 つ目は、結果の文に足す注意(無ければ空)。"""
+    if variables not in ("auto", "asymmetric", "cell"):
+        raise ValueError(tr("variables は 'auto', 'asymmetric', 'cell' のいずれかです"))
+    full = _Model(inp)
+    if variables == "cell":
+        return full, ""
+    orbits = _grid_orbits(inp.spacegroup, inp.grid)
+    if orbits is None:
+        better = symmetric_grid(inp.spacegroup, inp.grid, even=False)
+        reason = tr(
+            "格子点数 {grid} が空間群の対称操作に合いません({better} なら合います)",
+            grid=inp.grid,
+            better=better,
+        )
+        if variables == "asymmetric":
+            raise ValueError(reason)
+        # 遅い方で解くことになるので、速くなる格子点数を伝える
+        note = tr(
+            "(格子点数 {grid} が空間群の対称操作に合わないので、単位胞の全部の点を変数にして"
+            "解きました。{better} にすると、対称性を使って速く解けます)",
+            grid=inp.grid,
+            better=better,
+        )
+        return full, note if better != inp.grid else ""
+    inv, counts = orbits
+    if prior is not None:
+        p = np.maximum(np.asarray(prior, dtype=np.float64).ravel(), 1e-12)
+        mean = (np.bincount(inv, weights=p, minlength=len(counts)) / counts)[inv]
+        if float(np.max(np.abs(p - mean))) > 1e-9 * float(np.max(p)):
+            if variables == "asymmetric":
+                raise ValueError(tr("事前分布が空間群の対称性を持っていません"))
+            return full, ""
+    real = _inversion_at_origin(inp.spacegroup)
+    parts = 1 if real else 2
+    elements = full.n_refl * len(counts) * parts
+    fits = (
+        8 * elements <= _BASIS_MAX_BYTES
+        and elements <= _DIRECT_COST_RATIO * full.n
+        and full.n_refl * parts <= _DIRECT_MAX_REFLECTIONS
+    )
+    if not fits and variables == "auto":
+        return full, ""
+    return _OrbitModel(full, inv, counts, real), ""
+
 
 def _entropy(m: FloatArray, tau: FloatArray) -> tuple[float, FloatArray]:
     """S = Σ [m - τ - m ln(m/τ)] と ∂S/∂m = -ln(m/τ)。"""
@@ -440,6 +899,7 @@ def run_mem(
     zspa_lambda: float = 0.05,
     zspa_max_iter: int = 3000,
     parametrization: str = "sqrt",
+    variables: str = "auto",
     progress: Callable[[int, float, float], None] | None = None,
 ) -> MEMResult:
     """MEM を実行する。
@@ -460,6 +920,11 @@ def run_mem(
         parametrization: 1 チャンネルの変数。'sqrt'(既定、v = 2 sqrt(m))、'bounded'(m に下限)、
             'log'(u = ln m)。2 チャンネルでは無視される(正と負のそれぞれを sqrt の変数にし、
             総量を規格化で守る)
+        variables: 何を変数にするか。'asymmetric' は非対称単位の点(対称操作で移り合う格子点を
+            1 つにまとめたもの)を変数にし、観測した独立反射の F だけを直接足す(_OrbitModel)。
+            'cell' は単位胞の全部の格子点を変数にし、FFT で F を出す。解は同じ。'auto'(既定)は、
+            格子点数が対称操作に合い(symmetric_grid)、反射 × 点の表が記憶と手間の上限に収まる
+            ときに 'asymmetric'、それ以外は 'cell'。'asymmetric' を指定して使えないときは例外
         progress: (外側反復, λ, C) で呼ばれる
     """
     t0 = time.perf_counter()
@@ -469,8 +934,6 @@ def run_mem(
         # 入るだけで密度を動かさない(レビュー 2026-12-12 C-12)。G 拘束があれば L-BFGS で解く
         method = "lbfgs"
         note = tr("(ZSPA は G 拘束に対応していないので L-BFGS で解きました)")
-    model = _Model(inp)
-    n = model.n
     # 負の散乱長の総量が 0 なら負のチャンネルに入れるものが無いので、1 チャンネルで解く
     two = bool(inp.two_channel) and inp.f000_negative > 0
     f_neg = float(inp.f000_negative) if two else 0.0
@@ -482,18 +945,18 @@ def run_mem(
                 "の中性子)は、正の密度が無いので MEM で扱えません"
             )
         )
-    if prior is None:
-        tau_pos = np.full(n, f_pos / n)
-    else:
-        p = np.asarray(prior, dtype=np.float64).ravel()
-        if p.shape != (n,):
-            raise ValueError(tr("prior の形が格子と一致しません"))
-        tau_pos = np.maximum(p, 1e-12) * (f_pos / float(np.sum(np.maximum(p, 1e-12))))
-    tau_neg = np.full(n, f_neg / n) if two else None
+    if prior is not None and np.asarray(prior).size != int(np.prod(inp.grid)):
+        raise ValueError(tr("prior の形が格子と一致しません"))
+    model, model_note = _choose_model(inp, prior, variables)
+    note += model_note
+    # n は変数にした点の数(単位胞の全部の格子点か、非対称単位の点)。質量もこの点ごとに持つ
+    n = model.n
+    tau_pos = model.prior_masses(f_pos, prior)
+    tau_neg = model.prior_masses(f_neg, None) if two else None
 
     history: list[tuple[float, float]] = []
     history_converged: list[bool] = []
-    voxel = inp.lattice.volume / n
+    voxel = inp.lattice.volume / model.n_grid
 
     if method == "zspa":
         if two:
@@ -507,7 +970,7 @@ def run_mem(
         s_val, _ = _entropy(m, tau_pos)
         fc = model.f_calc_independent(m)
         return MEMResult(
-            density=(m / voxel).reshape(inp.grid),
+            density=(model.expand(m) / voxel).reshape(inp.grid),
             lattice=inp.lattice,
             spacegroup=inp.spacegroup,
             chi2=chi2,
@@ -519,8 +982,9 @@ def run_mem(
             f_calc=fc[1:],
             history=history,
             elapsed=time.perf_counter() - t0,
-            message=msg,
+            message=msg + model_note,
             sigma=inp.sigma,
+            variables=model.variables,
         )
     if method != "lbfgs":
         raise ValueError(tr("method は 'lbfgs' か 'zspa' です"))
@@ -541,17 +1005,7 @@ def run_mem(
             return 0.25 * x * x
         return x
 
-    def data_terms(m_eff: FloatArray) -> tuple[float, FloatArray]:
-        """Σ w |F_o - F_c|²(+ G 拘束)と、その m についての勾配。"""
-        fc = model.f_calc_eq(m_eff)
-        d = model.f_obs_eq - fc
-        data = float(np.sum(model.w_eq * (d.real**2 + d.imag**2)))
-        gd = model.data_gradient(fc)
-        if model.groups:
-            g_val, resid = model.group_terms(fc)
-            data += g_val
-            gd = gd + model.group_gradient(fc, resid)
-        return data, gd
+    data_terms = model.data_terms
 
     def objective_two(x: FloatArray, lam: float) -> tuple[float, FloatArray]:
         # m± = T± a± / Σ a±(a = v²/4)。∂Q/∂a_j = (T/Σa) (G_j - Σ_i G_i m_i / T)、G = ∂Q/∂m。
@@ -593,19 +1047,9 @@ def run_mem(
         bounds = None
     else:
         x = tau_pos.copy()
-        bounds = [(1e-12 * f_pos / n, None)] * n
+        bounds = [(1e-12 * f_pos / model.n_grid, None)] * n
     if lam0 is None:
-        # (000) は入れない。F000 の σ を小さく指定すると (000) の項が和を支配して λ が小さすぎる
-        # 所から始まり、C が動かないうちに「λ を大きくしても C が下がらない」の判定にかかって
-        # 止まっていた(σ = 10⁻⁶ F000 で C = 7997 のまま 0.3 秒で返る)
-        rest = model.owner != 0
-        fo2 = float(np.sum(model.w_eq[rest] * np.abs(model.f_obs_eq[rest]) ** 2))
-        # G 拘束の群に入った反射は F 拘束の重みが 0 なので、群の分は (G_obs/σ_G)² で数える
-        # (全部の反射が群に入っていると、上の和が 0 になる)
-        fo2 += sum((g_obs / sig_g) ** 2 for _r, g_obs, sig_g, _m in model.groups if sig_g > 0)
-        if fo2 <= 0.0:
-            fo2 = float(np.sum(model.w_eq * np.abs(model.f_obs_eq) ** 2))
-        lam0 = 2.0 * f_pos / max(fo2, 1e-30)
+        lam0 = 2.0 * f_pos / max(model.observed_power(), 1e-30)
     lam = lam0
 
     def chi2_of(xk: FloatArray) -> float:
@@ -760,13 +1204,13 @@ def run_mem(
         mp, mn, _kp, _kn = _two_channel_masses(x, f_pos, f_neg)
         s_val, _ln_p, _ln_n = _entropy_two_channel(mp, mn, tau_pos, tau_neg)
         m_eff = mp - mn
-        density_negative = (mn / voxel).reshape(inp.grid)
+        density_negative = (model.expand(mn) / voxel).reshape(inp.grid)
     else:
         m_eff = to_m(x)
         s_val, _ = _entropy(m_eff, tau_pos)
     fc = model.f_calc_independent(m_eff)
     return MEMResult(
-        density=(m_eff / voxel).reshape(inp.grid),
+        density=(model.expand(m_eff) / voxel).reshape(inp.grid),
         lattice=inp.lattice,
         spacegroup=inp.spacegroup,
         chi2=chi2,
@@ -782,6 +1226,7 @@ def run_mem(
         density_negative=density_negative,
         history_converged=history_converged,
         sigma=inp.sigma,
+        variables=model.variables,
     )
 
 
@@ -958,7 +1403,7 @@ def _next_lambda(
 
 
 def _run_zspa(
-    model: _Model,
+    model: _Model | _OrbitModel,
     tau: FloatArray,
     lam: float,
     max_iter: int,

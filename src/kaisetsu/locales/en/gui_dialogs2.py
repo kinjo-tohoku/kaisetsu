@@ -139,6 +139,7 @@ T: dict[str, str] = {
     "格子点の間隔 [Å]": "Grid spacing [Å]",
     "格子点数 (a, b, c)": "Grid points (a, b, c)",
     "2 チャンネル(負の散乱長がある中性子データ)": "Two-channel (neutron data with negative scattering lengths)",
+    "間隔から決めた点数を、空間群の対称操作に合う数にそろえてあります(対称操作で移り合う点をまとめて、速く解けます)。合わない数に変えても解けますが、遅くなります": "The numbers derived from the spacing have been adjusted to fit the symmetry operations of the space group (points related by symmetry are then treated as one, which makes the calculation faster). Numbers that do not fit still work, but the calculation is slower",
     "重なった反射は強度の和だけを拘束する(G 拘束)": "Constrain only the summed intensity of overlapping reflections (G constraint)",
     "位置の差が FWHM の半分以内で連なる反射を群にし、群の強度和だけを拘束します。分配の仮定(モデルの強度比)を MEM に持ち込まないための選択肢": "Reflections chained within half an FWHM of each other are grouped, and only the summed intensity of each group is constrained. Keeps the partitioning assumption (the model's intensity ratios) out of MEM",
     "0 なら MEM のみ。1 以上で MEM ↔ パターンフィッティングを往復(MPF)": "0 = MEM only. 1 or more alternates MEM ↔ pattern fitting (MPF)",

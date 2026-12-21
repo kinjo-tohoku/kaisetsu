@@ -33,7 +33,7 @@ from kaisetsu.gui.dialog_utils import fit_dialog_to_screen
 from kaisetsu.gui.i18n import tr
 from kaisetsu.gui.paths import last_dir, remember_dir
 from kaisetsu.io.project import clone_project
-from kaisetsu.mem.core import MEMResult, run_mem
+from kaisetsu.mem.core import MEMResult, run_mem, symmetric_grid
 from kaisetsu.mem.io import density_slice, write_ccp4, write_grd, write_xplor
 from kaisetsu.mem.mpf import mem_input_from_pawley, run_mpf
 from kaisetsu.refine.project import Project
@@ -200,8 +200,13 @@ class MEMDialog(QDialog):
         cf.addRow(tr("格子点の間隔 [Å]"), self.spacing)
         self.grid = [QSpinBox() for _ in range(3)]
         row = QHBoxLayout()
+        grid_tip = tr(
+            "間隔から決めた点数を、空間群の対称操作に合う数にそろえてあります(対称操作で"
+            "移り合う点をまとめて、速く解けます)。合わない数に変えても解けますが、遅くなります"
+        )
         for sb in self.grid:
             sb.setRange(8, 512)
+            sb.setToolTip(grid_tip)
             row.addWidget(sb)
         cf.addRow(tr("格子点数 (a, b, c)"), row)
         self.two_channel = QCheckBox(tr("2 チャンネル(負の散乱長がある中性子データ)"))
@@ -270,11 +275,17 @@ class MEMDialog(QDialog):
         name = self.phase.currentData()
         if not name:
             return
-        lat = self.project.phases[str(name)].structure.lattice
+        structure = self.project.phases[str(name)].structure
+        lat = structure.lattice
         d = float(self.spacing.value())
-        for sb, length in zip(self.grid, (lat.a, lat.b, lat.c), strict=True):
-            n = math.ceil(length / d)
-            n += n % 2  # 偶数に
+        want = (
+            max(8, math.ceil(lat.a / d)),
+            max(8, math.ceil(lat.b / d)),
+            max(8, math.ceil(lat.c / d)),
+        )
+        # 偶数で、空間群の対称操作に合う点数にする(合っていると非対称単位の点だけで解ける)
+        grid = symmetric_grid(structure.spacegroup, want, maximum=512)
+        for sb, n in zip(self.grid, grid, strict=True):
             sb.setValue(max(8, min(n, 512)))
 
     def is_running(self) -> bool:
