@@ -414,11 +414,15 @@ After a Rietveld refinement, Refine → "MEM density…".
 1. Choose the histogram and the phase. The observed |F| come from the Rietveld partitioning (phases from the
    structural model) or, if the phase has been set to Pawley, from the Pawley intensities (with σ and
    correlations).
-2. Grid spacing (default 0.1 Å; finer is smoother but slower). For neutrons with negative scattering lengths (Ti,
+2. Grid spacing (default 0.1 Å; finer is smoother but slower). The numbers of grid points are filled in from the
+   spacing and adjusted to fit the symmetry operations of the space group (points related by symmetry are then
+   solved as one, which is faster; numbers that do not fit still work, but more slowly). For neutrons with
+   negative scattering lengths (Ti,
    Mn, H, …) the two-channel method is used automatically (the density is split into a positive and a negative
    part, and the total of each is fixed at the value given by the composition). Nuclear densities are sharper
    than electron densities, so if C does not reach 1 and the message mentions the grid, use a finer spacing.
-3. Run MEM. It takes tens of seconds to minutes until C (= χ²) reaches 1. Browse sections (perpendicular to the
+3. Run MEM. It takes seconds to tens of seconds until C (= χ²) reaches 1 (minutes for a low-symmetry phase with
+   many reflections). Browse sections (perpendicular to the
    a, b or c axis) with the slider and check the positions and values of the maxima. If C cannot reach 1 because
    some F_obs are inconsistent with a positive density (a rough model, how overlapping reflections were divided,
    a coarse grid), the search stops when C no longer decreases and returns the solution with the smallest C,
