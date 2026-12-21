@@ -25,15 +25,27 @@ F000 の規格化は (000) 反射を小さな σ で観測値に含めて扱う�
 F(hR) = F(h) exp(-2πi h·t)、Friedel 対 F(-h) = F(h)*。
 事前分布が一様で観測が対称なら密度も対称になる。
 
-負の散乱長(中性子)には 2 チャンネル MEM(m = m⁺ - m⁻、S = S⁺ + S⁻)を用意する。
-m⁺ + m⁻ は観測に影響しないので S を最大にする値を解析的に取る(m⁺ m⁻ = τ⁺ τ⁻)。
-すると d = m⁺ - m⁻ だけが変数になり、ψ = sqrt(d² + 4 τ⁺ τ⁻)、m± = (ψ ± d)/2、
-S(d) = Σ [ψ - τ⁺ - τ⁻ - m⁺ ln(m⁺/τ⁺) - m⁻ ln(m⁻/τ⁻)]、dS/dd = -ln(m⁺/τ⁺)
-(Gull & Skilling の正負エントロピー)。制約なしの L-BFGS で速く収束する。
+負の散乱長(中性子)には 2 チャンネル MEM を使う(密度を正と負に分けて別々に規格化する
+考え方は Sakata, Uno, Takata & Howard 1993)。m = m⁺ - m⁻(m± ≥ 0)と置き、
+    S = -Σ m⁺ ln(m⁺/τ⁺) - Σ m⁻ ln(m⁻/τ⁻)
+を、Σ m⁺ = T⁺(正の散乱長の和)、Σ m⁻ = T⁻(負の散乱長の和の大きさ)、C = 1 の下で最大にする。
+観測が決めるのは差 m⁺ - m⁻ だけで、それぞれのチャンネルにどれだけ入れるかは決めない。
+そこを組成から分かる総量で決める。停留条件から m⁺ m⁻ / (τ⁺ τ⁻) は場所によらない定数になり、
+その定数は 2 つの総量で決まる(ルチルの例題で 7 × 10⁻¹⁰。原子の無い所では両方がほぼ 0)。
+変数は v± = 2 sqrt(a±)、m± = T± a± / Σ a±(総量は厳密に守られ、解の所で
+エントロピーの 2 階微分が単位行列になる)。
+Dysnomia の L-BFGS の結果はこの形を満たしていて(m⁺ m⁻ が一定)、同じ格子で解いた密度が合う
+(docs/validation/phase6_mem.md 5.2 節)。Dysnomia の ZSPA の結果は、総量で割った密度の
+エントロピーの和を使った形((m⁺)^(1/T⁺) (m⁻)^(1/T⁻) が一定)で、ピークの高さが 1 割ほど違う。
+
+2026-12 までは総量を拘束せず、m⁺ + m⁻ をエントロピーだけで決めていた(m⁺ m⁻ = τ⁺ τ⁻。
+Gull & Skilling の正負エントロピー)。τ± = T±/N と置いても総量は T± にならず
+(ルチルの例題で 38.9 と 22.6。組成の値は 23.2 と 6.9)、両方のチャンネルに同じ背景が乗って、
+核密度のピークが Dysnomia の約 1/3.5 の高さになっていた。
 
 出典: M. Sakata & M. Sato, Acta Cryst. A46, 263 (1990); D. M. Collins, Nature 298, 49 (1982);
       S. Kumazawa, Y. Kubota, M. Takata, M. Sakata & Y. Ishibashi, J. Appl. Cryst. 26, 453 (1993);
-      S. F. Gull & J. Skilling, *MEMSYS5 Users' Manual* (1990)(正負エントロピー);
+      M. Sakata, T. Uno, M. Takata & C. J. Howard, J. Appl. Cryst. 26, 159 (1993)(2 チャンネル);
       K. Momma, T. Ikeda, A. A. Belik & F. Izumi, Powder Diffr. 28, 184 (2013)(Dysnomia)。
 """
 
@@ -71,15 +83,14 @@ class MEMInput:
         f000: F(000) = 単位胞の全電子数(中性子では散乱長の和 [fm])
         grid: 格子点数 (n1, n2, n3)。各軸で 2 max|h| + 1 以上(全等価反射で見る)
         sigma_f000: F000 の σ(既定は f000 × 1e-4)。大きくすると総量がずれる(1% で、総電子数
-            76 のルチルが 79.5 になる)。ずっと小さくしても解けるが、λ の探索の回数が増える
-        two_channel: 2 チャンネル MEM(負の散乱長用)。None なら f000_negative > 0 のとき真
-        f000_negative: 2 チャンネルのとき、負の散乱長の和の大きさ |Σ b_neg|(正の和は
-            f000 + f000_negative)。事前分布の高さに使う。拘束するのは差(F000)だけで、正と負の
-            チャンネルの総量はこの値にならない(背景が両方のチャンネルに同じだけ乗る)。
-            Dysnomia は 2 つのチャンネルを別々に規格化するので、背景がほとんど無く、ピークが
-            鋭い。ルチルの中性子の例題では、kaisetsu のピークの高さは Dysnomia の約 1/3.5
-            (O 371 と 1286、Ti −141 と −466 fm/Å³)、半径 0.5 Å の球の積分は 1 割以内
-            (Ti −3.76 と −3.42、O 6.34 と 5.79 fm)。docs/validation/phase6_mem.md
+            76 のルチルが 79.5 になる)。ずっと小さくしても解けるが、λ の探索の回数が増える。
+            2 チャンネルでは総量を厳密に守るので効かない
+        two_channel: 2 チャンネル MEM(負の散乱長用)。None なら f000_negative > 0 のとき真。
+            真でも f000_negative が 0 なら 1 チャンネルで解く(負のチャンネルに入れるものが無い)
+        f000_negative: 2 チャンネルのとき、負の散乱長の和の大きさ T⁻ = |Σ b_neg|(正の和は
+            T⁺ = f000 + f000_negative)。正と負のチャンネルの総量をこの 2 つの値に固定して解く。
+            組成(占有率を含む)から決まる値を入れる。鋭い核密度を格子点の上の正の量で表すので、
+            格子が粗いと C が目標に届かない(原子の U が (格子点の間隔 / 2)² より小さいとき)
         overlap_groups: G 拘束の群のリスト。各要素は (hkl の添字の配列, G_obs, σ_G, 多重度の配列)。
             群に入った反射は F 拘束から外れる(位相は f_obs のものを初期の参考にしない)
     """
@@ -388,19 +399,32 @@ def _entropy(m: FloatArray, tau: FloatArray) -> tuple[float, FloatArray]:
     return float(np.sum(m - tau - m * ln)), -ln
 
 
+def _two_channel_masses(
+    x: FloatArray, t_pos: float, t_neg: float
+) -> tuple[FloatArray, FloatArray, float, float]:
+    """2 チャンネルの変数 x = (v⁺, v⁻) から m⁺、m⁻ と倍率 k± = T± / Σ(v±²/4) を返す。
+
+    m± = k± v±²/4。総量は Σ m⁺ = T⁺、Σ m⁻ = T⁻ に厳密に規格化される。
+    """
+    n = len(x) // 2
+    ap = 0.25 * x[:n] * x[:n]
+    an = 0.25 * x[n:] * x[n:]
+    kp = t_pos / max(float(np.sum(ap)), 1e-300)
+    kn = t_neg / max(float(np.sum(an)), 1e-300)
+    return ap * kp, an * kn, kp, kn
+
+
 def _entropy_two_channel(
-    d: FloatArray, tau_p: FloatArray, tau_n: FloatArray
-) -> tuple[float, FloatArray, FloatArray, FloatArray]:
-    """正負エントロピー S(d)、∂S/∂d、m⁺、m⁻(m⁺ m⁻ = τ⁺ τ⁻ で m⁺ + m⁻ を消去済み)。"""
-    psi = np.sqrt(d * d + 4.0 * tau_p * tau_n)
-    mp = 0.5 * (psi + d)
-    mn = 0.5 * (psi - d)
-    mp_safe = np.maximum(mp, 1e-300)
-    mn_safe = np.maximum(mn, 1e-300)
-    ln_p = np.log(mp_safe / tau_p)
-    ln_n = np.log(mn_safe / tau_n)
-    s_val = float(np.sum(psi - tau_p - tau_n - mp * ln_p - mn * ln_n))
-    return s_val, -ln_p, mp, mn
+    mp: FloatArray, mn: FloatArray, tau_p: FloatArray, tau_n: FloatArray
+) -> tuple[float, FloatArray, FloatArray]:
+    """S = -Σ m⁺ ln(m⁺/τ⁺) - Σ m⁻ ln(m⁻/τ⁻) と ln(m⁺/τ⁺)、ln(m⁻/τ⁻)。
+
+    Σ m± = Σ τ± = T± のとき Skilling の形 Σ [m - τ - m ln(m/τ)] と同じ値になる。
+    """
+    ln_p = np.log(np.maximum(mp, 1e-300) / tau_p)
+    ln_n = np.log(np.maximum(mn, 1e-300) / tau_n)
+    s_val = -float(np.dot(mp, ln_p) + np.dot(mn, ln_n))
+    return s_val, ln_p, ln_n
 
 
 def run_mem(
@@ -434,7 +458,8 @@ def run_mem(
         prior: 事前分布(格子と同じ形、正)。None なら一様
         zspa_lambda, zspa_max_iter: zspa 法の刻みと反復上限
         parametrization: 1 チャンネルの変数。'sqrt'(既定、v = 2 sqrt(m))、'bounded'(m に下限)、
-            'log'(u = ln m)。2 チャンネルでは無視される(d = m⁺ - m⁻ を制約なしで最適化する)
+            'log'(u = ln m)。2 チャンネルでは無視される(正と負のそれぞれを sqrt の変数にし、
+            総量を規格化で守る)
         progress: (外側反復, λ, C) で呼ばれる
     """
     t0 = time.perf_counter()
@@ -446,8 +471,10 @@ def run_mem(
         note = tr("(ZSPA は G 拘束に対応していないので L-BFGS で解きました)")
     model = _Model(inp)
     n = model.n
-    two = inp.two_channel
-    f_pos = inp.f000 + inp.f000_negative if two else inp.f000
+    # 負の散乱長の総量が 0 なら負のチャンネルに入れるものが無いので、1 チャンネルで解く
+    two = bool(inp.two_channel) and inp.f000_negative > 0
+    f_neg = float(inp.f000_negative) if two else 0.0
+    f_pos = inp.f000 + f_neg
     if f_pos <= 0:
         raise ValueError(
             tr(
@@ -462,7 +489,7 @@ def run_mem(
         if p.shape != (n,):
             raise ValueError(tr("prior の形が格子と一致しません"))
         tau_pos = np.maximum(p, 1e-12) * (f_pos / float(np.sum(np.maximum(p, 1e-12))))
-    tau_neg = np.full(n, max(inp.f000_negative, 1e-12) / n) if two else None
+    tau_neg = np.full(n, f_neg / n) if two else None
 
     history: list[tuple[float, float]] = []
     history_converged: list[bool] = []
@@ -504,20 +531,18 @@ def run_mem(
     use_sqrt = parametrization == "sqrt" and not two
 
     def to_m(x: FloatArray) -> FloatArray:
+        """変数から正味の質量(2 チャンネルでは m⁺ - m⁻)。"""
+        if two:
+            mp, mn, _kp, _kn = _two_channel_masses(x, f_pos, f_neg)
+            return np.asarray(mp - mn)
         if use_log:
             return np.exp(x)
         if use_sqrt:
             return 0.25 * x * x
         return x
 
-    def objective(x: FloatArray, lam: float) -> tuple[float, FloatArray]:
-        if two:
-            assert tau_neg is not None
-            s_val, gs, _mp, _mn = _entropy_two_channel(x, tau_pos, tau_neg)
-            m_eff = x
-        else:
-            m_eff = to_m(x)
-            s_val, gs = _entropy(m_eff, tau_pos)
+    def data_terms(m_eff: FloatArray) -> tuple[float, FloatArray]:
+        """Σ w |F_o - F_c|²(+ G 拘束)と、その m についての勾配。"""
         fc = model.f_calc_eq(m_eff)
         d = model.f_obs_eq - fc
         data = float(np.sum(model.w_eq * (d.real**2 + d.imag**2)))
@@ -526,6 +551,28 @@ def run_mem(
             g_val, resid = model.group_terms(fc)
             data += g_val
             gd = gd + model.group_gradient(fc, resid)
+        return data, gd
+
+    def objective_two(x: FloatArray, lam: float) -> tuple[float, FloatArray]:
+        # m± = T± a± / Σ a±(a = v²/4)。∂Q/∂a_j = (T/Σa) (G_j - Σ_i G_i m_i / T)、G = ∂Q/∂m。
+        # G の定数(エントロピーの +1)は引き算で消える
+        assert tau_neg is not None
+        mp, mn, kp, kn = _two_channel_masses(x, f_pos, f_neg)
+        s_val, ln_p, ln_n = _entropy_two_channel(mp, mn, tau_pos, tau_neg)
+        data, gd = data_terms(mp - mn)
+        gp = ln_p + 0.5 * lam * gd
+        gn = ln_n - 0.5 * lam * gd
+        gp -= float(np.dot(gp, mp)) / f_pos
+        gn -= float(np.dot(gn, mn)) / f_neg
+        grad = np.concatenate([gp * (0.5 * kp) * x[:n], gn * (0.5 * kn) * x[n:]])
+        return -s_val + 0.5 * lam * data, grad
+
+    def objective(x: FloatArray, lam: float) -> tuple[float, FloatArray]:
+        if two:
+            return objective_two(x, lam)
+        m_eff = to_m(x)
+        s_val, gs = _entropy(m_eff, tau_pos)
+        data, gd = data_terms(m_eff)
         val = -s_val + 0.5 * lam * data
         grad = -gs + 0.5 * lam * gd
         if use_log:
@@ -536,7 +583,7 @@ def run_mem(
 
     if two:
         assert tau_neg is not None
-        x = tau_pos - tau_neg
+        x = np.concatenate([2.0 * np.sqrt(tau_pos), 2.0 * np.sqrt(tau_neg)])
         bounds = None
     elif use_log:
         x = np.log(tau_pos)
@@ -562,7 +609,7 @@ def run_mem(
     lam = lam0
 
     def chi2_of(xk: FloatArray) -> float:
-        return model.chi2(model.f_calc_eq(xk if two else to_m(xk)))
+        return model.chi2(model.f_calc_eq(to_m(xk)))
 
     # 目標から遠い λ の予算と、近い λ で「C が落ち着いた」と見なす判定。
     # 近い λ では settle_window 反復ごとに C を測り、変化が settle_tol 以下なら止める
@@ -602,6 +649,10 @@ def run_mem(
     # C が最小の (C, λ, x)。目標に届かないと分かったとき(_plateau)に返す
     best_low: tuple[float, float, FloatArray] | None = None
     for outer in range(max_outer_run):
+        if two:
+            # m は v の定数倍で変わらない。倍率を 1(Σ v²/4 = T)に戻して、数の大きさを保つ
+            _mp, _mn, kp0, kn0 = _two_channel_masses(x, f_pos, f_neg)
+            x = np.concatenate([x[:n] * math.sqrt(kp0), x[n:] * math.sqrt(kn0)])
         # 途中で打ち切った C は λ について単調でなく、lo / hi に入れると割線法・二分法が
         # 偶然「目標を少し超えた」打ち切りの点に縮んだまま探索上限に達する(予算を 400 に
         # 減らした実験と macOS の CI、2026-10-17)。遠い λ では小さな予算で動かし(C は
@@ -641,7 +692,18 @@ def run_mem(
                 n=outer + 1,
             )
             break
-        if not near_target and chi2 > 3.0 * target_chi2 and _plateau(history):
+        # 目標の近くまで来てから止まる場合もある(C が 1.4 で下げ止まる、など)。目標の近くでは
+        # C が落ち着くまで解いているので、その解が 3 つ続けて下がらなければ同じく届かない。
+        # 以前は遠い λ のときしか見ておらず、λ を 10³⁸ まで上げ続けて探索の上限に達していた
+        # (合成のルチル、中性子、格子点の間隔 0.19 Å: 80 秒かけて C = 1.44)
+        stuck_far = not near_target and chi2 > 3.0 * target_chi2
+        stuck_near = (
+            near_target
+            and chi2 > (1.0 + chi2_tol) * target_chi2
+            and len(history_converged) >= 3
+            and all(history_converged[-3:])
+        )
+        if (stuck_far or stuck_near) and _plateau(history):
             # λ を上げても C が下がらない: 目標には届かない。C が最小の解を返す
             chi2, lam, x = best_low
             msg = tr(
@@ -651,6 +713,12 @@ def run_mem(
                 chi2=chi2,
                 target=target_chi2,
             )
+            if two:
+                msg += tr(
+                    "。負の散乱長がある中性子のデータでは、正と負の密度の総量を組成の値に"
+                    "固定して解くので、格子が粗いと鋭い核密度を表せません。格子点の間隔を"
+                    "細かくしてください"
+                )
             break
         near_target = near_target or dist < math.log(3.0)
         pt = (math.log(lam), math.log(max(chi2, 1e-300)))
@@ -688,14 +756,10 @@ def run_mem(
         )
     density_negative: FloatArray | None = None
     if two:
-        note += tr(
-            "(正負 2 チャンネルの密度は、背景が両方のチャンネルに乗るので、ピークがなだらかに"
-            "出ます。原子の位置と符号、ピークのまわりを積分した量は読めますが、ピークの高さは"
-            "ほかのソフトの結果と比べないでください)"
-        )
         assert tau_neg is not None
-        s_val, _, _mp, mn = _entropy_two_channel(x, tau_pos, tau_neg)
-        m_eff = x
+        mp, mn, _kp, _kn = _two_channel_masses(x, f_pos, f_neg)
+        s_val, _ln_p, _ln_n = _entropy_two_channel(mp, mn, tau_pos, tau_neg)
+        m_eff = mp - mn
         density_negative = (mn / voxel).reshape(inp.grid)
     else:
         m_eff = to_m(x)

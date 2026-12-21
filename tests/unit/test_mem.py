@@ -51,7 +51,12 @@ def _rutile() -> Structure:
 
 
 def _synthetic_input(
-    st: Structure, d_min: float, grid: int, noise: float, seed: int = 0, neutron: bool = False
+    st: Structure,
+    d_min: float,
+    grid: int | tuple[int, int, int],
+    noise: float,
+    seed: int = 0,
+    neutron: bool = False,
 ) -> tuple[MEMInput, np.ndarray]:
     rad = Radiation.neutron(1.5) if neutron else Radiation.xray(0.5)
     refl = generate_reflections(st.lattice, st.spacegroup, d_min)
@@ -73,8 +78,9 @@ def _synthetic_input(
         b = np.array([float(xt.f0(sp, 0.0)) for sp in ex.species])[ex.species_index]
     tot = b * ex.occupancy
     pos, neg = float(np.sum(tot[tot > 0])), float(-np.sum(tot[tot < 0]))
+    shape = (grid, grid, grid) if isinstance(grid, int) else grid
     inp = MEMInput(
-        st.lattice, st.spacegroup, refl.hkl, f_obs, sigma, pos - neg, (grid, grid, grid),
+        st.lattice, st.spacegroup, refl.hkl, f_obs, sigma, pos - neg, shape,
         two_channel=neg > 0, f000_negative=neg,
     )  # fmt: skip
     return inp, f
@@ -148,19 +154,23 @@ def test_mem_zspa_agrees_with_lbfgs() -> None:
 
 
 def test_two_channel_neutron() -> None:
-    """Ti(b < 0)を含む TiO2 ルチルの核密度: 負の散乱長の位置が負の密度になる。"""
-    inp, _ = _synthetic_input(_rutile(), 0.8, 16, 0.01, neutron=True)
+    """Ti(b < 0)を含む TiO2 ルチルの核密度: 負の散乱長の位置が負の密度になる。
+
+    格子は 26×26×16(間隔 0.18 Å)。正と負の総量を固定して解くので、16³(間隔 0.29 Å)では
+    鋭い核密度を表せず、C が目標に届かない(tests/unit/test_mem_two_channel.py)。
+    """
+    grid = (26, 26, 16)
+    inp, _ = _synthetic_input(_rutile(), 0.8, grid, 0.01, neutron=True)
     assert inp.two_channel
     # 探索回数は既定(25)。15 回だと GitHub Actions の Windows で C = 0.93 で上限に達した
     res = run_mem(inp)
     assert res.chi2 == pytest.approx(1.0, abs=0.05)
     assert res.density_negative is not None and np.all(res.density_negative >= 0)
-    n = 16
     assert res.density[0, 0, 0] < 0  # Ti: b = -3.37 fm
-    i = round(0.305 * n)
+    i = round(0.305 * grid[0])
     assert res.density[i, i, 0] > 0  # O: b = +5.8 fm
     # 密度の総和 = F000(正 − 負)
-    voxel = inp.lattice.volume / n**3
+    voxel = inp.lattice.volume / float(np.prod(grid))
     assert float(res.density.sum() * voxel) == pytest.approx(inp.f000, rel=1e-3)
     with pytest.raises(ValueError):
         run_mem(inp, method="zspa")
