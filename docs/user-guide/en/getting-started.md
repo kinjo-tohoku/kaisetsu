@@ -415,7 +415,9 @@ After a Rietveld refinement, Refine → "MEM density…".
    structural model) or, if the phase has been set to Pawley, from the Pawley intensities (with σ and
    correlations).
 2. Grid spacing (default 0.1 Å; finer is smoother but slower). For neutrons with negative scattering lengths (Ti,
-   Mn, H, …) tick "Two-channel".
+   Mn, H, …) the two-channel method is used automatically (the density is split into a positive and a negative
+   part, and the total of each is fixed at the value given by the composition). Nuclear densities are sharper
+   than electron densities, so if C does not reach 1 and the message mentions the grid, use a finer spacing.
 3. Run MEM. It takes tens of seconds to minutes until C (= χ²) reaches 1. Browse sections (perpendicular to the
    a, b or c axis) with the slider and check the positions and values of the maxima. If C cannot reach 1 because
    some F_obs are inconsistent with a positive density (a rough model, how overlapping reflections were divided,
