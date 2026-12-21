@@ -162,21 +162,30 @@ the light atoms (O, C, Li, …), because they cannot be determined individually 
 The following stage, "Check the structure parameters", looks site by site at whether the refined atomic
 coordinates and displacement parameters were determined by the data. If a standard uncertainty is too large
 (more than 0.05 Å for a coordinate, 0.005 Å² for a displacement parameter), the parameters of that site are
-reset to their starting (CIF) values and fixed (the log says so). A displacement parameter that is negative
+reset to their starting (CIF) values and fixed (the log says so). A displacement parameter above 0.15 Å²
+(a value that wipes out the scattering of the site and absorbs preferred orientation or a missing phase)
+and the undetermined lattice parameters of a minor phase (below 5 wt%) are reset as well. Rwp can rise
+after the reset, because the reset values were absorbing a misfit; the log says so. A displacement parameter that is negative
 with a small standard uncertainty is not reset (it is determined, but it is absorbing an error such as
 absorption or surface roughness; the notes report it). With short measurements, small crystallites or many phases, structure parameters are usually not
 determined; refining them lets the values drift to impossible ones and even distorts the phase fractions.
 For such data the right use is to keep the CIF structure and read the phase fractions and lattice parameters.
 The notes after a refinement also tell you when a short bond, such as those in PO4 or SO4, has changed by
 0.08 Å or more from the structure as loaded. Oxygen atoms next to heavy atoms are poorly located by
-laboratory X-rays, and a polyhedron can distort while Rwp stays good. In that case restrain the bond
+X-rays, and a polyhedron can distort while Rwp stays good. In that case restrain the bond
 lengths with Refine → "Restrain distances and angles (soft)".
 At the end of the standard recipe, "How far the data determine the result" is shown. For each phase the
 lattice parameters, atomic coordinates and displacement parameters are listed as "determined", "not
 determined, so fixed at the starting values" or "not refined", with an overall conclusion at the top (for
-example "These data determine the phase fractions and lattice parameters only"). A phase whose fraction is
-smaller than twice its standard uncertainty is reported as not shown to be present. The same report is
-included in the Summary. Use the values listed as "determined" when you report results.
+example "These data determine the phase fractions and lattice parameters only"). Even with a small
+standard uncertainty, a negative displacement parameter or a value stuck at its limit is listed as
+"implausible values", and an atom whose short bonds changed considerably as "bond lengths changed
+considerably". Lattice parameters with a standard uncertainty above 0.1% of the lengths are listed as
+"only roughly determined". A phase whose fraction is
+smaller than twice its standard uncertainty is reported as not shown to be present. When strong
+reflections do not fit (preferred orientation left in the data, for example) or the fit is poor (χ² above
+9 and Rwp above 15%), a caveat is placed right below the conclusion. The same report is
+included in the Summary and shown in the log panel. Use the values listed as "determined" when you report results.
 If "Also run Le Bail (no structure)…" is ticked, the Rwp of a structure-free Le Bail fit (the lower limit
 given by the profile and background alone) is shown at the end. A large difference from the Rietveld Rwp
 suggests looking at the structural model (occupancies, preferred orientation, a second phase).
