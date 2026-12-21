@@ -36,6 +36,7 @@ from kaisetsu.pdf.transform import (
     powder_to_q,
     transform,
 )
+from kaisetsu.refine.project import PDF_DEFAULT_R_MAX
 from kaisetsu.refine.recipe import Recipe, pdf_recipe
 
 
@@ -113,7 +114,10 @@ class PDFDataDialog(QDialog):
         self.qbroad.setToolTip(tr("分解能によるピーク幅の広がり。標準試料で決める。通常は 0〜0.03"))
         form.addRow("Q_broad [Å⁻¹]", self.qbroad)
         self.r_min = _spin(max(float(data.r[0]), 1.0), 0.0, 1000.0, 2, 0.5)
-        self.r_max = _spin(float(data.r[-1]), 0.0, 1000.0, 2, 0.5)
+        self.r_max = _spin(min(float(data.r[-1]), PDF_DEFAULT_R_MAX), 0.0, 1000.0, 2, 0.5)
+        self.r_max.setToolTip(
+            tr("既定は 30 Å まで(計算時間は r の 3 乗で増えます)。遠くまで見るときは広げてください")
+        )
         row = QHBoxLayout()
         row.addWidget(self.r_min)
         row.addWidget(QLabel(tr("〜")))
@@ -377,7 +381,8 @@ class PDFRecipeDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel(tr(
             "PDFgui と同じ順序で精密化します:\n"
-            "1. スケール → 2. 格子定数 → 3. 変位パラメータと δ2 → 4. Q_damp → 5. 原子座標 → 6. 最終"
+            "1. スケール → 2. 格子定数 → 3. 粒子径 → 4. 変位パラメータと δ2 → 5. Q_damp → "
+            "6. 原子座標 → 7. 最終"
         )))  # fmt: skip
         form = QFormLayout()
         self.phase = QComboBox()
@@ -395,7 +400,12 @@ class PDFRecipeDialog(QDialog):
         self.qdamp = QCheckBox(tr("Q_damp を動かす(標準試料で決めた値があれば外す)"))
         self.qdamp.setChecked(True)
         self.qbroad = QCheckBox(tr("Q_broad を動かす"))
-        self.spd = QCheckBox(tr("球状粒子の直径を動かす(ナノ粒子)"))
+        self.spd = QCheckBox(
+            tr("球状粒子の直径を動かす(ナノ粒子。Q_damp は標準試料で決めた値に固定する)")
+        )
+        # Q_damp も粒子径も遠距離の減衰で、両方を動かすと粒子径が決まらない。直径にチェックを
+        # 入れたら Q_damp のチェックを外す(付け直せば両方を動かせる)
+        self.spd.toggled.connect(lambda on: self.qdamp.setChecked(False) if on else None)
         self.occ = QCheckBox(tr("占有率を動かす(混合サイト・部分占有のサイトだけ)"))
         for w in (
             self.coords,

@@ -29,6 +29,7 @@ import fnmatch
 import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import TYPE_CHECKING, Literal
 
 import gemmi
@@ -2161,6 +2162,56 @@ def _occupancy_is_refinable(project: Project, p: Parameter) -> bool:
     return any(q.tie is not None and p.name in q.tie.masters for q in project.params)
 
 
+def _pdf_scale_to_refine(project: Project, p: Parameter) -> bool:
+    """PDF のスケール: 相が 1 つならデータセットのスケール、2 つ以上なら相ごとのスケールを動かす。
+
+    相が 1 つのとき両方を動かすと、2 つは積でしか効かないので決まらない。相が 2 つ以上の
+    ときは、データセットのスケールを固定して相ごとのスケールを動かす(PDFgui と同じ)。
+    """
+    parts = p.name.split(":")
+    head = parts[0]
+    if len(parts) != 3 or parts[2] != "scale" or not (head.startswith("g") and head[1:].isdigit()):
+        return False
+    i = int(head[1:])
+    if i >= len(project.pdf_datasets):
+        return False
+    several = len(project.pdf_datasets[i].phases) > 1
+    return several if parts[1] != "pdf" else not several
+
+
+def _explain_particle_size(project: Project, step: Step, *, qdamp_refined: bool) -> list[str]:
+    """粒子径を動かす段階の前に、Q_damp との関係をログに出す。"""
+    lines: list[str] = []
+    for i, g in enumerate(project.pdf_datasets):
+        if qdamp_refined:
+            lines.append(
+                tr(
+                    "g{index}: Q_damp も粒子径も遠距離の減衰なので、1 つのデータでは区別しにくい"
+                    "量です(両方を動かすと、粒子径が決まらないことがあります)。Q_damp は、"
+                    "標準試料で決めた値に固定するのが普通です",
+                    index=i,
+                )
+            )
+        elif g.qdamp <= 0.0:
+            lines.append(
+                tr(
+                    "g{index}: Q_damp が 0 のままです。装置による減衰が粒子径に入るので、直径は"
+                    "実際より小さく出ます。標準試料(Ni など)で決めた Q_damp を入れてください",
+                    index=i,
+                )
+            )
+        else:
+            lines.append(
+                tr(
+                    "g{index}: Q_damp は {value:g} Å⁻¹ に固定したまま、粒子径を動かします"
+                    "(どちらも遠距離の減衰で、同時には決まりにくいため)",
+                    index=i,
+                    value=g.qdamp,
+                )
+            )
+    return lines
+
+
 def _is_phase_or_pdf_param(project: Project, p: Parameter) -> bool:
     """相のパラメータか PDF データセット(g*)のパラメータ(粉末ヒストグラムの h* は除く)。"""
     head = p.name.split(":", 1)[0]
@@ -2451,30 +2502,54 @@ def pdf_recipe(
     adp: bool = True,
     delta2: bool = True,
     delta1: bool = False,
-    qdamp: bool = True,
+    qdamp: bool | None = None,
     qbroad: bool = False,
     spdiameter: bool = False,
     occupancy: bool = False,
 ) -> Recipe:
     """PDF(実空間)フィットの標準手順(PDFgui のチュートリアルの順序に準拠)。
 
-    1. スケール因子
+    1. スケール因子(相が 1 つならデータセットのスケール、2 つ以上なら相ごとのスケール)
     2. 格子定数
-    3. 変位パラメータと相関運動補正 δ2(ピーク幅)
-    4. 装置分解能 Q_damp(遠距離の減衰)
-    5. 原子座標
-    6. 最終(全パラメータ)
+    3. 粒子径(動かすとき。ピーク幅より先: 遠距離の減衰を先に合わせないと、ピーク幅の段階で
+       δ2 が流れる)
+    4. 変位パラメータと相関運動補正 δ2(ピーク幅)
+    5. 装置分解能 Q_damp(遠距離の減衰)
+    6. 原子座標
+    7. 最終(全パラメータ)
 
     Args:
         phase: 相の名前(glob 可)
         dataset: PDF データセットの接頭辞(例 'g0', 'g*')
         delta1, delta2: 相関運動補正を動かすか(通常は室温以下なら δ2 だけ)
-        qdamp, qbroad: 装置分解能を動かすか(標準試料で決めた値があれば固定する)
+        qdamp: Q_damp を動かすか(標準試料で決めた値があれば固定する)。None(既定)なら、
+            粒子径を動かさないときだけ動かす。Q_damp も粒子径も遠距離の減衰で、1 つのデータ
+            では区別しにくい(Pt ナノ粒子で両方を動かすと、Q_damp が減衰を先に吸って直径が
+            上限まで行った。Q_damp を標準試料の値に固定すると 37.5 Å、PDFgui の解答は
+            37.4 Å。docs/validation/phase5_pdf.md)。両方を真にしたときは粒子径を先に動かす
+        qbroad: Q_broad を動かすか
         spdiameter: 球状ナノ粒子の直径を動かすか
     """
+    if qdamp is None:
+        qdamp = not spdiameter
     r = Recipe("PDF 標準")
-    r.add("スケール", [f"{dataset}:pdf:scale"], 10)
+    # 相が 2 つ以上のときは、相ごとのスケール(相の割合)を動かす。以前はデータセットの
+    # スケールしか動かさず、2 相のデータで相の割合が 1:1 のまま終わっていた(Si + Ni: Rw 40%。
+    # 相ごとに動かすと 9.3% で、PDFgui の解答と同じ)
+    r.add(
+        "スケール",
+        [f"{dataset}:pdf:scale", f"{dataset}:{phase}:scale"],
+        10,
+        filter=_pdf_scale_to_refine,
+    )
     r.add("格子定数", [f"{phase}:cell:*"], 10)
+    if spdiameter:
+        r.add(
+            "粒子径",
+            [f"{dataset}:{phase}:spdiameter"],
+            10,
+            prepare=partial(_explain_particle_size, qdamp_refined=qdamp),
+        )
     width = [
         f"{phase}:*:uiso", f"{phase}:*:u11", f"{phase}:*:u22", f"{phase}:*:u33",
         f"{phase}:*:u12", f"{phase}:*:u13", f"{phase}:*:u23",
@@ -2494,8 +2569,6 @@ def pdf_recipe(
         inst.append(f"{dataset}:pdf:qbroad")
     if inst:
         r.add("装置分解能", inst, 10)
-    if spdiameter:
-        r.add("粒子径", [f"{dataset}:{phase}:spdiameter"], 10)
     if coordinates:
         r.add(
             "原子座標",

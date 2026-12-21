@@ -111,7 +111,7 @@ T: dict[str, str] = {
     "変換": "Transform",
     "試料の I(Q) ファイルを選んでください": "Please choose the sample I(Q) file",
     "変換エラー": "Transform error",
-    "PDFgui と同じ順序で精密化します:\n1. スケール → 2. 格子定数 → 3. 変位パラメータと δ2 → 4. Q_damp → 5. 原子座標 → 6. 最終": "Refines in the same order as PDFgui:\n1. Scale → 2. Lattice parameters → 3. Displacement parameters and δ2 → 4. Q_damp → 5. Atomic coordinates → 6. Final",
+    "PDFgui と同じ順序で精密化します:\n1. スケール → 2. 格子定数 → 3. 粒子径 → 4. 変位パラメータと δ2 → 5. Q_damp → 6. 原子座標 → 7. 最終": "Refines in the same order as PDFgui:\n1. scale → 2. lattice parameters → 3. particle diameter → 4. displacement parameters and δ2 → 5. Q_damp → 6. atomic coordinates → 7. final",
     "すべての相": "All phases",
     "対象の相": "Target phase",
     "原子座標を動かす": "Refine atomic coordinates",
@@ -120,7 +120,8 @@ T: dict[str, str] = {
     "相関運動補正 δ1 を動かす(高温で支配的な 1/r 項)": "Refine correlated-motion term δ1 (1/r term, dominant at high temperature)",
     "Q_damp を動かす(標準試料で決めた値があれば外す)": "Refine Q_damp (uncheck if you have a value from a standard)",
     "Q_broad を動かす": "Refine Q_broad",
-    "球状粒子の直径を動かす(ナノ粒子)": "Refine spherical particle diameter (nanoparticles)",
+    "球状粒子の直径を動かす(ナノ粒子。Q_damp は標準試料で決めた値に固定する)": "Refine the diameter of spherical particles (nanoparticles; Q_damp stays fixed at the value from a standard sample)",
+    "既定は 30 Å まで(計算時間は r の 3 乗で増えます)。遠くまで見るときは広げてください": "The default goes up to 30 Å (the computing time grows with the cube of r). Widen it to look at longer distances",
     "占有率を動かす(混合サイト・部分占有のサイトだけ)": "Refine occupancies (mixed or partially occupied sites only)",
     "各段階の最大反復回数": "Maximum iterations per stage",
     # ---- MEM(mem_dialog)

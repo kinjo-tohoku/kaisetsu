@@ -286,7 +286,13 @@ def transform(
     q_hi = q_use[-1] - settings.q_norm_fraction * (q_use[-1] - q_use[0])
     hi = use & (qa >= q_hi)
     ratio = ic[hi] / np.maximum(mean_f2[hi], 1e-12)
-    alpha = 1.0 / float(np.mean(ratio)) if np.mean(ratio) > 0 else 1.0
+    # 平均と下の多項式の当てはめは、Q の幅で重み付けする(Q についての積分にする)。2θ 等間隔の
+    # データは Q では高角ほど点が密なので、重みなしだと高 Q 側に引かれ、低 r のうねりが残った
+    # (実験室 Mo の石英: r < 1 Å の rms が 0.091、Q 等間隔に直してから渡すと 0.019)。
+    # Q 等間隔のデータでは重みが一定で、結果は変わらない
+    dq = np.gradient(qa)
+    mean_ratio = float(np.average(ratio, weights=dq[hi]))
+    alpha = 1.0 / mean_ratio if mean_ratio > 0 else 1.0
     log.append(tr("規格化係数 α = {alpha:.6g}(Q > {q:.2f} Å⁻¹ の平均)", alpha=alpha, q=q_hi))
     with np.errstate(invalid="ignore", divide="ignore"):
         sq = (alpha * ic - mean_f2 + mean_f_sq) / mean_f_sq
@@ -300,7 +306,8 @@ def transform(
         ok = np.isfinite(ff)
         # Q = 0 で F = 0 となる多項式 Q × P_{n-1}(Q) を当てる
         vand = np.vander(qf[ok] / qmaxinst, n + 1, increasing=True)[:, 1:]
-        coef, *_ = np.linalg.lstsq(vand, ff[ok], rcond=None)
+        sw = np.sqrt(dq[use][ok])
+        coef, *_ = np.linalg.lstsq(vand * sw[:, None], ff[ok] * sw, rcond=None)
         poly = np.vander(qa / qmaxinst, n + 1, increasing=True)[:, 1:] @ coef
         log.append(tr("多項式補正: 次数 {n}(r_poly = {rpoly:g} Å)", n=n, rpoly=settings.rpoly))
     fq = np.where(np.isfinite(fq_raw), fq_raw - poly, 0.0)

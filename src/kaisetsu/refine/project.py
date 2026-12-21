@@ -122,6 +122,13 @@ PAWLEY_F2_FLOOR = 1e-10
 SPDIAMETER_START_FACTOR = 2.0
 #: これより Q_max が低い PDF は終端効果で偏るので注意を出す [Å^-1](PM-4)
 PDF_LOW_QMAX = 10.0
+#: PDF のフィット範囲の上限の既定 [Å]。原子対の数は r の 3 乗で増えるので、60 Å まであるデータを
+#: 全部使うと、標準の手順に 4〜12 分かかった。局所構造を見るには 30 Å で足りる
+PDF_DEFAULT_R_MAX = 30.0
+#: PDF の計算をフィット範囲の上限からどこまで先に延ばすか [Å](図で少し先まで見えるように)
+PDF_CALC_MARGIN = 5.0
+#: PDF の Rw がこれを超えたら、合っていないと注意する
+PDF_RW_POOR = 0.30
 #: 格子定数の長さが読み込み時の値からこれだけ(5%)動いたら注意する(実データでの確認 2026-12-12)
 CELL_DRIFT_WARN = 0.05
 #: 結合の長さの点検で見る結合の長さの上限 [Å]。PO4・SO4・SiO4・CO3 のような強い結合(1.2〜1.8 Å)は
@@ -747,7 +754,8 @@ class Project:
         qmax / qmin / lorch を省略するとデータのメタデータ(.gr ヘッダ、I(Q) 変換の記録)から取り、
         無ければ 0 / 0 / 偽(終端効果なし・窓なし)。I(Q) 変換の qmax はデータの上限で切った値。
         qdamp / qbroad も省略するとヘッダの値(0〜1 Å⁻¹ の数のときだけ)を使い、無ければ 0。
-        r_min の既定は 1.0 Å(それより内側は終端リップルだけで情報が無い)。
+        r_min の既定は 1.0 Å(それより内側は終端リップルだけで情報が無い)。r_max の既定は
+        データの終わりか PDF_DEFAULT_R_MAX(30 Å)の小さい方(計算時間は r の 3 乗で増える)。
         """
         if radiation not in ("xray", "neutron"):
             raise ValueError(tr("radiation は xray か neutron です"))
@@ -784,7 +792,7 @@ class Project:
         if qbroad is None:
             qbroad = header_resolution("qbroad")
         r_lo = max(float(data.r[0]), 1.0) if r_min is None else float(r_min)
-        r_hi = float(data.r[-1]) if r_max is None else float(r_max)
+        r_hi = min(float(data.r[-1]), PDF_DEFAULT_R_MAX) if r_max is None else float(r_max)
         if not r_hi > r_lo:
             # 逆順のまま受けると mask が空になり、Rw = nan のまま精密化で初めて止まる
             # (レビュー 2026-10-18 その他)
@@ -2146,7 +2154,15 @@ class Project:
         g = self.pdf_datasets[dataset]
         phases: list[PDFPhase] = []
         pairs: list[PairList] = []
-        r_pair = float(g.data.r[-1]) + 6.0
+        # 計算するのはフィット範囲の少し先まで。以前はファイルの r の終わりまで原子対を数えて
+        # いて、時間とメモリがフィット範囲ではなくファイルの長さで決まった(対の数は r³ で増える。
+        # CeO2 でフィットを 1〜40 Å にしたまま、ファイルが 46 Å までなら 1 回 3.3 秒・77 MB、
+        # 120 Å までなら 28 秒・1.07 GB。500 Å まである公開データは計算できなかった)
+        r_all = g.data.r
+        r_end = min(float(r_all[-1]), g.r_max + PDF_CALC_MARGIN)
+        n_use = max(int(np.searchsorted(r_all, r_end, side="right")), min(2, r_all.size))
+        r_use = r_all[:n_use]
+        r_pair = float(r_use[-1]) + 6.0
         for pname, pp in g.phases.items():
             ph = self.phases[pname]
             ph.sync()
@@ -2154,7 +2170,7 @@ class Project:
             phases.append(pp)
             pairs.append(g.pairs_for(pname, ph.structure, r_pair))
         res = calculate_pdf(
-            g.data.r,
+            r_use,
             phases,
             g.radiation,
             qmax=g.qmax,
@@ -2166,6 +2182,15 @@ class Project:
             pairs=pairs,
             lorch=g.lorch,
         )
+        if n_use < r_all.size:
+            # 計算していない範囲は NaN(図と書き出しは有限の所だけを使う)
+            tail = np.full(r_all.size - n_use, np.nan)
+            res = PDFResult(
+                r_all,
+                np.concatenate([res.g_calc, tail]),
+                [np.concatenate([gp, tail]) for gp in res.g_phases],
+                res.pairs,
+            )
         g.result = res
         return res
 
@@ -2826,6 +2851,53 @@ class Project:
                 )
         return notes
 
+    def _pdf_notes(self) -> list[str]:
+        """PDF のフィットの注意: δ2 が最近接距離の 2 乗を超えた、Rw が大きい。
+
+        相関運動の補正は σ² → σ²(1 − δ1/r − δ2/r²) で、δ2 が最近接距離の 2 乗を超えると最近接の
+        ピークの幅が 0 になり、それ以上 δ2 を上げても計算は変わらない。スケールや Q_damp と
+        相関して流れた値で、止まる所が無い(Pt ナノ粒子で Q_damp と粒子径を両方動かした例:
+        δ2 = 11.4 Å²、最近接距離の 2 乗は 7.7 Å²)。PDFgui の解答の δ2 は最近接距離の 2 乗の
+        0.3〜0.8 倍(Ni 1.7 / 6.2、Pt 3.6 / 7.7、CdSe 5.7 / 6.9)。
+        """
+        notes: list[str] = []
+        if not self.pdf_datasets or not any(p.esd for p in self.params):
+            return notes
+        rf = self.rfactors()
+        for i, g in enumerate(self.pdf_datasets):
+            pres = g.result if g.result is not None else self.calculate_pdf(i)
+            for (pname, pp), pl in zip(g.phases.items(), pres.pairs, strict=False):
+                near = pl.distance[pl.distance > 0.5]
+                if pp.delta2 <= 0.0 or near.size == 0:
+                    continue
+                limit = float(near.min()) ** 2
+                if pp.delta2 >= limit:
+                    notes.append(
+                        tr(
+                            "g{index}:{phase}: δ2 = {delta2:.2f} Å² が、最近接距離の 2 乗"
+                            "({limit:.2f} Å²)を超えています。最近接のピークの幅が 0 になっていて、"
+                            "これ以上 δ2 を上げても計算は変わりません。スケール・Q_damp・変位"
+                            "パラメータと相関して流れた値です。δ2 を小さい値(1〜3 Å²)に戻して"
+                            "固定するか、動かしている量を減らしてください",
+                            index=i,
+                            phase=pname,
+                            delta2=pp.delta2,
+                            limit=limit,
+                        )
+                    )
+            r = rf.get(f"g{i}")
+            if r is not None and r.rwp > PDF_RW_POOR:
+                notes.append(
+                    tr(
+                        "g{index}: Rw が {rw:.0f}% と大きく、計算が観測と合っていません。相が"
+                        "足りているか、相の割合(相ごとのスケール)、Q_max と Q_damp"
+                        "(「PDF データの条件」)、フィット範囲を確かめてください",
+                        index=i,
+                        rw=100 * r.rwp,
+                    )
+                )
+        return notes
+
     def _bond_drift_notes(self) -> list[str]:
         """短い結合の長さが、読み込み時の構造から BOND_DRIFT_WARN 以上変わった相の注意。
 
@@ -3211,6 +3283,7 @@ class Project:
                         qmax=g.qmax,
                     )
                 )
+        notes.extend(self._pdf_notes())
         notes.extend(self._cell_drift_notes())
         notes.extend(self._bond_drift_notes())
         notes.extend(self._isotope_notes())

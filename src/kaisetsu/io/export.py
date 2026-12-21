@@ -59,10 +59,12 @@ def write_pdf_csv(project: Project, dataset: int, path: str | Path) -> Path:
     """PDF の観測 G(r)・計算・差と相ごとの寄与を CSV に書く。"""
     g = project.pdf_datasets[dataset]
     res = project.calculate_pdf(dataset)
-    cols = [res.r, g.data.g, res.g_calc, g.data.g - res.g_calc]
+    # 計算はフィット範囲の少し先までなので、計算のある行だけを書く
+    done = np.isfinite(res.g_calc)
+    cols = [res.r[done], g.data.g[done], res.g_calc[done], (g.data.g - res.g_calc)[done]]
     header: list[object] = ["r", "G_obs", "G_calc", "diff"]
     for name, gp in zip(g.phases, res.g_phases, strict=True):
-        cols.append(gp)
+        cols.append(gp[done])
         header.append(name)
     return _write_rows(Path(path), header, _number_rows(cols))
 

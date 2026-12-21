@@ -610,18 +610,22 @@ class PDFPlot(QWidget):
 
     def set_result(self, result: PDFResult, mask: np.ndarray | None = None) -> None:
         self._gcalc = result.g_calc
-        self._calc.setData(result.r, result.g_calc)
+        # 計算はフィット範囲の少し先までで、その先は NaN(描くのは有限の所だけ)
+        done = np.isfinite(result.g_calc)
+        self._calc.setData(result.r[done], result.g_calc[done])
         if self._g.size == result.r.size:
             diff = self._g - result.g_calc
             if mask is not None:
                 diff = np.where(mask, diff, np.nan)
-            self._diff.setData(result.r, diff - PDF_DIFF_OFFSET * self._span())
+            self._diff.setData(result.r[done], (diff - PDF_DIFF_OFFSET * self._span())[done])
 
     def update_curves(self, r: np.ndarray, g_calc: np.ndarray) -> None:
         self._gcalc = g_calc
-        self._calc.setData(r, g_calc)
+        done = np.isfinite(g_calc)
+        self._calc.setData(r[done], g_calc[done])
         if self._g.size == r.size:
-            self._diff.setData(r, self._g - g_calc - PDF_DIFF_OFFSET * self._span())
+            diff = self._g - g_calc - PDF_DIFF_OFFSET * self._span()
+            self._diff.setData(r[done], diff[done])
 
     def _on_mouse(self, evt: tuple) -> None:  # type: ignore[type-arg]
         pos = evt[0]
