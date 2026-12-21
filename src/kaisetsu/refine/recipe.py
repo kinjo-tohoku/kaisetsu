@@ -162,6 +162,9 @@ class _Undetermined:
     esds: dict[str, float] = field(default_factory=dict)
     #: ログに出す文(相と種類ごと)
     lines: list[str] = field(default_factory=list)
+    #: 名前 → 出発の値(固定はせず、そこから動かし直すパラメータ)。ある相の格子定数が流れた
+    #: ときの、ほかの相の格子定数とピーク位置の補正
+    restart: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -186,6 +189,9 @@ class Recipe:
     _guard_fixed: list[str] = field(default_factory=list, init=False, repr=False)
     #: `run` の開始時の全パラメータの値(Kα2 なしの試行が幅を合わせ直す出発点)
     _run_start: dict[str, float] = field(default_factory=dict, init=False, repr=False)
+    #: 格子定数の走査(`_cell_scan`)が終わった時点の格子定数。ある相の格子定数が流れたとき、
+    #: ほかの相はここから動かし直す(走査が無ければ空で、`_run_start` を使う)
+    _scan_start: dict[str, float] = field(default_factory=dict, init=False, repr=False)
     #: この `run` の中で、こぶの試行がハンプを採ったか(採っていれば構造のあとの再試行は飛ばす)
     _hump_adopted: bool = field(default=False, init=False, repr=False)
 
@@ -251,6 +257,7 @@ class Recipe:
         self._guard_fixed = []
         self.messages = []
         self._hump_adopted = False
+        self._scan_start = {}
         if self.fill_missing_adp:
             self._fill_missing_adp(project)
         self._run_start = project.snapshot()
@@ -276,6 +283,7 @@ class Recipe:
                 # 格子定数が谷の外のまま Le Bail の強度を抽出すると意味の無い表になるので、
                 # 走査は抽出の初期化より前に走らせる
                 self._cell_scan(project, step)
+                self._scan_start = {q.name: q.value for q in project.params if ":cell:" in q.name}
                 continue
             if lb_cycles and not lb_initialized:
                 project.le_bail_update(max_iter=LE_BAIL_UPDATE_MAX, weighted=False)
@@ -1004,6 +1012,8 @@ class Recipe:
             project.undetermined.update(found.esds)
             project.restore(found.revert)
             project.fix(*found.revert)
+            if found.restart:
+                project.restore(found.restart)
             if project.params.free():
                 snapshot = project.snapshot()
                 res = project.refine(
@@ -1053,21 +1063,44 @@ class Recipe:
         self._log(project, step, str(project.rfactors()["total"]))
         return res
 
-    def _undetermined_structure_parameters(self, project: Project) -> _Undetermined:
-        """`_structure_check` の 1 回分: 戻すパラメータと、ログに出す文。"""
-        adp_tails = ("uiso", "u11", "u22", "u33", "u12", "u13", "u23")
-        diagonal = ("uiso", "u11", "u22", "u33")
-        sep = tr("、")
+    def _undetermined_cells(self, project: Project) -> _Undetermined:
+        """格子定数のうち、このデータで決まっていないもの(戻すパラメータと、ログに出す文)。
+
+        見るのは 3 通り。
+
+        - 量の少ない相(重量分率が STRUCTURE_CHECK_MINOR_FRACTION 未満)で、格子定数の標準
+          不確かさが長さの STRUCTURE_CHECK_CELL_ESD を超えるか、出発の値から
+          STRUCTURE_CHECK_CELL_DRIFT 以上動いたもの。
+        - 重量分率が標準不確かさの STRUCTURE_CHECK_FRACTION_SIGMA 倍に満たない相で、同じ条件の
+          もの。微量の相の格子定数が流れて隣の相のピークを拾うと、その相の割合は 5 wt% を超えて
+          「量の少ない相」でなくなるが、標準不確かさも大きいままになる(コランダム 1.15 wt% の
+          混合物、最大 100 カウント・刻み 0.32°: 格子定数が a +13.7%、c −18.0% 動いて
+          23.8 ± 21.1 wt%。docs/validation/rowles_qpa.md)。
+        - 相の量にかかわらず、出発の値から STRUCTURE_CHECK_CELL_RUNAWAY 以上動いたもの。
+          実際の試料の格子定数は、出発の構造からここまで離れない(格子定数の走査も ±3% まで)。
+          別の相のピークに合ってしまった印で、標準不確かさが小さくても戻す(同じ試料、刻み
+          0.25°: a −6.1% で 44.8 ± 9.8 wt%)。
+        """
         found = _Undetermined()
         fraction: dict[str, float] = {}
+        spread: dict[str, float] = {}
+        sure: dict[str, bool] = {}
         for i in range(len(project.histograms)):
             shares = project.phase_fractions(i)
             if len(shares) > 1:
-                for pname, (w, _e) in shares.items():
-                    fraction[pname] = max(fraction.get(pname, 0.0), w)
-        for pname, phase in project.phases.items():
-            lat = phase.structure.lattice
-            length = {"x": lat.a, "y": lat.b, "z": lat.c}
+                for pname, (w, e) in shares.items():
+                    if w >= fraction.get(pname, 0.0):
+                        fraction[pname] = w
+                        spread[pname] = e or 0.0
+                    # 標準不確かさが無い(まだ精密化していない)ときは、決まっているものとして扱う
+                    enough = e is None or w >= STRUCTURE_CHECK_FRACTION_SIGMA * e
+                    sure[pname] = sure.get(pname, False) or enough
+        # いちばん多い相は「有るとは言い切れない」の対象にしない。1 つの相の格子定数が流れて隣の相の
+        # ピークに重なると、スケールどうしが強く相関して、主な相の割合の標準不確かさまで大きくなる
+        # (蛍石 95 wt% の混合物で 90.5 ± 75.6 wt%)。主な相の格子定数は決まっている
+        largest = max(fraction, key=lambda k: fraction[k], default=None)
+        cells: dict[str, tuple[float, float]] = {}
+        for pname in project.phases:
             free_cell = [
                 q
                 for q in (
@@ -1077,32 +1110,96 @@ class Recipe:
                 )
                 if q.is_free and q.value
             ]
-            if free_cell and fraction.get(pname, 1.0) < STRUCTURE_CHECK_MINOR_FRACTION:
-                wide = max((q.esd or 0.0) / abs(q.value) for q in free_cell)
-                moved = max(
-                    (
-                        abs(q.value / self._run_start[q.name] - 1.0)
-                        for q in free_cell
-                        if self._run_start.get(q.name)
-                    ),
-                    default=0.0,
-                )
-                if wide > STRUCTURE_CHECK_CELL_ESD or moved > STRUCTURE_CHECK_CELL_DRIFT:
-                    for q in project.params:
-                        if q.is_free and q.name.startswith(f"{pname}:cell:"):
-                            found.revert[q.name] = self._run_start.get(q.name, q.value)
-                            found.esds[q.name] = (q.esd or 0.0) / abs(q.value) if q.value else 0.0
-                    found.lines.append(
-                        tr(
-                            "相 {phase}(約 {percent:.1f} wt%)の格子定数は、このデータでは"
-                            "決まりません(標準不確かさが長さの {esd:.2g}%、出発の値からの動きが "
-                            "{moved:.2g}%)。出発の値に戻して固定しました",
-                            phase=pname,
-                            percent=100 * fraction[pname],
-                            esd=100 * wide,
-                            moved=100 * moved,
-                        )
+            if not free_cell:
+                continue
+            wide = max((q.esd or 0.0) / abs(q.value) for q in free_cell)
+            moved = max(
+                (
+                    abs(q.value / self._run_start[q.name] - 1.0)
+                    for q in free_cell
+                    if self._run_start.get(q.name)
+                ),
+                default=0.0,
+            )
+            cells[pname] = (wide, moved)
+        # 流れた相があるうちは、ほかの相の割合の標準不確かさは当てにならない。流れた相を戻して
+        # 精密化し直してから(`_structure_check` の次の回で)見る
+        any_runaway = any(moved > STRUCTURE_CHECK_CELL_RUNAWAY for _w, moved in cells.values())
+        if any_runaway:
+            # 流れた相は隣の相のピークを肩代わりしていたので、ほかの相の格子定数とピーク位置の
+            # 補正も、それに合わせてずれている。流れた相だけを戻すと、ほかがずれた所から
+            # 合わせ直せないことがある(蛍石 95 wt% の混合物で Rwp 36 → 55%)。ほかの相の
+            # 格子定数(走査が選んだ初期値)とピーク位置の補正も出発の値に戻し、こちらは
+            # 固定せずに動かし直す
+            for pname, (_wide, moved) in cells.items():
+                if moved > STRUCTURE_CHECK_CELL_RUNAWAY:
+                    continue
+                for q in project.params:
+                    if q.is_free and q.name.startswith(f"{pname}:cell:"):
+                        start = self._scan_start.get(q.name, self._run_start.get(q.name, q.value))
+                        found.restart[q.name] = start
+            for q in project.params:
+                if q.is_free and q.name in self._position_start:
+                    found.restart[q.name] = self._position_start[q.name]
+        for pname, (wide, moved) in cells.items():
+            minor = fraction.get(pname, 1.0) < STRUCTURE_CHECK_MINOR_FRACTION
+            unsure = not sure.get(pname, True) and pname != largest and not any_runaway
+            loose = wide > STRUCTURE_CHECK_CELL_ESD or moved > STRUCTURE_CHECK_CELL_DRIFT
+            runaway = moved > STRUCTURE_CHECK_CELL_RUNAWAY
+            if not (runaway or ((minor or unsure) and loose)):
+                continue
+            for q in project.params:
+                if q.is_free and q.name.startswith(f"{pname}:cell:"):
+                    found.revert[q.name] = self._run_start.get(q.name, q.value)
+                    found.esds[q.name] = (q.esd or 0.0) / abs(q.value) if q.value else 0.0
+            if runaway and not (minor and loose):
+                found.lines.append(
+                    tr(
+                        "相 {phase} の格子定数が出発の値から {moved:.2g}% 動きました。実際の試料の"
+                        "格子定数は、出発の構造からここまで離れません。別の相のピークに合って"
+                        "しまったとみなして、出発の値に戻して固定しました",
+                        phase=pname,
+                        moved=100 * moved,
                     )
+                )
+            elif minor:
+                found.lines.append(
+                    tr(
+                        "相 {phase}(約 {percent:.1f} wt%)の格子定数は、このデータでは"
+                        "決まりません(標準不確かさが長さの {esd:.2g}%、出発の値からの動きが "
+                        "{moved:.2g}%)。出発の値に戻して固定しました",
+                        phase=pname,
+                        percent=100 * fraction[pname],
+                        esd=100 * wide,
+                        moved=100 * moved,
+                    )
+                )
+            else:
+                found.lines.append(
+                    tr(
+                        "相 {phase} の割合({percent:.1f} ± {spread:.1f} wt%)は、標準不確かさの "
+                        "{sigma:g} 倍に満たず、有るとは言い切れない大きさです。こういう相の"
+                        "格子定数は決まりません(標準不確かさが長さの {esd:.2g}%、出発の値からの"
+                        "動きが {moved:.2g}%)。出発の値に戻して固定しました",
+                        phase=pname,
+                        percent=100 * fraction[pname],
+                        spread=100 * spread[pname],
+                        sigma=STRUCTURE_CHECK_FRACTION_SIGMA,
+                        esd=100 * wide,
+                        moved=100 * moved,
+                    )
+                )
+        return found
+
+    def _undetermined_structure_parameters(self, project: Project) -> _Undetermined:
+        """`_structure_check` の 1 回分: 戻すパラメータと、ログに出す文。"""
+        adp_tails = ("uiso", "u11", "u22", "u33", "u12", "u13", "u23")
+        diagonal = ("uiso", "u11", "u22", "u33")
+        sep = tr("、")
+        found = self._undetermined_cells(project)
+        for pname, phase in project.phases.items():
+            lat = phase.structure.lattice
+            length = {"x": lat.a, "y": lat.b, "z": lat.c}
             by_site: dict[str, list[Parameter]] = {}
             for q in project.params:
                 parts = q.name.split(":")
@@ -1800,6 +1897,13 @@ STRUCTURE_CHECK_MINOR_FRACTION = 0.05
 STRUCTURE_CHECK_CELL_ESD = 3.0e-4
 #: 同じく、出発の値からの動きがこれを超えたら決まらないとみなす(量の少ない相だけ)
 STRUCTURE_CHECK_CELL_DRIFT = 5.0e-3
+#: 構造の点検: 重量分率が標準不確かさのこの倍に満たない相は、量の少ない相と同じく、格子定数が
+#: 決まっているかを見る。格子定数が流れて隣の相のピークを拾った微量の相は、割合が 5 wt% を超えて
+#: も標準不確かさが大きい(Rowles の強度・刻み系列 208 本: 流れた 6 本のうち 5 本が 0.9〜1.7σ)
+STRUCTURE_CHECK_FRACTION_SIGMA = 3.0
+#: 構造の点検: 相の量にかかわらず、格子定数が出発の値からこれ以上動いたら、流れたとみなして戻す
+#: (結果の注意の `kaisetsu.refine.project.CELL_DRIFT_WARN` と同じ 5%。格子定数の走査は ±3% まで)
+STRUCTURE_CHECK_CELL_RUNAWAY = 0.05
 #: 構造の点検: 原子座標の標準不確かさがこれ [Å] を超えたら、このデータでは決まらないとみなす
 STRUCTURE_CHECK_POSITION_ESD = 0.05
 #: 構造の点検で変位パラメータを戻すとき、出発の値が 0 以下(CIF に書かれていない)なら入れる値 [Å²]
