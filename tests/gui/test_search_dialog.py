@@ -236,3 +236,40 @@ def test_gui_and_cli_give_the_same_record(
 
     assert no_times(dlg.record_text()) == no_times(rec.read_text(encoding="utf-8"))
     assert len(dlg.result.steps) >= 1
+
+
+def test_closing_does_not_depend_on_when_the_quit_request_arrives(
+    qtbot, tiny_window: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """スレッドの終了待ちが、スレッドへの quit より先に走っても、スレッドが止まってから閉じる。
+
+    quit をキュー経由でつないでいると、finished の 2 つの接続への配達の間に終了待ちまで進むことが
+    あり、quit が届かないまま 10 秒待って、スレッドが動いたまま閉じていた(混んだ機械でまれに
+    起きた)。終了待ちを finished の受け手の中でそのまま走らせて、その順番を作る。
+    """
+    from PySide6.QtCore import QTimer
+
+    from kaisetsu.gui import search_dialog as module
+
+    class Immediate(QTimer):
+        @staticmethod
+        def singleShot(_msec, fn):  # type: ignore[no-untyped-def]
+            fn()
+
+    monkeypatch.setattr(module, "QTimer", Immediate)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    dlg = SearchDialog(tiny_window.project)
+    qtbot.addWidget(dlg)
+    dlg.jobs.setValue(1)
+    dlg.show()
+    dlg.run()
+    assert dlg.is_running()
+    thread = dlg._thread
+    assert thread is not None
+    waited: list[bool] = []
+    original = thread.wait
+    monkeypatch.setattr(thread, "wait", lambda msec: waited.append(original(msec)) or waited[-1])
+    dlg.reject()
+    qtbot.waitUntil(lambda: not dlg.isVisible(), timeout=120_000)
+    assert waited == [True]  # 時間切れ(False)でなく、スレッドが止まって戻った
+    assert not dlg.is_running()

@@ -322,7 +322,9 @@ class StabilityDialog(QDialog):
         self._thread.started.connect(self._worker.run)
         self._worker.progress.connect(self._on_progress)
         self._worker.finished.connect(self._done)
-        self._worker.finished.connect(self._thread.quit)
+        # quit はワーカーのスレッドから直接呼ぶ。キュー経由だと、閉じるときの wait() が quit の届く前に
+        # 始まることがあり、スレッドが終わらないまま 10 秒待って時間切れになる(格子定数のダイアログと同じ)
+        self._worker.finished.connect(self._thread.quit, Qt.ConnectionType.DirectConnection)
         self._set_running(True)
         self._started = time.monotonic()
         self._last_line = tr("始めています…")

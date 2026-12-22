@@ -12,7 +12,7 @@ import traceback
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QThread, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -199,7 +199,9 @@ class SequenceDialog(QDialog):
         self._thread.started.connect(self._worker.run)
         self._worker.progress.connect(self.log.appendPlainText)
         self._worker.finished.connect(self._done)
-        self._worker.finished.connect(self._thread.quit)
+        # quit はワーカーのスレッドから直接呼ぶ。キュー経由だと、閉じるときの wait() が quit の届く前に
+        # 始まることがあり、スレッドが終わらないまま 10 秒待って時間切れになる(格子定数のダイアログと同じ)
+        self._worker.finished.connect(self._thread.quit, Qt.ConnectionType.DirectConnection)
         self.run_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
         self.save_btn.setEnabled(False)
