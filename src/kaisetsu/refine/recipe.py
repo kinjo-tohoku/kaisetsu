@@ -1030,10 +1030,12 @@ class Recipe:
             project.restore(found.revert)
             project.fix(*found.revert)
             if found.untie:
-                # あとから足した共通化だけを解く(対称性で決まる拘束は残る)
+                # あとから足した共通化だけを解く(対称性で決まる拘束は残る)。混合サイトの
+                # 2 つ目以降の種はモデルの拘束で先頭の種に従うので、解くものが無いことがある
                 loosened = project.drop_added_constraints(found.untie)
-                project.restore({name: found.untie[name] for name in loosened})
-                project.fix(*loosened)
+                if loosened:
+                    project.restore({name: found.untie[name] for name in loosened})
+                    project.fix(*loosened)
             if found.restart:
                 project.restore(found.restart)
             if project.params.free():

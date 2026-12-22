@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from kaisetsu.api import Project, SampleGeometry, Structure
+from kaisetsu.api import AtomSite, Lattice, Project, SampleGeometry, SpaceGroup, Structure
 from kaisetsu.io.project import clone_project
 from kaisetsu.pattern.histogram import PowderData
 from kaisetsu.refine import recipe as recipe_module
@@ -466,6 +466,46 @@ def test_structure_check_gives_each_shared_light_atom_its_own_start(
         q = proj.params[name]
         assert q.value == pytest.approx(value) and q.tie is None and not q.is_free
         assert name in proj.undetermined
+
+
+def test_structure_check_reverts_a_mixed_site_without_stopping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """混合サイトの変位パラメータを戻すとき、解く共通化が無くても手順を止めない。
+
+    混合サイトの 2 つ目以降の種は、モデルの拘束で先頭の種の値に従う。あとから足した共通化
+    ではないので解かれず、解いたものの一覧が空のまま固定を呼んで KeyError で止まっていた
+    (opXRD の実測 240 本のうち、混合サイトのある 67 本中 10 本)。
+    """
+    sites = [
+        AtomSite("Fe1", "Fe", [0, 0, 0], occupancy=0.5, u_iso=0.006),
+        AtomSite("Ni1", "Ni", [0, 0, 0], occupancy=0.5, u_iso=0.006),
+    ]
+    st = Structure(Lattice.cubic(2.87), SpaceGroup.from_symbol("I m -3 m"), sites)
+    proj = Project("fit")
+    proj.add_phase(st, name="A")
+    x = np.arange(30.0, 90.0, 0.05)
+    data = PowderData(x, np.full_like(x, 100.0))
+    proj.add_histogram(data, _instrument(SH_L_SETTING), SampleGeometry(), n_background=2)
+    proj.build_parameters()
+    master, partner = proj.params["A:Fe1:uiso"], proj.params["A:Ni1:uiso"]
+    assert partner.tie is not None and tuple(partner.tie.masters) == (master.name,)
+    recipe = Recipe("t", guard_widths=False)
+    recipe._run_start = proj.snapshot()
+    proj.vary(master.name)
+    master.value = 0.04
+    proj.params.evaluate_ties()
+    proj.params.apply_all()
+    master.esd = 0.02  # 点検の基準(0.005 Å²)を超える
+    found = recipe._undetermined_structure_parameters(proj)
+    assert set(found.revert) == {master.name} and set(found.untie) == {partner.name}
+    monkeypatch.setattr(proj, "refine", lambda **kw: None)
+    recipe.add(CHECK, [], 5, kind="structure_check")
+    recipe._structure_check(proj, recipe.steps[0], None)
+    assert master.value == pytest.approx(0.006) and not master.is_free
+    # 従う側は拘束のまま、先頭の種と同じ値に戻る
+    assert partner.tie is not None and partner.value == pytest.approx(0.006)
+    assert {master.name, partner.name} <= set(proj.undetermined)
 
 
 def test_structure_check_survives_a_divergence_after_reverting(
