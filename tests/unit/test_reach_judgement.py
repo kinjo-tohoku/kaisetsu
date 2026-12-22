@@ -20,6 +20,7 @@ import pytest
 
 from kaisetsu.api import Project, SampleGeometry, Structure
 from kaisetsu.io.project import clone_project
+from kaisetsu.pattern.histogram import PowderData
 from kaisetsu.refine import recipe as recipe_module
 from kaisetsu.refine.lsq import displacement_cell_correlations
 from kaisetsu.refine.recipe import (
@@ -402,3 +403,104 @@ def test_structure_check_refines_first_when_the_uncertainties_were_wiped(refined
     recipe.run(refined, reset=False)
     assert all(q.esd is not None for q in refined.params.free())
     assert any("このデータで決まっています" in line for line in _log_of(refined, CHECK))
+
+
+# ---------------------------------------------------------------- 点検の残りの穴(0.1.27 のあと)
+def test_structure_check_reverts_values_in_a_singular_direction(refined: Project) -> None:
+    """行列が特異な方向に入っている値と、感度の無い値は、標準不確かさが小さくても戻す。
+
+    最小二乗は特異な方向を捨てて解くので、標準不確かさの基準では拾えない(範囲内の反射が
+    1 本だけのルチル: O の x = 0.3706 ± 0.0006 が動いたまま残っていた。本当の値は 0.305)。
+    """
+    recipe = Recipe("t")
+    recipe._run_start = refined.snapshot()
+    assert recipe._undetermined_structure_parameters(refined).revert == {}
+    fit = refined.last_fit
+    assert fit is not None
+    fit.degenerate = [["L:B:z", "h0:L:scale"]]
+    fit.insensitive = ["L:La:uiso"]
+    found = recipe._undetermined_structure_parameters(refined)
+    assert set(found.revert) == {"L:B:z", "L:La:uiso"}
+    lines = [line for line in found.lines if "組み合わせでしか決まらない" in line]
+    assert len(lines) == 2
+    assert any("原子座標" in line and "(B)" in line for line in lines)
+    assert any("変位パラメータ" in line and "(La)" in line for line in lines)
+
+
+def test_structure_check_gives_each_shared_light_atom_its_own_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """共通にした軽い原子の変位パラメータを戻すときは、共通を解いて、それぞれの出発の値にする。
+
+    共通のまま主のサイトだけを戻すと、ほかのサイトも主の出発の値にそろい、報告は全部を
+    「出発の値に固定しました」と言っていた(0.008 / 0.030 / 0.015 Å² が 3 つとも 0.008)。
+    """
+    st = Structure.from_cif(str(ROOT / "data" / "public" / "pbso4" / "PbSO4-Wyckoff.cif"))
+    proj = Project("fit")
+    proj.add_phase(st, name="P")
+    x = np.arange(20.0, 80.0, 0.05)
+    data = PowderData(x, np.full_like(x, 100.0))
+    proj.add_histogram(data, _instrument(SH_L_SETTING), SampleGeometry(), n_background=2)
+    proj.build_parameters()
+    oxygens = [s.label for s in st.sites if s.species.startswith("O")]
+    assert len(oxygens) == 3
+    names = [f"P:{label}:uiso" for label in oxygens]
+    starts = dict(zip(names, (0.008, 0.030, 0.015), strict=True))
+    for name, value in starts.items():
+        proj.params[name].value = value
+    proj.params.apply_all()
+    recipe = Recipe("t", guard_widths=False)
+    recipe._run_start = proj.snapshot()
+    tied = recipe_module._tie_uiso_group(proj, "P", oxygens)
+    assert tied is not None
+    master, dependents = tied
+    proj.vary(master)
+    proj.params[master].esd = 0.02  # 点検の基準(0.005 Å²)を超える
+    found = recipe._undetermined_structure_parameters(proj)
+    assert found.revert == {master: pytest.approx(starts[master])}
+    assert found.untie == {n: pytest.approx(starts[n]) for n in dependents}
+    monkeypatch.setattr(proj, "refine", lambda **kw: None)
+    recipe.add(CHECK, [], 5, kind="structure_check")
+    recipe._structure_check(proj, recipe.steps[0], None)
+    for name, value in starts.items():
+        q = proj.params[name]
+        assert q.value == pytest.approx(value) and q.tie is None and not q.is_free
+        assert name in proj.undetermined
+
+
+def test_structure_check_survives_a_divergence_after_reverting(
+    refined: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """戻したあとの精密化が発散しても、戻して固定した値のまま次へ進む(手順ごと止めない)。"""
+    from kaisetsu.errors import PatternSizeError
+
+    start = refined.params["L:B:uiso"].value
+    refined.params["L:B:uiso"].esd = 0.02
+    recipe = Recipe("t", guard_widths=False).add(CHECK, [], 5, kind="structure_check")
+    recipe._run_start = refined.snapshot()
+
+    def diverge(**_kw: object) -> None:
+        refined.params["L:cell:a"].value = 99.0
+        raise PatternSizeError("発散")
+
+    cell = refined.params["L:cell:a"].value
+    monkeypatch.setattr(refined, "refine", diverge)
+    recipe._structure_check(refined, recipe.steps[0], None)
+    assert refined.params["L:cell:a"].value == pytest.approx(cell)
+    q = refined.params["L:B:uiso"]
+    assert q.value == pytest.approx(start) and not q.is_free
+    assert any("発散したので" in line for line in _log_of(refined, CHECK))
+
+
+def test_missing_displacement_parameters_are_filled_only_in_the_chosen_phase() -> None:
+    """手順の対象に選んでいない相の変位パラメータは、0 でも書き換えない。"""
+    proj = _two_phase()
+    names = [q.name for q in proj.params.select("*:*:uiso") if q.tie is None and not q.locked]
+    for name in names:
+        proj.params[name].value = 0.0
+    proj.params.apply_all()
+    recipe = standard_recipe("L", "h0")
+    recipe._fill_missing_adp(proj)
+    for name in names:
+        expected = STRUCTURE_CHECK_U_DEFAULT if name.startswith("L:") else 0.0
+        assert proj.params[name].value == pytest.approx(expected), name

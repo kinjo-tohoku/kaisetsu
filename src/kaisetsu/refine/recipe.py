@@ -165,6 +165,9 @@ class _Undetermined:
     #: 名前 → 出発の値(固定はせず、そこから動かし直すパラメータ)。ある相の格子定数が流れた
     #: ときの、ほかの相の格子定数とピーク位置の補正
     restart: dict[str, float] = field(default_factory=dict)
+    #: 名前 → 出発の値。戻すパラメータに合わせて共通にしてある変位パラメータ。あとから足した
+    #: 共通化を解いてから、それぞれの出発の値に戻して固定する
+    untie: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -178,6 +181,8 @@ class Recipe:
     report_reach: bool = False
     #: 真なら、変位パラメータが 0 のサイトに既定の値を入れてから始める(`_fill_missing_adp`)
     fill_missing_adp: bool = False
+    #: `fill_missing_adp` の対象の相(パラメータ名と同じ書き方のパターン。手順の対象の相)
+    fill_missing_adp_phase: str = "*"
     #: この `run` でログ(`Project.log`)に足した行(試行の採否、点検が戻したもの、段階の R 因子、
     #: 最後の報告)。画面はここから説明の行を拾ってログ欄に流す
     messages: list[str] = field(default_factory=list, init=False, repr=False)
@@ -422,6 +427,8 @@ class Recipe:
             if len(parts) != 3 or parts[2] != "uiso" or q.locked or q.tie is not None:
                 continue
             phase = project.phases.get(parts[0])
+            if not fnmatch.fnmatchcase(parts[0], self.fill_missing_adp_phase):
+                continue  # 手順の対象に選んでいない相は書き換えない
             if phase is not None and not phase.le_bail and q.value == 0.0:
                 q.value = STRUCTURE_CHECK_U_DEFAULT
                 filled.setdefault(parts[0], []).append(parts[1])
@@ -1022,15 +1029,37 @@ class Recipe:
             project.undetermined.update(found.esds)
             project.restore(found.revert)
             project.fix(*found.revert)
+            if found.untie:
+                # あとから足した共通化だけを解く(対称性で決まる拘束は残る)
+                loosened = project.drop_added_constraints(found.untie)
+                project.restore({name: found.untie[name] for name in loosened})
+                project.fix(*loosened)
             if found.restart:
                 project.restore(found.restart)
             if project.params.free():
                 snapshot = project.snapshot()
-                res = project.refine(
-                    max_cycles=step.max_cycles,
-                    progress=iteration_progress,
-                    le_bail_cycles=3 if _has_le_bail(project) else 0,
-                )
+                try:
+                    res = project.refine(
+                        max_cycles=step.max_cycles,
+                        progress=iteration_progress,
+                        le_bail_cycles=3 if _has_le_bail(project) else 0,
+                    )
+                except (PatternSizeError, ValueError, np.linalg.LinAlgError) as exc:
+                    # 戻したあとの精密化で格子定数や幅が発散した。発散した値を残さず、戻して
+                    # 固定した状態のまま次の段階へ進む
+                    project.restore(snapshot)
+                    for line in found.lines:
+                        self._log(project, step, line)
+                    self._log(
+                        project,
+                        step,
+                        tr(
+                            "戻したあとの精密化でパラメータが発散したので、戻して固定した値の"
+                            "まま進めます。{error}",
+                            error=exc,
+                        ),
+                    )
+                    break
                 if self.guard_widths:
                     res = self._guard_widths(
                         project, step, snapshot, res, iteration_progress, final=False
@@ -1212,6 +1241,22 @@ class Recipe:
         diagonal = ("uiso", "u11", "u22", "u33")
         sep = tr("、")
         found = self._undetermined_cells(project)
+        # 行列が特異な方向に入っている変数と、データに感度の無い変数。最小二乗は特異な方向を
+        # 捨てて解くので、標準不確かさは小さく(感度が無ければ 0 に)出るが、値はデータから
+        # 決まっていない(範囲内の反射が 1 本だけのルチル: O の x = 0.3706 ± 0.0006、本当の値は
+        # 0.305)。標準不確かさの基準では拾えないので、別に見る
+        unresolved: set[str] = set()
+        if project.last_fit is not None:
+            unresolved.update(project.last_fit.insensitive)
+            for group in project.last_fit.degenerate:
+                unresolved.update(group)
+
+        def u_start(q: Parameter) -> float:
+            start = self._run_start.get(q.name, q.value)
+            if q.name.rsplit(":", 1)[1] in diagonal and start <= 0.0:
+                return STRUCTURE_CHECK_U_DEFAULT
+            return start
+
         for pname, phase in project.phases.items():
             lat = phase.structure.lattice
             length = {"x": lat.a, "y": lat.b, "z": lat.c}
@@ -1223,6 +1268,8 @@ class Recipe:
             bad_u: list[str] = []
             big_u: list[str] = []
             bad_c: list[str] = []
+            mixed_u: list[str] = []
+            mixed_c: list[str] = []
             for site, params in by_site.items():
                 site_adps = [q for q in params if q.name.rsplit(":", 1)[1] in adp_tails]
                 main = [q for q in site_adps if q.name.rsplit(":", 1)[1] in diagonal]
@@ -1230,18 +1277,29 @@ class Recipe:
                 large = max(main, key=lambda q: q.value, default=None)
                 is_loose = loose is not None and (loose.esd or 0.0) > STRUCTURE_CHECK_U_ESD
                 is_large = large is not None and large.value > STRUCTURE_CHECK_U_MAX
-                if is_loose or is_large:
+                is_mixed = any(q.name in unresolved for q in site_adps)
+                if is_loose or is_large or is_mixed:
                     for q in site_adps:
-                        start = self._run_start.get(q.name, q.value)
-                        if q.name.rsplit(":", 1)[1] in diagonal and start <= 0.0:
-                            start = STRUCTURE_CHECK_U_DEFAULT
-                        found.revert[q.name] = start
+                        found.revert[q.name] = u_start(q)
                         found.esds[q.name] = q.esd or 0.0
-                    shown = loose if is_loose else large
-                    assert shown is not None
-                    tail = shown.name.rsplit(":", 1)[1]
-                    text = f"{site} {tail} = {shown.value:.4f} ± {shown.esd or 0.0:.4f}"
-                    (bad_u if is_loose else big_u).append(text)
+                        # このサイトに合わせて共通にしてある変位パラメータ(軽い原子)は、共通を
+                        # 解いて、それぞれの出発の値に戻す。共通のままだと、主のサイトの値にそろう
+                        for dep in project.params:
+                            if (
+                                dep.tie is not None
+                                and q.name in dep.tie.masters
+                                and dep.name.endswith(":uiso")
+                            ):
+                                found.untie[dep.name] = u_start(dep)
+                                found.esds[dep.name] = q.esd or 0.0
+                    if is_loose or is_large:
+                        shown = loose if is_loose else large
+                        assert shown is not None
+                        tail = shown.name.rsplit(":", 1)[1]
+                        text = f"{site} {tail} = {shown.value:.4f} ± {shown.esd or 0.0:.4f}"
+                        (bad_u if is_loose else big_u).append(text)
+                    else:
+                        mixed_u.append(site)
                 coords = [q for q in params if q.name.rsplit(":", 1)[1] in length]
                 wide_c = [
                     (esd_c, q.name.rsplit(":", 1)[1])
@@ -1249,13 +1307,28 @@ class Recipe:
                     if (esd_c := (q.esd or 0.0) * length[q.name.rsplit(":", 1)[1]])
                     > STRUCTURE_CHECK_POSITION_ESD
                 ]
-                if wide_c:
+                if wide_c or any(q.name in unresolved for q in coords):
                     for q in coords:
                         axis_len = length[q.name.rsplit(":", 1)[1]]
                         found.revert[q.name] = self._run_start.get(q.name, q.value)
                         found.esds[q.name] = (q.esd or 0.0) * axis_len
-                    esd_c, axis = max(wide_c)
-                    bad_c.append(f"{site} {axis} ± {esd_c:.2f} Å")
+                    if wide_c:
+                        esd_c, axis = max(wide_c)
+                        bad_c.append(f"{site} {axis} ± {esd_c:.2f} Å")
+                    else:
+                        mixed_c.append(site)
+            for title, sites in ((tr("原子座標"), mixed_c), (tr("変位パラメータ"), mixed_u)):
+                if sites:
+                    found.lines.append(
+                        tr(
+                            "相 {phase} の{title}のうち、ほかの値との組み合わせでしか決まらない"
+                            "もの({sites})を出発の値に戻して固定しました(行列が特異で、標準"
+                            "不確かさは小さく出ますが、値はこのデータから決まっていません)",
+                            phase=pname,
+                            title=title,
+                            sites=sep.join(sites[:6]),
+                        )
+                    )
             if bad_u:
                 found.lines.append(
                     tr(
@@ -2464,6 +2537,7 @@ def standard_recipe(
     r = Recipe("標準")
     r.report_reach = True
     r.fill_missing_adp = True
+    r.fill_missing_adp_phase = phase
     if kalpha2 == "yes":
         r.add("Kα2 ありにする", [], 1, kind="kalpha2_on")
     elif kalpha2 == "no":

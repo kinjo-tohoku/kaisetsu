@@ -292,40 +292,68 @@ def restraint_report(project: Project) -> RestraintReport:
 
 # ---------------------------------------------------------------- 候補を探す
 def _images(
-    structure: Structure, center: FloatArray, label: str, max_distance: float
+    structure: Structure,
+    center: FloatArray,
+    label: str,
+    max_distance: float,
+    cache: dict[object, FloatArray] | None = None,
 ) -> list[tuple[float, AtomRef]]:
-    """center から max_distance 以内にある、サイト label の像(距離の近い順)。"""
+    """center から max_distance 以内にある、サイト label の像(距離の近い順)。
+
+    cache は、同じ構造について続けて呼ぶときに渡す空の辞書(並進の表と、サイトごとの対称操作の
+    像を覚えておく)。全部の対称操作をまとめて計算する。操作ごと・呼び出しごとに作り直すと、サイトと
+    操作の多い構造で遅い(サイト 58 個・操作 192 個で、短い結合を探すのに 13.5 秒 → 1.8 秒)。
+    """
     lat = structure.lattice
     g = lat.metric_tensor
-    site = structure.site(label)
+    if cache is None:
+        cache = {}
     shortest = min(lat.a, lat.b, lat.c)
     reach = min(math.ceil(max_distance / shortest) + 1, 4)
-    shifts = np.array(
-        [
-            (i, j, k)
-            for i in range(-reach, reach + 1)
-            for j in range(-reach, reach + 1)
-            for k in range(-reach, reach + 1)
-        ],
-        dtype=np.float64,
-    )
+    shifts = cache.get(("shifts", reach))
+    if shifts is None:
+        shifts = np.array(
+            [
+                (i, j, k)
+                for i in range(-reach, reach + 1)
+                for j in range(-reach, reach + 1)
+                for k in range(-reach, reach + 1)
+            ],
+            dtype=np.float64,
+        )
+        cache[("shifts", reach)] = shifts
+    base = cache.get(("site", label))
+    if base is None:
+        rot = cache.get("rot")
+        trans = cache.get("trans")
+        if rot is None or trans is None:
+            ops = structure.spacegroup.operations
+            rot = cache["rot"] = np.array([op.rot for op in ops], dtype=np.float64)
+            trans = cache["trans"] = np.array([op.trans for op in ops], dtype=np.float64)
+        base = rot @ np.asarray(structure.site(label).position, dtype=np.float64) + trans
+        cache[("site", label)] = base
     found: list[tuple[float, AtomRef]] = []
     seen: list[FloatArray] = []
-    for n, op in enumerate(structure.spacegroup.operations):
-        base = np.asarray(op.apply(site.position), dtype=np.float64)
-        # 単位胞の中に寄せてから並進を振る(並進の番号を小さく保つ)
-        wrap = np.floor(base - center + 0.5)
-        pos = base - wrap + shifts
-        d = pos - center
-        dist = np.sqrt(np.maximum(np.einsum("ij,jk,ik->i", d, g, d), 0.0))
-        for k in np.nonzero(dist <= max_distance)[0]:
-            p = pos[k]
-            # 特殊位置では別の操作が同じ像を作る。同じ場所は 1 回だけ
-            if any(float((p - q) @ g @ (p - q)) < SAME_ATOM**2 for q in seen):
-                continue
-            seen.append(p)
-            cell = tuple(round(float(v)) for v in (shifts[k] - wrap))
-            found.append((float(dist[k]), AtomRef(label, n, (cell[0], cell[1], cell[2]))))
+    # 単位胞の中に寄せてから並進を振る(並進の番号を小さく保つ)
+    wrap = np.floor(base - center + 0.5)
+    pos = (base - wrap)[:, None, :] + shifts[None, :, :]
+    d = pos - center
+    # 速い式でおおまかに絞り、残った候補だけを元の式で計算する(丸めの違いで、同じ長さの像の
+    # 並びや、境目の採否が変わらないように)
+    rough = np.einsum("nsi,nsi->ns", d @ g, d)
+    hits = np.nonzero(rough <= (max_distance + 1.0e-6) ** 2)
+    near = d[hits]
+    exact = np.sqrt(np.maximum(np.einsum("ij,jk,ik->i", near, g, near), 0.0))
+    for n, k, dist_nk in zip(*hits, exact, strict=True):
+        if dist_nk > max_distance:
+            continue
+        p = pos[n, k]
+        # 特殊位置では別の操作が同じ像を作る。同じ場所は 1 回だけ
+        if any(float((p - q) @ g @ (p - q)) < SAME_ATOM**2 for q in seen):
+            continue
+        seen.append(p)
+        cell = tuple(round(float(v)) for v in (shifts[k] - wrap[n]))
+        found.append((float(dist_nk), AtomRef(label, int(n), (cell[0], cell[1], cell[2]))))
     return sorted(found, key=lambda t: t[0])
 
 
@@ -340,12 +368,13 @@ def find_distances(
         両方が出る(どちらを中心にしても選べるように)。
     """
     out: list[tuple[AtomRef, AtomRef, float, int]] = []
+    cache: dict[object, FloatArray] = {}
     for site in structure.sites:
         center = np.asarray(site.position, dtype=np.float64)
         origin = AtomRef(site.label)
         for other in structure.sites:
             groups: list[tuple[float, AtomRef, int]] = []
-            for dist, ref in _images(structure, center, other.label, max_distance):
+            for dist, ref in _images(structure, center, other.label, max_distance, cache):
                 if dist < SAME_ATOM:
                     continue  # 自分自身
                 for k, (d0, ref0, count) in enumerate(groups):
@@ -376,12 +405,13 @@ def find_angles(
     """
     out: list[tuple[AtomRef, AtomRef, AtomRef, float]] = []
     g = structure.lattice.metric_tensor
+    cache: dict[object, FloatArray] = {}
     for site in structure.sites:
         center = np.asarray(site.position, dtype=np.float64)
         vertex = AtomRef(site.label)
         near: list[tuple[AtomRef, FloatArray, float]] = []
         for other in structure.sites:
-            for dist, ref in _images(structure, center, other.label, max_distance):
+            for dist, ref in _images(structure, center, other.label, max_distance, cache):
                 if dist >= SAME_ATOM:
                     near.append((ref, ref.position(structure) - center, dist))
         seen: list[tuple[str, str, float]] = []

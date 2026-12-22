@@ -217,3 +217,20 @@ def test_pdf_recipe_refines_every_phase_scale_when_one_phase_is_the_target() -> 
     assert proj.rfactors()["g0"].rwp < 0.10
     # 対象でない相の構造は動かさない
     assert not ps["Pt:cell:a"].vary and ps["Ni:cell:a"].vary
+
+
+def test_rfactors_are_recalculated_after_the_fit_range_is_widened() -> None:
+    """精密化や計算のあとでフィット範囲を広げても、R 因子が NaN にならない。
+
+    計算はフィット範囲の少し先までで、その先は NaN にしてある。前の結果を使い回して、広げた
+    範囲の NaN がそのまま R 因子に入っていた。
+    """
+    r = np.arange(0.02, 30.0, 0.02)
+    truth = calculate_pdf(r, [PDFPhase(_fcc("Ni", 3.524, "Ni"))], "xray", qmax=25.0)
+    proj = Project()
+    proj.add_phase(_fcc("Ni", 3.524, "Ni"), name="Ni")
+    g = proj.add_pdf(PDFData(r, truth.g_calc, name="x"), "xray", qmax=25.0, r_max=10.0)
+    assert np.isfinite(proj.rfactors()["g0"].rwp)
+    g.r_max = 10.0 + PDF_CALC_MARGIN + 6.0  # 計算済みの範囲の先まで
+    assert np.isfinite(proj.rfactors()["g0"].rwp)
+    assert not [n for n in proj.diagnostics() if "nan" in n.lower()]

@@ -2194,6 +2194,18 @@ class Project:
         g.result = res
         return res
 
+    def _pdf_result(self, dataset: int) -> PDFResult:
+        """PDF の計算結果(前の結果がフィット範囲を覆っていれば、それを使う)。
+
+        計算はフィット範囲の少し先までで、その先は NaN にしてある。前の結果のあとでフィット範囲を
+        広げると(スクリプトで `r_max` を変えたとき)、広げた分が NaN のまま R 因子に入っていた。
+        """
+        g = self.pdf_datasets[dataset]
+        res = g.result
+        if res is None or not bool(np.all(np.isfinite(res.g_calc[g.mask()]))):
+            res = self.calculate_pdf(dataset)
+        return res
+
     #: 真なら精密化でピーク幅(Γ_G², Γ_L, TOF σ²)が負にならないよう罰則で拘束する
     #: (`kaisetsu.refine.width_check`)。既定は偽: GSAS-II と同じく負の範囲はその成分を 0 と
     #: して計算し、diagnostics で知らせる。拘束すると Rwp が悪くなることがある(PbSO4 で 9.9→14%)
@@ -2700,7 +2712,7 @@ class Project:
             all_w.append(h.data.weight[m] * h.weight_factor)
             all_b.append(res.y_background[m])
         for i, g in enumerate(self.pdf_datasets):
-            pres = g.result if g.result is not None else self.calculate_pdf(i)
+            pres = self._pdf_result(i)
             m = g.mask()
             out[f"g{i}"] = powder_rfactors(g.data.g[m], pres.g_calc[m], g.data.weight[m], n_par)
             all_o.append(g.data.g[m])
@@ -2865,7 +2877,7 @@ class Project:
             return notes
         rf = self.rfactors()
         for i, g in enumerate(self.pdf_datasets):
-            pres = g.result if g.result is not None else self.calculate_pdf(i)
+            pres = self._pdf_result(i)
             for (pname, pp), pl in zip(g.phases.items(), pres.pairs, strict=False):
                 near = pl.distance[pl.distance > 0.5]
                 if pp.delta2 <= 0.0 or near.size == 0:

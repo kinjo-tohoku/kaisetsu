@@ -512,6 +512,8 @@ T: dict[str, str] = {
     "格子定数: 決まりました(標準不確かさは長さの {percent:.2g}% 以内)": "Lattice parameters: determined (standard uncertainties within {percent:.2g}% of the lengths)",
     "相 {name}": "Phase {name}",
     "格子定数: 動かしていません": "Lattice parameters: not refined",
+    "相 {phase} の{title}のうち、ほかの値との組み合わせでしか決まらないもの({sites})を出発の値に戻して固定しました(行列が特異で、標準不確かさは小さく出ますが、値はこのデータから決まっていません)": "Phase {phase}, {title}: values determined only in combination with other values ({sites}) were reset to their starting values and fixed (the matrix is singular; the standard uncertainties come out small, but these data do not determine the values)",
+    "戻したあとの精密化でパラメータが発散したので、戻して固定した値のまま進めます。{error}": "The refinement after the reset diverged, so the procedure continues with the values reset and fixed. {error}",
     "動かし直しても決まらないので、固定のままにします": "Still not determined when refined again, so they stay fixed",
     "動かし直した値が点検を通ったので、動かしたままにします({n} 個)": "The values refined again passed the check, so they stay refined ({n})",
     "格子定数: 動かしていますが決まっていません": "Lattice parameters: refined but not determined",
