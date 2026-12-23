@@ -16,7 +16,7 @@ from xml.etree import ElementTree
 import numpy as np
 
 from kaisetsu.i18n import tr
-from kaisetsu.pattern.histogram import PowderData
+from kaisetsu.pattern.histogram import PowderData, poisson_weights
 
 _NUM_LINE = re.compile(r"^\s*[-+]?\d")
 #: .ras のスキャンの始まり(1 ファイルに複数あることがある)
@@ -29,9 +29,8 @@ def _powder(x: list[float], y: list[float], name: str, meta: dict[str, object]) 
     xa = np.asarray(x, dtype=float)
     ya = np.asarray(y, dtype=float)
     order = np.argsort(xa, kind="stable")
-    with np.errstate(divide="ignore"):
-        w = np.where(ya > 0, 1.0 / np.maximum(ya, 1e-300), 0.0)
-    return PowderData(xa[order], ya[order], w[order], name=name, metadata=meta)
+    # 重みは角度の順に並べてから作る(0 カウントの点を入れるかどうかは両隣の点で決まる)
+    return PowderData(xa[order], ya[order], poisson_weights(ya[order]), name=name, metadata=meta)
 
 
 # ----------------------------------------------------------------------

@@ -133,9 +133,8 @@ def improvement_shares(before: Project, after: Project) -> list[Focus]:
             continue
         rb = hb.result if hb.result is not None else before.calculate(i)
         ra = ha.result if ha.result is not None else after.calculate(i)
-        assert ha.data.weight is not None
         m = ha.mask()
-        w = np.where(m, np.maximum(ha.data.weight * ha.weight_factor, 0.0), 0.0)
+        w = np.where(m, np.maximum(ha.fit_weights() * ha.weight_factor, 0.0), 0.0)
         y = ha.data.y
         d = w * ((y - rb.y_calc) ** 2 - (y - ra.y_calc) ** 2)
         owner, groups = reflection_groups(after, i)

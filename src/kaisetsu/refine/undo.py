@@ -54,6 +54,9 @@ class UndoState:
     #: 出なくなっていた
     esds: dict[str, float | None] = field(default_factory=dict)
     last_fit: FitResult | None = None
+    #: ヒストグラムごとの、重みを計算値から作るかどうか(`HistogramEntry.model_weights`)。
+    #: 戻さないと、標準の手順の前に戻したあとの R 因子が、手順が入れた重みのままになる
+    model_weights: tuple[bool, ...] = ()
 
     @classmethod
     def capture(cls, project: Project) -> UndoState:
@@ -76,6 +79,7 @@ class UndoState:
             undetermined=dict(project.undetermined),
             esds={p.name: p.esd for p in project.params},
             last_fit=project.last_fit,
+            model_weights=tuple(h.model_weights for h in project.histograms),
         )
 
     def restore(self, project: Project) -> list[str]:
@@ -92,6 +96,10 @@ class UndoState:
                 rebuild = True
         if rebuild:
             project.build_parameters()
+        for h, flag in zip(project.histograms, self.model_weights, strict=False):
+            if h.model_weights != flag:
+                h.model_weights = flag
+                h.frozen_weight = None
         params = project.params
         # 拘束は値より先に戻す(`Project.restore` は拘束されていない量の値だけを戻すので、
         # 拘束を外してからでないと、従属にされていたサイトの個別の値が戻らない)

@@ -99,8 +99,9 @@ def _residual_stats(project: Project) -> tuple[float, int, float]:
     for i, h in enumerate(project.histograms):
         res = h.result if h.result is not None else project.calculate(i)
         m = h.mask()
-        assert h.data.weight is not None
-        w = np.maximum(h.data.weight[m] * h.weight_factor, 0.0)
+        # 最小二乗と同じ重み(重みを計算値から作るヒストグラムでは、固定してある重み。前後の
+        # 残差を比べるので、計算パターンごとに作り直した重みは使わない)
+        w = np.maximum(h.fit_weights()[m] * h.weight_factor, 0.0)
         r = np.sqrt(w) * (h.data.y[m] - res.y_calc[m])
         s = float(np.sum(r * r))
         ssq += s

@@ -12,6 +12,50 @@ from kaisetsu.i18n import tr
 FloatArray = npt.NDArray[np.float64]
 BoolArray = npt.NDArray[np.bool_]
 
+#: 0 カウントの点を「本当に 0 個数えた点」とみなす条件: 両隣の正の値(片側 3 個まで)の中央値が
+#: この値より小さい。平均 5 カウントの所で 0 が出る確率は 0.7% なので、まわりがそれより高いのに
+#: 0 の点は、測っていない点(検出器の継ぎ目、範囲の外を 0 で埋めたもの)として今までどおり外す
+ZERO_COUNT_NEIGHBOUR_MAX = 5.0
+#: 0 カウントの点の分散(カウントの 2 乗)。重みは 1/max(y, 1)(TOPAS の既定と同じ)
+ZERO_COUNT_VARIANCE = 1.0
+
+
+def is_count_data(y: npt.ArrayLike) -> bool:
+    """強度が 0 以上の整数だけか(規格化や割り算をしていない、数えたままの値)。"""
+    v = np.asarray(y, dtype=np.float64).ravel()
+    v = v[np.isfinite(v)]
+    return bool(len(v) and np.all(v >= 0.0) and np.all(v == np.rint(v)) and np.any(v > 0.0))
+
+
+def poisson_weights(y: npt.ArrayLike) -> FloatArray:
+    """σ の無い強度から、計数統計の重み 1/σ² を作る。
+
+    正の強度は 1/y。0 以下の点は重み 0(フィットにも R 因子にも使わない)。ただし強度が数えたままの
+    整数で、まわりも数カウントしかない所の 0 は、測った結果の 0 なので、分散 1 の点として入れる。
+    0 の点を全部外すと、残るのは 1 カウント以上の点だけになり、背景が実際より高く見積もられる
+    (平均 0.3 カウントの背景で、0 を外した残りの平均は 1.2)。弱い高角の反射がそのぶん弱く見え、
+    変位パラメータが大きい側に偏る(Rowles の最大 100 カウントのデータで、U_iso が基準の 3〜5 倍。
+    docs/validation/rowles_qpa.md 8 節)。
+
+    0 を入れる条件を「まわりも数カウント」に限るのは、十分なカウントのあるデータで 0 が並んで
+    いるのは測っていない点だから(`ZERO_COUNT_NEIGHBOUR_MAX`)。
+    """
+    v = np.asarray(y, dtype=np.float64).ravel()
+    with np.errstate(divide="ignore", invalid="ignore"):
+        w = np.where(v > 0, 1.0 / np.maximum(v, 1e-300), 0.0)
+    zero = np.flatnonzero(v == 0.0)
+    positive = np.flatnonzero(v > 0)
+    if not len(zero) or not len(positive) or not is_count_data(v):
+        return np.asarray(w, dtype=np.float64)
+    # 0 の点ごとに、左右の正の値を 3 個ずつ(端では有るだけ)取って中央値を見る
+    at = np.searchsorted(positive, zero)
+    pick = at[:, None] + np.arange(-3, 3)[None, :]
+    valid = (pick >= 0) & (pick < len(positive))
+    near = np.where(valid, v[positive[np.clip(pick, 0, len(positive) - 1)]], np.nan)
+    counted = np.nanmedian(near, axis=1) < ZERO_COUNT_NEIGHBOUR_MAX
+    w[zero[counted]] = 1.0 / ZERO_COUNT_VARIANCE
+    return np.asarray(w, dtype=np.float64)
+
 
 @dataclass
 class PowderData:
@@ -20,7 +64,7 @@ class PowderData:
     Attributes:
         x: 2θ [deg](昇順)
         y: 強度(カウント)
-        weight: 最小二乗の重み 1/σ^2。σ 不明なら Poisson 統計 (1/y) を仮定する。
+        weight: 最小二乗の重み 1/σ^2。σ 不明なら計数統計(`poisson_weights`)を仮定する。
         name: 表示名
         metadata: 読み込み元の情報
     """
@@ -44,9 +88,7 @@ class PowderData:
         if np.any(np.diff(self.x) <= 0):
             raise ValueError(tr("x(2θ)は単調増加でなければなりません"))
         if self.weight is None:
-            with np.errstate(divide="ignore", invalid="ignore"):
-                w = np.where(self.y > 0, 1.0 / np.maximum(self.y, 1e-300), 0.0)
-            self.weight = np.asarray(w, dtype=np.float64)
+            self.weight = poisson_weights(self.y)
         else:
             self.weight = np.asarray(self.weight, dtype=np.float64).ravel()
             if self.weight.shape != self.x.shape:

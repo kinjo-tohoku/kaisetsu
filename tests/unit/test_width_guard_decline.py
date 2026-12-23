@@ -76,3 +76,38 @@ def test_guard_still_fixes_when_it_costs_nothing(data_dir: Path) -> None:
     assert not any("固定せずに進めます" in m for m in q.log), q.log
     assert not [v for v in width_violations(q) if v.kind == "lorentz"]
     assert q.params["h0:inst:x"].value == 0.0 and not q.params["h0:inst:x"].is_free
+
+
+def _lorentzian_project(data_dir: Path, y: np.ndarray | None, *, gaussian: bool) -> Project:
+    x = np.linspace(40.0, 140.0, 5001)
+    u, v, w = (0.004, -0.003, 0.002) if gaussian else (0.0, 0.0, 1.0e-6)
+    inst = CWInstrument(Radiation.xray(1.5405929), u=u, v=v, w=w, x=0.05, y=0.05)
+    p = Project()
+    p.add_histogram(
+        PowderData(x, np.ones_like(x) if y is None else y), inst, SampleGeometry(), n_background=2
+    )
+    p.add_phase(Structure.from_cif(str(data_dir / "pdf" / "Ni.cif")), name="Ni")
+    p.build_parameters()
+    return p
+
+
+def test_guard_drops_the_gaussian_component_together_with_fixed_u_and_v(data_dir: Path) -> None:
+    """ガウス成分の要らないデータで W を最小値に固定するときは、固定してある U, V も 0 にする。
+
+    U, V が装置の設定の値(U = 0.004、V = −0.003)のままだと、W を最小値にしても
+    U tan²θ + V tanθ + W が 2θ 41° のあたりで負のままになる。以前はそこで固定を諦め、W が負の
+    まま(全域で 0 に切られる)手順が進んでいた(Rowles の定量データの 208 本のうち 123 本)。
+    """
+    peaks = _lorentzian_project(data_dir, None, gaussian=False).calculate(0).y_calc
+    y = np.random.default_rng(8).poisson(5000.0 * peaks / peaks.max() + 20.0).astype(np.float64)
+    p = _lorentzian_project(data_dir, y, gaussian=True)
+    r = Recipe("試験")
+    r.add("スケール", ["h0:Ni:scale", "h0:bkg:*"], 10)
+    r.add("幅 W", ["h0:inst:w"], 15)
+    r.run(p)
+    assert not any("固定せずに進めます" in m for m in p.log), p.log
+    assert any("も 0 にします" in m for m in p.log), p.log
+    assert p.params["h0:inst:u"].value == 0.0 and p.params["h0:inst:v"].value == 0.0
+    assert not p.params["h0:inst:w"].is_free and p.params["h0:inst:w"].value > 0.0
+    assert not [v for v in width_violations(p) if v.kind == "gauss"]
+    assert p.rfactors()["total"].chi2 < 1.5

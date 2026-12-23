@@ -140,6 +140,14 @@ correlated (|ρ| ≥ 0.95: a narrow 2θ range or few reflections) the two cannot
 parameters drift, so the better single correction is taken (the log gives the reason). In the wizard you can
 also fix the choice under "Peak-position correction" to "zero point only", "sample
 displacement only" or "both" (choose "sample displacement only" if you want to keep a calibrated zero point).
+For data with few counts (intensities that are raw integer counts, with at least one point in ten below
+10 counts), the stage "Weights from the calculated pattern" comes next. The weight of each point in the least
+squares is normally taken from the observed count (1/y). With few counts, the points that happened to count
+low weigh more, the fitted curve comes out about one count too low, weak peaks are underestimated and the
+displacement parameters come out too large. From this stage on, after the peak positions and widths fit, the
+weights are taken from the calculated intensities instead (this matches the counting statistics; the R
+factors are computed with the same weights). Points with zero counts are used as measurements when their
+neighbours have only a few counts. Nothing changes for data with enough counts.
 The next stage, "Try residual bumps as background", looks for broad bumps left in the residual (from a glass
 capillary or an amorphous component), adds Gaussian humps to the background, refines, and adopts them if Rwp
 improves by 0.5 points or more (the log gives the centre and width). If a hump shrinks to 10 times the peak
@@ -182,7 +190,14 @@ standard uncertainty, a negative displacement parameter or a value stuck at its 
 "implausible values", and an atom whose short bonds changed considerably as "bond lengths changed
 considerably". Lattice parameters with a standard uncertainty above 0.1% of the lengths are listed as
 "only roughly determined". A phase whose fraction is
-smaller than twice its standard uncertainty is reported as not shown to be present. When strong
+smaller than three times its standard uncertainty is reported as not shown to be present (this does not
+mean that the phase is absent: a minor phase that is in the sample is reported this way when the counts are
+too few). When a phase fraction has a standard uncertainty above 2 wt%, the phase fractions are called
+"approximate". The same is said for data whose step is larger than the peak width (a point does not
+necessarily fall on the top of a peak), with a note at the top. The standard uncertainties of the lattice
+parameters cover only the counting statistics within the model; they do not include shifts from the zero
+offset, the sample displacement or the choice of peak shape, so differences from literature values will be
+larger. When strong
 reflections do not fit (preferred orientation left in the data, for example) or the fit is poor (χ² above
 9 and Rwp above 15%), a caveat is placed right below the conclusion. The same report is
 included in the Summary and shown in the log panel. Use the values listed as "determined" when you report results.

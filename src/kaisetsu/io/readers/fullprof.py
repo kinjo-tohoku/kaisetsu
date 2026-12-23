@@ -23,7 +23,7 @@ import numpy as np
 
 from kaisetsu.i18n import tr
 from kaisetsu.io.readers.xy import decode_text
-from kaisetsu.pattern.histogram import PowderData
+from kaisetsu.pattern.histogram import PowderData, poisson_weights
 
 _NUM = re.compile(r"^[-+]?(\d+\.?\d*|\.\d+)([eEdD][-+]?\d+)?$")
 _DECIMAL_COMMA_ONLY = re.compile(r"\d,\d")
@@ -165,11 +165,6 @@ def detect_fullprof(head: str) -> str | None:
     return None
 
 
-def _poisson_weights(y: np.ndarray) -> np.ndarray:
-    with np.errstate(divide="ignore"):
-        return np.where(y > 0, 1.0 / np.maximum(y, 1e-300), 0.0)
-
-
 def _collect_free(lines: list[str]) -> list[float]:
     """数値だけの行から強度を集める(数値でない行が来たら終わり)。"""
     vals: list[float] = []
@@ -246,7 +241,7 @@ def read_fullprof(path: str | Path) -> PowderData:
             w = np.where((n_det > 0) & (counts > 0), n_det / np.maximum(counts, 1e-300), 0.0)
     else:
         y = np.array(_collect_free(body_lines), dtype=float)
-        w = _poisson_weights(y)
+        w = poisson_weights(y)
     if n_expected is not None and len(y) > n_expected:
         y, w = y[:n_expected], w[:n_expected]
     if len(y) < 2:

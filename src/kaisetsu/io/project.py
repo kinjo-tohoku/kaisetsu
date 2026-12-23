@@ -345,6 +345,9 @@ def project_to_dict(proj: Project) -> dict[str, Any]:
                 "x_max": h.x_max,
                 "excluded": [list(e) for e in h.excluded],
                 "weight_factor": h.weight_factor,
+                # 重みを計算値から作るか(カウントの少ないデータで標準の手順が入れる)。保存しないと、
+                # 開き直したときに R 因子が観測の重みの値に変わる
+                "model_weights": h.model_weights,
                 "kalpha2_mode": h.kalpha2_mode,
                 # 異常分散 f′ + if″ と散乱因子の上書き(以前は保存されず、複製でも落ちた。
                 # レビュー 2026-12-12 RA-11)
@@ -566,6 +569,7 @@ def project_from_dict(d: dict[str, Any]) -> Project:
             weight_factor=hd.get("weight_factor", 1.0),
             check_units=False,  # 保存されている組み合わせのまま開く
         )
+        h.model_weights = bool(hd.get("model_weights", False))
         h.d_min = hd.get("d_min")
         h.d_min_margin_deg = hd.get("d_min_margin_deg", 2.0)
         for hm in hd.get("humps", []):

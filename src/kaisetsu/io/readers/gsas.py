@@ -25,7 +25,7 @@ from pathlib import Path
 import numpy as np
 
 from kaisetsu.i18n import tr
-from kaisetsu.pattern.histogram import PowderData
+from kaisetsu.pattern.histogram import PowderData, poisson_weights
 
 
 def is_gsas_file(path: Path) -> bool:
@@ -208,6 +208,9 @@ def read_gsas(path: str | Path, bank: int = 1) -> PowderData:
     if len(x) > nchan:
         x, y, w = x[:nchan], y[:nchan], w[:nchan]
     xa, ya, wa = np.array(x), np.array(y), np.array(w)
+    if fmt == "FXY" and not is_tof:
+        # σ の無い定波長のデータ。0 カウントの点の扱いをほかの形式とそろえる
+        wa = poisson_weights(ya)
     if is_tof and len(xa) > 1:
         # GSAS 形式の TOF データは x がビンの左端で、強度はビンあたりの計数。
         # ビン幅が変わる(SLOG 等)とプロファイル(μs あたりで規格化)と合わないので、

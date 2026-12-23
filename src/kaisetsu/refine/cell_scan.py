@@ -197,8 +197,7 @@ def analytic_rwp(project: Project, frozen: _Frozen | None = None) -> float:
     den = 0.0
     for i, h in enumerate(project.histograms):
         m = h.mask()
-        assert h.data.weight is not None
-        w = h.data.weight[m] * h.weight_factor
+        w = h.fit_weights()[m] * h.weight_factor
         yo = h.data.y[m]
         if frozen is not None:
             bk = frozen.background[i][m]

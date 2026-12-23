@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from kaisetsu.i18n import tr
-from kaisetsu.pattern.histogram import PowderData
+from kaisetsu.pattern.histogram import PowderData, poisson_weights
 
 _SPLIT = re.compile(r"[\s,;]+")
 _SPLIT_NO_COMMA = re.compile(r"[\s;]+")
@@ -169,9 +169,7 @@ def parse_header_counts(text: str, name: str, path: str = "") -> PowderData | No
         meta["ratio2"] = 0.5
     y = np.asarray(counts, dtype=np.float64)
     x = start + step * np.arange(len(y), dtype=np.float64)
-    with np.errstate(divide="ignore"):
-        w = np.where(y > 0, 1.0 / np.maximum(y, 1e-300), 0.0)
-    return PowderData(x, y, w, name=name, metadata=meta)
+    return PowderData(x, y, poisson_weights(y), name=name, metadata=meta)
 
 
 def _leading_numbers(tokens: list[str]) -> int:
@@ -422,18 +420,20 @@ def parse_xy_text(text: str, name: str, path: str = "") -> PowderData:
     e = np.array(es)
     good_e = np.isfinite(e) & (e > 0)
     has_sigma = bool(np.any(good_e))
-    with np.errstate(divide="ignore"):
-        poisson = np.where(y > 0, 1.0 / np.maximum(y, 1e-300), 0.0)
+    order = np.argsort(x, kind="stable")
+    x, y, e, good_e = x[order], y[order], e[order], good_e[order]
     if np.any(good_e):
         # σ が読めない点(nan、空欄)だけ計数統計にする。以前は 1 点でも nan があると σ 列ごと
-        # 捨てていた(レビュー 2026-12-12 IO-7)。σ ≤ 0 は今までどおり重み 0(除外した点の印)
+        # 捨てていた(レビュー 2026-12-12 IO-7)。σ ≤ 0 は今までどおり重み 0(除外した点の印)。
+        # σ の列があるファイルでは、0 カウントの点は入れない(σ が計数統計とは限らない)
+        with np.errstate(divide="ignore"):
+            poisson = np.where(y > 0, 1.0 / np.maximum(y, 1e-300), 0.0)
         w = np.where(
             np.isfinite(e), np.where(good_e, 1.0 / np.where(good_e, e, 1.0) ** 2, 0.0), poisson
         )
     else:
-        w = poisson
-    order = np.argsort(x, kind="stable")
-    x, y, w = x[order], y[order], w[order]
+        # 角度の順に並べてから作る(0 カウントの点を入れるかどうかは両隣の点で決まる)
+        w = poisson_weights(y)
     if np.any(np.diff(x) == 0.0):
         # 同じ 2θ が重複している(複数の走査を継いだファイルなど)→ 1 点にまとめ、分散は 1/Σw。
         # ファイルに σ があれば y は重み付き平均(以前は単純平均で、σ の大きい点・重み 0 の点も

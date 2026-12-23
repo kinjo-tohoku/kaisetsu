@@ -151,8 +151,7 @@ def project_jacobian(
     pdf_masks = [g.mask() for g in pdfs]
     sw_h = []
     for h, m in zip(hists, masks, strict=True):
-        assert h.data.weight is not None
-        sw_h.append(np.sqrt(h.data.weight[m] * h.weight_factor))
+        sw_h.append(np.sqrt(h.fit_weights()[m] * h.weight_factor))
     sw_g = [
         np.sqrt(g.data.weight[m] * g.weight_factor) for g, m in zip(pdfs, pdf_masks, strict=True)
     ]

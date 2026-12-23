@@ -270,6 +270,12 @@ class Recipe:
         self.messages = []
         self._hump_adopted = False
         self._scan_start = {}
+        if any(s.kind == "count_weights" for s in self.steps):
+            # 重みを計算値から作るのは、モデルがおおよそ合ってから(`_count_weights`)。前の実行で
+            # 入れてあっても、始めの段階は観測のカウントからの重みで合わせる
+            for h in project.histograms:
+                h.model_weights = False
+                h.frozen_weight = None
         if self.fill_missing_adp:
             self._fill_missing_adp(project)
         self._run_start = project.snapshot()
@@ -310,8 +316,10 @@ class Recipe:
                 "position_trial",
                 "asymmetry_trial",
                 "structure_check",
+                "count_weights",
             ):
                 trial_fn = {
+                    "count_weights": self._count_weights,
                     "kalpha2_trial": self._kalpha2_trial,
                     "hump_trial": self._hump_trial,
                     "hump_retry": self._hump_trial,
@@ -571,6 +579,11 @@ class Recipe:
                         floor = min(G2_REF, _gauss_floor(project, v.hist))
                         w0 = snapshot.get(cands[0], 0.0)
                         floors[cands[0]] = w0 if 0.0 < w0 < floor else floor
+                        # U, V が固定のまま残っていると、W を最小値にしても負の範囲が消えないことが
+                        # ある(U tan²θ + V tanθ の最小は −V²/4U。Cu Kα のプリセットの U = 0.004、
+                        # V = −0.003 で −0.00056 deg²、W の最小値 0.0001 より大きい)。ガウス成分が
+                        # 要らないデータなので、そのときは U, V も 0 にして、全域で最小の幅にする
+                        floors.update(_gaussless_uv(project, v.hist, floors[cands[0]], is_free))
                 elif v.kind == "tof_sigma2":
                     cands = [f"h{v.hist}:inst:sig0", f"h{v.hist}:inst:sig2"]
                     if not any(is_free(n) for n in cands):
@@ -604,15 +617,19 @@ class Recipe:
                 if name not in self._guard_fixed:
                     self._guard_fixed.append(name)
             what = ", ".join(f"{n} = {project.params[n].value:g}" for n in fixed)
-            self._log(
-                project,
-                step,
-                tr(
-                    "ピーク幅(ガウス Γ_G²、ローレンツ Γ_L、TOF の σ²)がデータの一部で負になったので"
-                    " {params} を固定してやり直します",
-                    params=what,
-                ),
+            text = tr(
+                "ピーク幅(ガウス Γ_G²、ローレンツ Γ_L、TOF の σ²)がデータの一部で負になったので"
+                " {params} を固定してやり直します",
+                params=what,
             )
+            zeroed = [n for n in floors if n not in fixed and n.endswith((":inst:u", ":inst:v"))]
+            if zeroed and any(n.endswith(":inst:w") for n in fixed):
+                text = tr(
+                    "{text}。ガウス成分が要らないデータなので、固定してある {names} も 0 にします",
+                    text=text,
+                    names=", ".join(zeroed),
+                )
+            self._log(project, step, text)
             if not project.params.free():
                 # 幅だけを動かす段階で最後の 1 つを固定した(ユーザー定義の手順など)。精密化する
                 # ものが無いので、固定した値のまま終える(以前は ValueError で落ちた)。値を戻した
@@ -745,6 +762,7 @@ class Recipe:
             return None
         state = _ModelState.capture(project)
         guard_fixed = list(self._guard_fixed)
+        guard_declined = self._guard_declined
         rwp0 = project.rfactors()["total"].rwp
         res: FitResult | None = None
         rwp1 = float("inf")
@@ -813,6 +831,7 @@ class Recipe:
             # 中止など。Kα2 を外したままにしない
             state.restore(project)
             self._guard_fixed = guard_fixed
+            self._guard_declined = guard_declined
             raise
         if res is not None and rwp0 - rwp1 >= KALPHA2_GAIN:
             again = [n for n in released if project.params[n].is_free]
@@ -833,6 +852,9 @@ class Recipe:
             return res
         state.restore(project)
         self._guard_fixed = guard_fixed
+        # 採らなかった試行の中で番人が固定をやめていても、元のモデルには持ち越さない(持ち越すと、
+        # このあとの途中の段階で幅の点検が飛ばされる)
+        self._guard_declined = guard_declined
         self._log(
             project,
             step,
@@ -844,6 +866,68 @@ class Recipe:
             ),
         )
         return None
+
+    def _count_weights(
+        self,
+        project: Project,
+        step: Step,
+        iteration_progress: Callable[[int, float], None] | None,
+    ) -> FitResult | None:
+        """カウントの少ない計数データで、ここから先の重みを計算値から作る。
+
+        観測のカウントから作る重み(1/y_obs)は、たまたま少なく数えた点ほど重いので、合わせた
+        曲線が平均より約 1 カウント低くなる。数カウントの背景の上の弱い反射(高角)ほど強度が
+        減り、変位パラメータが大きい側に偏る。標準不確かさは小さいままなので、構造の点検でも
+        見つからない(Rowles の最大 100 カウント・刻み 0.01° のデータ: U_iso が基準の 2〜4 倍。
+        重みを計算値から作ると標準不確かさの 2 倍以内に戻る。docs/validation/rowles_qpa.md 8 節)。
+
+        重みを計算値から作って精密化のたびに作り直す形は、収束した所で Poisson 分布の最尤推定と
+        同じになる(`HistogramEntry.weights_from_model`)。ただし計算値が観測から大きく外れている
+        うち(ピークの位置や幅が合う前)は、計算に無いピークの点が重くなって背景やスケールが
+        引きずられるので、格子定数・幅・ピーク位置の補正が合ってから切り替える。十分なカウントの
+        あるデータでは差が出ないうえ、モデルに無い相のピークに引きずられにくい観測からの重みの
+        ほうが安全なので、切り替えない(`HistogramEntry.low_count_share`)。
+        """
+        from kaisetsu.refine.project import LOW_COUNT_LEVEL, LOW_COUNT_SHARE
+
+        targets = {
+            q.name.split(":")[0]
+            for pat in step.patterns
+            for q in project.params.select(pat)
+            if _is_low_count_scale(project, q)
+        }
+        chosen: list[tuple[str, float]] = []
+        for i, h in enumerate(project.histograms):
+            share = h.low_count_share()
+            if f"h{i}" in targets and share is not None and share >= LOW_COUNT_SHARE:
+                chosen.append((h.name, share))
+                h.model_weights = True
+        if not chosen:
+            return None
+        project.freeze_model_weights()
+        for name, share in chosen:
+            self._log(
+                project,
+                step,
+                tr(
+                    "{name}: {level:g} カウントより少ない点が {percent:.0f}% あります。ここからは、"
+                    "点ごとの重みを観測のカウントでなく計算値から作ります(観測のカウントから作る"
+                    "重みのままだと、弱いピークの強度を小さく見積もり、変位パラメータが大きい側に"
+                    "偏ります)。R 因子もこの重みで計算するので、ここで値が変わります",
+                    name=name,
+                    level=LOW_COUNT_LEVEL,
+                    percent=100 * share,
+                ),
+            )
+        if not project.params.free():
+            return None
+        res = project.refine(
+            max_cycles=step.max_cycles,
+            progress=iteration_progress,
+            le_bail_cycles=3 if _has_le_bail(project) else 0,
+        )
+        self._log(project, step, str(project.rfactors()["total"]))
+        return res
 
     def _kalpha2_set(self, project: Project, step: Step) -> None:
         """利用者の答え(Kα2 がある / ない)のとおりに放射線のモデルを決める。試行はしない。
@@ -948,6 +1032,10 @@ class Recipe:
 
         state = _ModelState.capture(project)
         guard_fixed = list(self._guard_fixed)
+        guard_declined = self._guard_declined
+        # 前後の残差を同じ重みで比べる(重みを計算値から作るヒストグラムでは、試行の精密化が
+        # 始めに作る重みと同じものを、試行の前の集計にも使う)
+        project.freeze_model_weights()
         before = assess(project)
         start = {n: project.params[n].value for n in names}
         res: FitResult | None = None
@@ -973,10 +1061,12 @@ class Recipe:
             # 中止など。試しに動かした SH/L を残さない
             state.restore(project)
             self._guard_fixed = guard_fixed
+            self._guard_declined = guard_declined
             raise
         if res is None or after is None:
             state.restore(project)
             self._guard_fixed = guard_fixed
+            self._guard_declined = guard_declined
             return None
         new = {
             k
@@ -1025,6 +1115,7 @@ class Recipe:
             )
         state.restore(project)
         self._guard_fixed = guard_fixed
+        self._guard_declined = guard_declined
         self._log(project, step, text)
         return None
 
@@ -1847,6 +1938,34 @@ def _gauss_floor(project: Project, hist: int) -> float:
     return (2.0 * max(step, 1e-6)) ** 2
 
 
+def _gaussless_uv(
+    project: Project, hist: int, w: float, is_free: Callable[[str], bool]
+) -> dict[str, float]:
+    """W を値 w に固定したとき、固定されている U, V のままではガウス幅が負になるなら、U, V を 0 に
+    する(名前 → 0.0 を返す。負にならなければ空)。
+
+    動いている U, V、対称性や拘束で決まる U, V には触らない(動いているものは番人が先に固定する)。
+    """
+    h = project.histograms[hist]
+    names = [f"h{hist}:inst:{k}" for k in ("u", "v")]
+    fixed = [
+        n
+        for n in names
+        if n in project.params
+        and not is_free(n)
+        and not project.params[n].locked
+        and project.params[n].tie is None
+    ]
+    m = h.mask()
+    if not fixed or len(fixed) < len([n for n in names if n in project.params]) or not m.any():
+        return {}
+    u, v = (project.params[n].value for n in names)
+    t = np.tan(np.radians(0.5 * h.data.x[m]))
+    if float(np.min(u * t * t + v * t)) + w >= 0.0:
+        return {}
+    return dict.fromkeys(fixed, 0.0)
+
+
 def _smooth3(y: FloatArray) -> FloatArray:
     """3 点の移動平均(雑音で半値の位置を早く見つけてしまわないように)。"""
     if len(y) < 3:
@@ -2102,6 +2221,17 @@ def _is_synchrotron(project: Project, p: Parameter) -> bool:
         return False
     rad = h.instrument.radiation
     return rad.is_xray and rad.wavelength < SYNCHROTRON_WAVELENGTH_MAX
+
+
+def _is_low_count_scale(project: Project, p: Parameter) -> bool:
+    """カウントの少ない計数データのヒストグラムのスケール因子か(`Recipe._count_weights` の対象)。"""
+    from kaisetsu.refine.project import LOW_COUNT_SHARE
+
+    h = _hist_of(project, p)
+    if h is None or not p.name.endswith(":scale"):
+        return False
+    share = h.low_count_share()
+    return share is not None and share >= LOW_COUNT_SHARE
 
 
 def _is_asymmetry_trial_target(project: Project, p: Parameter) -> bool:
@@ -2670,6 +2800,16 @@ def standard_recipe(
         r.add(
             "ピーク位置の補正を選ぶ", [f"{phase}:cell:*", *pos_patterns], 10, kind="position_trial"
         )
+    # カウントの少ない計数データがあるときだけ: ピークの位置と幅が合ったここから先は、重みを
+    # 計算値から作る(対象が無ければ段階ごと無い)
+    r.add(
+        "重みを計算値から作る",
+        [f"{hist}:{phase}:scale"],
+        10,
+        kind="count_weights",
+        filter=_is_low_count_scale,
+        optional=True,
+    )
     if humps:
         r.add("残差のこぶを背景に試す", [], 10, kind="hump_trial")
     if asymmetry:

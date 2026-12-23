@@ -489,9 +489,9 @@ def _pattern_block(project: Project, hist: int, ids: dict[str, str]) -> list[str
     q = gemmi.cif.quote
     x = np.asarray(h.data.x, dtype=np.float64)
     y = np.asarray(h.data.y, dtype=np.float64)
-    assert h.data.weight is not None
     mask = h.mask()
-    w = np.where(mask, np.maximum(np.asarray(h.data.weight, dtype=np.float64), 0.0), 0.0)
+    # R 因子と同じ重み(重みを計算値から作るヒストグラムでは、この計算パターンからの重み)
+    w = np.where(mask, np.maximum(np.asarray(h.report_weights(res), dtype=np.float64), 0.0), 0.0)
     unit = "us" if h.is_tof else "deg"
     excluded = (
         "; ".join(f"{lo:.4f} to {hi:.4f} {unit}" for lo, hi in h.excluded) if h.excluded else "none"

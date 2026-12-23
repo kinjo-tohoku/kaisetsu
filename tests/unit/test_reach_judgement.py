@@ -544,3 +544,33 @@ def test_missing_displacement_parameters_are_filled_only_in_the_chosen_phase() -
     for name in names:
         expected = STRUCTURE_CHECK_U_DEFAULT if name.startswith("L:") else 0.0
         assert proj.params[name].value == pytest.approx(expected), name
+
+
+def test_reach_report_calls_fractions_with_large_uncertainty_approximate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """標準不確かさの大きい割合は「おおよその値」と言い、先頭の結論もそれに合わせる。
+
+    以前は、相が 2 つ以上あれば先頭の結論がいつも「相の割合」まで決まったと言っていた
+    (76.5 ± 9.4 wt%、秤量値 94.8 wt% にも)。「有るとは言い切れません」は標準不確かさの 2 倍
+    までで、17.3 ± 7.5 wt%(秤量値 4.0 wt%)には付かなかった。
+    """
+    proj = _two_phase()
+    standard_recipe(
+        "*", "h0", humps=False, cell_scan=False, asymmetry=False, coordinates=False, adp=False
+    ).run(proj)
+    shares = {"L": (0.765, 0.094), "D": (0.235, 0.094)}
+    monkeypatch.setattr(proj, "phase_fractions", lambda hist=0: shares)
+    report = proj.reach_report()
+    assert "格子定数と、相の割合のおおよその値が決まりました" in report[0]
+    rough = [line for line in report if "相の割合はおおよその値です" in line]
+    assert len(rough) == 1 and "L 76.5 ± 9.4 wt%" in rough[0] and "D " not in rough[0]
+    # 標準不確かさの 2.5 倍: 3 倍に満たないので言う
+    assert "相 D の割合は 23.50 ± 9.40 wt% で、このデータからは有るとは言い切れません" in report
+    # 細かく決まっていれば、どちらも言わない
+    shares = {"L": (0.97, 0.005), "D": (0.03, 0.005)}
+    report = proj.reach_report()
+    assert "相の割合と格子定数が決まりました" in report[0]
+    assert not any("おおよその値" in line or "言い切れません" in line for line in report)
+    # 割合は細かく決まっていても、格子定数の標準不確かさの意味は言う
+    assert any("格子定数の標準不確かさは" in line for line in report)

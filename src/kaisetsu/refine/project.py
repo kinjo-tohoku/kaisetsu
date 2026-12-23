@@ -157,6 +157,21 @@ REACH_MISFIT_FRACTION = 0.10
 #: (長さに対する割合)。普通の実験室データの主な相は 0.001〜0.03%。試料変位と区別できて
 #: いないキャピラリのデータで 0.16〜0.18%、反射が 2 本しか無いデータで 0.24〜1%
 REACH_CELL_COARSE = 1.0e-3
+#: 「どこまで決まったか」の報告で、相の割合を「おおよその値」と言う標準不確かさ [wt% の差]。
+#: Rowles の定量データ(docs/validation/rowles_qpa.md 8 節)で、秤量値から 5 wt% より外れた割合は
+#: ほとんどがこれを超え、1 wt% 以内に合っていた割合で超えるものは少ない
+REACH_FRACTION_COARSE = 0.02
+#: 強い反射の半値幅のあいだの点がこれより少ないと、刻みが粗いと注意する(`_sampling_notes`)
+SAMPLING_POINTS_COARSE = 2.0
+#: これより少ないと、ピークに点が乗るかどうかなので、相の割合を「おおよその値」と言う
+SAMPLING_POINTS_SPARSE = 1.0
+#: 計算値から重みを作るときの、計算値の下限 [カウント](`HistogramEntry.weights_from_model`)
+MODEL_WEIGHT_FLOOR = 0.05
+#: カウントが少ないデータとみなす条件(`is_low_count_data`): フィットに使う点のうち、
+#: `LOW_COUNT_LEVEL` カウントより少ない点の割合がこれ以上。観測のカウントから作った重みは、
+#: 平均 μ カウントの点を約 1 カウント低く合わせる(μ = 10 で 1 割)
+LOW_COUNT_SHARE = 0.10
+LOW_COUNT_LEVEL = 10.0
 _XYZ = ("x", "y", "z")
 #: 相の名前に使えない予約語(ヒストグラム側のパラメータ名の接頭辞・R 因子の辞書のキーと重なる)
 _RESERVED_PHASE_NAME = re.compile(r"^(bkg|inst|sample|total|hump\d*|h\d+|g\d+)$")
@@ -398,10 +413,68 @@ class HistogramEntry:
     humps: list[GaussianHump] = field(default_factory=list)
     #: 中性子の同位体の選択(元素記号 → 同位体のラベル、例 {"B": "11B"})。X 線では使わない
     isotopes: dict[str, str] = field(default_factory=dict)
+    #: 真なら、最小二乗と R 因子の重みを、観測のカウントでなく計算値から作る
+    #: (`weights_from_model`)。カウントの少ない計数データで、標準の手順が入れる
+    model_weights: bool = False
+    #: `model_weights` のときに最小二乗が使う重み。1 回の精密化の間は変えない(`Project.refine` が
+    #: 始めに、そのときの計算値から作る)
+    frozen_weight: FloatArray | None = field(default=None, repr=False, compare=False)
 
     @property
     def is_neutron(self) -> bool:
         return isinstance(self.instrument, TOFInstrument) or self.instrument.radiation.is_neutron
+
+    def weights_from_model(self, y_calc: npt.ArrayLike) -> FloatArray:
+        """計算値から作った重み 1 / max(y_calc, `MODEL_WEIGHT_FLOOR`)。観測の重みが 0 の点は 0。
+
+        計数の分散は期待値に等しい。期待値の代わりに観測のカウントを使うと(重み 1/y_obs)、
+        たまたま少なく数えた点ほど重くなり、合わせた曲線は平均より約 1 カウント低くなる。
+        十分なカウントがあれば無視できるが、数カウントの背景の上の弱い反射では強度が大きく
+        減り、変位パラメータが大きい側に偏る。重みを計算値から作って精密化のたびに作り直すと、
+        収束した解は Poisson 分布の最尤推定と同じ式を満たす(Antoniadis, Berruyer & Filhol
+        (1990), Acta Cryst. A46, 692–711)。重みは精密化の間は固定する。計算値を分母に入れたまま
+        微分すると、逆に高い側に偏る。
+        """
+        assert self.data.weight is not None
+        yc = np.asarray(y_calc, dtype=np.float64)
+        with np.errstate(invalid="ignore"):
+            w = 1.0 / np.maximum(np.where(np.isfinite(yc), yc, 0.0), MODEL_WEIGHT_FLOOR)
+        return np.asarray(np.where(self.data.weight > 0, w, 0.0), dtype=np.float64)
+
+    def low_count_share(self) -> float | None:
+        """フィットに使う点のうち、`LOW_COUNT_LEVEL` カウントより少ない点の割合。
+
+        数えたままの計数(0 以上の整数)で、重みが計数統計のデータでだけ値を返す。規格化した強度、
+        σ の列のあるデータ、TOF のデータは None(カウントの大きさがわからない)。
+        """
+        from kaisetsu.pattern.histogram import ZERO_COUNT_VARIANCE, is_count_data
+
+        assert self.data.weight is not None
+        m = self.mask()
+        if self.is_tof or not np.any(m):
+            return None
+        y = self.data.y[m]
+        if not is_count_data(y):
+            return None
+        poisson = 1.0 / np.where(y > 0, y, ZERO_COUNT_VARIANCE)
+        if not np.allclose(self.data.weight[m], poisson, rtol=1e-9, atol=0.0):
+            return None
+        return float(np.mean(y < LOW_COUNT_LEVEL))
+
+    def fit_weights(self) -> FloatArray:
+        """最小二乗に使う重み(全点の長さ)。`model_weights` なら固定してある計算値からの重み。"""
+        assert self.data.weight is not None
+        frozen = self.frozen_weight
+        if self.model_weights and frozen is not None and frozen.shape == self.data.weight.shape:
+            return frozen
+        return self.data.weight
+
+    def report_weights(self, result: PatternResult) -> FloatArray:
+        """R 因子に使う重み。`model_weights` なら、その計算パターンから作った重み。"""
+        assert self.data.weight is not None
+        if self.model_weights and len(result.y_calc) == len(self.data.weight):
+            return self.weights_from_model(result.y_calc)
+        return self.data.weight
 
     def scattering_overrides(self) -> dict[str, complex] | None:
         """計算に渡す散乱因子の上書き。中性子なら同位体の選択を元素ごとの散乱長として加える。
@@ -2334,13 +2407,24 @@ class Project:
 
         return restraint_report(self)
 
+    def freeze_model_weights(self) -> None:
+        """重みを計算値から作るヒストグラム(`HistogramEntry.model_weights`)の重みを、今の計算値で
+        作り直して固定する。精密化の始めに呼ぶ。"""
+        for i, h in enumerate(self.histograms):
+            if h.model_weights:
+                h.frozen_weight = h.weights_from_model(self.calculate(i).y_calc)
+            else:
+                h.frozen_weight = None
+
     def residuals(self) -> FloatArray:
         parts = []
         for i, h in enumerate(self.histograms):
             res = self.calculate(i)
             m = h.mask()
-            assert h.data.weight is not None
-            w = h.data.weight[m] * h.weight_factor
+            if h.model_weights and h.frozen_weight is None:
+                # 精密化の外から呼ばれた(保存したプロジェクトを開いた直後の走査など)
+                h.frozen_weight = h.weights_from_model(res.y_calc)
+            w = h.fit_weights()[m] * h.weight_factor
             parts.append(np.sqrt(w) * (h.data.y[m] - res.y_calc[m]))
         for i, g in enumerate(self.pdf_datasets):
             pres = self.calculate_pdf(i)
@@ -2402,6 +2486,7 @@ class Project:
                     n_data=n_data,
                 )
             )
+        self.freeze_model_weights()
         updating = any(ph.le_bail and ph.f2_update for ph in self.phases.values())
         auto = updating and le_bail_cycles <= 0
         n_outer = (LE_BAIL_AUTO_CYCLES if auto else max(le_bail_cycles, 1)) if updating else 1
@@ -2703,13 +2788,15 @@ class Project:
         for i, h in enumerate(self.histograms):
             res = h.result if h.result is not None else self.calculate(i)
             m = h.mask()
-            assert h.data.weight is not None
+            # 重みを計算値から作るヒストグラムでは、この計算パターンから作った重みで見る
+            # (最小二乗が収束した所では、最小二乗の重みと同じになる)
+            w_h = h.report_weights(res)[m]
             out[h.name] = powder_rfactors(
-                h.data.y[m], res.y_calc[m], h.data.weight[m], n_par, res.y_background[m]
+                h.data.y[m], res.y_calc[m], w_h, n_par, res.y_background[m]
             )
             all_o.append(h.data.y[m])
             all_c.append(res.y_calc[m])
-            all_w.append(h.data.weight[m] * h.weight_factor)
+            all_w.append(w_h * h.weight_factor)
             all_b.append(res.y_background[m])
         for i, g in enumerate(self.pdf_datasets):
             pres = self._pdf_result(i)
@@ -3020,14 +3107,20 @@ class Project:
         - 動かしていない: 上のどれでもなく固定のまま
 
         格子定数は、標準不確かさが長さの REACH_CELL_COARSE を超えていれば「粗くしか
-        決まっていない」と言う。相の割合は、標準不確かさの 2 倍より小さい相を「有るとは
-        言い切れない」とする(ヒストグラムが 2 本以上あるときは、どの 1 本でも 2 倍に満たない
-        相だけ)。先頭の結論は、格子定数の状態(決まった・粗い・動かしていない・戻して固定した)
-        に合わせて言う。強い反射の強度が合っていないとき、χ² が大きいときは但し書きを
-        付ける。粉末回折のヒストグラムが無い、または精密化していなければ空を返す。
+        決まっていない」と言う。相の割合は、標準不確かさの 3 倍
+        (`STRUCTURE_CHECK_FRACTION_SIGMA`)より小さい相を「有るとは言い切れない」とし、
+        標準不確かさが `REACH_FRACTION_COARSE` を超える相があれば「おおよその値」と言う
+        (ヒストグラムが 2 本以上あるときは、どの 1 本でもそうなる相だけ)。「有るとは
+        言い切れない」は、その相が無いという意味ではない。量の少ない相は、入っていても計数が
+        足りなければこうなる。刻みがピークの半値幅より粗いとき(`_sampling_notes`)も、相の割合は
+        「おおよその値」と言う。先頭の結論は、格子定数の状態(決まった・粗い・動かしていない・
+        戻して固定した)と相の割合の状態に合わせて言う。強い反射の強度が合っていないとき、
+        χ² が大きいときは但し書きを付ける。粉末回折のヒストグラムが無い、または精密化して
+        いなければ空を返す。
         """
         from kaisetsu.refine.lsq import displacement_cell_correlations, position_correlations
         from kaisetsu.refine.recipe import (
+            STRUCTURE_CHECK_FRACTION_SIGMA,
             STRUCTURE_CHECK_POSITION_ESD,
             STRUCTURE_CHECK_U_ESD,
             STRUCTURE_CHECK_U_MAX,
@@ -3160,12 +3253,20 @@ class Project:
             if lines:
                 body.append(tr("相 {name}", name=name))
                 body.extend("  " + line for line in lines)
-        # 割合が標準不確かさの 2 倍に満たない相。ヒストグラムが 2 本以上あるときは、どれか 1 本で
+        # 割合が標準不確かさの 3 倍(`STRUCTURE_CHECK_FRACTION_SIGMA`。構造の点検と同じ。
+        # 以前はここだけ 2 倍だった)に満たない相。ヒストグラムが 2 本以上あるときは、どれか 1 本で
         # はっきり決まっていれば言わない(低角の 1 本で 2.28 ± 0.07 wt% の相を、弱い高角の 1 本の
         # 2.16 ± 8.01 wt% で「言い切れない」としていた)。言うときは、いちばん決まっている値で言う
+        #
+        # 割合の標準不確かさが大きい相(`REACH_FRACTION_COARSE`)は、有ることは確かでも、割合は
+        # おおよその値でしかない。以前は相が 2 つ以上あれば先頭の結論がいつも「相の割合」まで
+        # 決まったと言い、76.5 ± 9.4 wt%(秤量値 94.8 wt%)にもそう言っていた。こちらも、どれか
+        # 1 本で細かく決まっていれば言わない
         several = False
         present: set[str] = set()
         faint: dict[str, tuple[float, float]] = {}
+        fine: set[str] = set()
+        rough: dict[str, tuple[float, float]] = {}
         for i in range(len(self.histograms)):
             fractions = self.phase_fractions(i)
             if len(fractions) < 2:
@@ -3174,13 +3275,17 @@ class Project:
             for pname, (w, e) in fractions.items():
                 if e is None:
                     continue
-                if w >= 2.0 * e:
+                if w >= STRUCTURE_CHECK_FRACTION_SIGMA * e:
                     present.add(pname)
                 elif pname not in faint or w * faint[pname][1] > faint[pname][0] * e:
                     faint[pname] = (w, e)
+                if e <= REACH_FRACTION_COARSE:
+                    fine.add(pname)
+                elif pname not in rough or e < rough[pname][1]:
+                    rough[pname] = (w, e)
+        faint = {n: v for n, v in faint.items() if n not in present}
+        rough = {n: v for n, v in rough.items() if n not in fine}
         for pname, (w, e) in faint.items():
-            if pname in present:
-                continue
             body.append(
                 tr(
                     "相 {name} の割合は {w:.2f} ± {e:.2f} wt% で、このデータからは"
@@ -3188,6 +3293,20 @@ class Project:
                     name=pname,
                     w=100 * w,
                     e=100 * e,
+                )
+            )
+        listed = [
+            tr("{name} {w:.1f} ± {e:.1f} wt%", name=n, w=100 * w, e=100 * e)
+            for n, (w, e) in rough.items()
+            if n not in faint
+        ]
+        if listed:
+            body.append(
+                tr(
+                    "相の割合はおおよその値です(標準不確かさが {limit:g} wt% より大きい相: "
+                    "{phases})",
+                    limit=100 * REACH_FRACTION_COARSE,
+                    phases=sep.join(listed),
                 )
             )
         if odd_adp:
@@ -3207,6 +3326,18 @@ class Project:
                     "標準不確かさより大きな不確かさがあります"
                 )
             )
+        elif cell_state["determined"]:
+            # 格子定数の標準不確かさは、基準の値との差や、出発の値を変えた 2 回の解の差より小さい
+            # (Rowles の定量データで、基準から標準不確かさの 3 倍以内に入るのは 7 割。
+            # docs/validation/rowles_qpa.md 7 節)。Rietveld 法の標準不確かさは系統的なずれを含まない
+            # (Bérar & Lelann (1991), J. Appl. Cryst. 24, 1–5)。値を膨らませず、意味を言う
+            body.append(
+                tr(
+                    "格子定数の標準不確かさは、このモデルの中での計数のばらつきの分だけです。"
+                    "ゼロ点や試料変位、ピークの形の選び方によるずれは含まないので、ほかの測定や"
+                    "文献の値と比べるときの差は、これより大きくなります"
+                )
+            )
         if any(
             d in free and c in free for d, c, _r in displacement_cell_correlations(self.last_fit)
         ):
@@ -3220,13 +3351,23 @@ class Project:
             return []
         # 先頭の結論は、格子定数の状態を見て言う。動かしていない・戻して固定した・特異で決まって
         # いない格子定数を「決まりました」と言わない
+        # 相の割合は、標準不確かさの大きい相があるとき、刻みが粗くてピークに点が乗らないときは
+        # 「おおよその値」と言う
+        sampling, sparse = self._sampling_notes()
+        approx = bool(rough) or sparse
         if several:
             if cell_state["determined"]:
-                upto = tr("相の割合と格子定数")
+                upto = (
+                    tr("格子定数と、相の割合のおおよその値") if approx else tr("相の割合と格子定数")
+                )
             elif cell_state["coarse"]:
-                upto = tr("相の割合と格子定数のおおよその値")
+                upto = (
+                    tr("相の割合と格子定数の、どちらもおおよその値")
+                    if approx
+                    else tr("相の割合と格子定数のおおよその値")
+                )
             else:
-                upto = tr("相の割合")
+                upto = tr("相の割合のおおよその値") if approx else tr("相の割合")
         elif cell_state["determined"]:
             upto = tr("格子定数の値")
         elif cell_state["coarse"]:
@@ -3304,6 +3445,7 @@ class Project:
                     positions=sep.join(strong[:4]),
                 ),
             )
+        body[0:0] = sampling
         rf = self.rfactors().get("total")
         if rf is not None and rf.chi2 > REACH_CHI2_CAUTION and rf.rwp > REACH_RWP_CAUTION:
             # 判定は標準不確かさだけで決めている。合っていないフィットでは標準不確かさが小さく
@@ -3318,6 +3460,78 @@ class Project:
             )
             return [head, caution, *body]
         return [head, *body]
+
+    def points_per_fwhm(self, hist: int = 0) -> tuple[float, float, float] | None:
+        """強い反射の半値幅のあいだに入るデータ点の数と、その半値幅・刻み [deg]。
+
+        定波長のヒストグラムだけ(TOF、反射の無いパターンは None)。半値幅は、計算パターンの強い
+        反射(各相の最大の 10% 以上)の中央値。刻みは、フィットに使う点の間隔の中央値。
+        """
+        h = self.histograms[hist]
+        if h.is_tof:
+            return None
+        res = h.result
+        if res is None or len(res.x) != len(h.data.x):
+            res = self.calculate(hist)
+        strong = [
+            pk.fwhm[pk.intensity_total >= 0.1 * pk.intensity_total.max()]
+            for pk in res.peaks
+            if len(pk.intensity_total) and pk.intensity_total.max() > 0
+        ]
+        x = h.data.x[h.mask()]
+        if not strong or len(x) < 3:
+            return None
+        widths = np.concatenate(strong)
+        widths = widths[np.isfinite(widths) & (widths > 0)]
+        step = float(np.median(np.diff(x)))
+        if not len(widths) or step <= 0.0:
+            return None
+        fwhm = float(np.median(widths))
+        return fwhm / step, fwhm, step
+
+    def _sampling_notes(self) -> tuple[list[str], bool]:
+        """刻みがピークの幅に比べて粗いヒストグラムの注意と、ピークに点が乗らないほど粗いかどうか。
+
+        半値幅のあいだの点が `SAMPLING_POINTS_COARSE` より少ないと、ピークの幅と形はデータから
+        細かくは決まらない。`SAMPLING_POINTS_SPARSE` より少ないと、ピークの頂上に点が乗るか
+        どうかになり、強度の見積もりが「どの角度に点があるか」で変わる。細かく測ったパターンから
+        点を間引いた Rowles のデータでは、刻みが半値幅の 2 倍を超えると、相の割合が計数によらず
+        同じ向きに 1〜2 wt% ずれ、間引く位置を変えるとずれ方が変わった
+        (docs/validation/rowles_qpa.md 8 節)。
+        """
+        notes: list[str] = []
+        sparse = False
+        for i in range(len(self.histograms)):
+            found = self.points_per_fwhm(i)
+            if found is None:
+                continue
+            n, fwhm, step = found
+            if n < SAMPLING_POINTS_SPARSE:
+                sparse = True
+                notes.append(
+                    tr(
+                        "h{index}: 刻み({step:.3g}°)がピークの半値幅(約 {fwhm:.2g}°)より粗く、"
+                        "ピークの頂上に点が乗るとは限りません。ピークの形はこのデータからは"
+                        "決まらず、相の割合・変位パラメータは、どの角度に点があるかで変わります。"
+                        "値は目安として読んでください",
+                        index=i,
+                        step=step,
+                        fwhm=fwhm,
+                    )
+                )
+            elif n < SAMPLING_POINTS_COARSE:
+                notes.append(
+                    tr(
+                        "h{index}: 刻み({step:.3g}°)がピークの半値幅(約 {fwhm:.2g}°)に近く、"
+                        "半値幅のあいだに点が {n:.1f} 個しかありません。ピークの幅と形は細かくは"
+                        "決まりません",
+                        index=i,
+                        step=step,
+                        fwhm=fwhm,
+                        n=n,
+                    )
+                )
+        return notes, sparse
 
     def diagnostics(self) -> list[str]:
         """精密化結果の簡単な点検。初心者向けの注意点を日本語で返す(問題が無ければ空)。
@@ -3370,6 +3584,7 @@ class Project:
                     )
                 )
         notes.extend(self._pdf_notes())
+        notes.extend(self._sampling_notes()[0])
         notes.extend(self._cell_drift_notes())
         notes.extend(self._bond_drift_notes())
         notes.extend(self._isotope_notes())

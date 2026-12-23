@@ -26,7 +26,7 @@ from pathlib import Path
 import numpy as np
 
 from kaisetsu.i18n import tr
-from kaisetsu.pattern.histogram import PowderData
+from kaisetsu.pattern.histogram import PowderData, poisson_weights
 
 
 def is_bruker_raw(head: bytes) -> bool:
@@ -320,8 +320,7 @@ def read_bruker_raw(path: str | Path, scan: int = 1) -> PowderData:
         raise ValueError(tr("{name}: 刻み幅 {step} が不正です", name=p.name, step=s.step))
     x = s.start + s.step * np.arange(len(s.y), dtype=float)
     y = s.y
-    with np.errstate(divide="ignore"):
-        w = np.where(y > 0, 1.0 / np.maximum(y, 1e-300), 0.0)
+    w = poisson_weights(y)
     meta.update(s.meta)
     meta["n_scans"] = len(scans)
     meta["scan"] = scan
