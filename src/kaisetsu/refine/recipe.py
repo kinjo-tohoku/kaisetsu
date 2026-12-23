@@ -192,6 +192,11 @@ class Recipe:
     #: この `run` の中で幅の番人(`_guard_widths`)が固定したパラメータ。Kα2 なしを採用したら解いて
     #: やり直す(Kα2 ありの誤ったモデルで「負になった」と判断して固定したものかもしれない)
     _guard_fixed: list[str] = field(default_factory=list, init=False, repr=False)
+    #: 幅の番人が、固定すると合い方が悪くなるので固定をやめた(`WIDTH_GUARD_MAX_WORSENING`)。
+    #: 途中の段階ではもう試さず、最後の精密化の段階でもう一度だけ試す
+    _guard_declined: bool = field(default=False, init=False, repr=False)
+    #: 最後の精密化の段階でも固定をやめた(終わりの保険で同じことを繰り返さない)
+    _guard_declined_final: bool = field(default=False, init=False, repr=False)
     #: `run` の開始時の全パラメータの値(Kα2 なしの試行が幅を合わせ直す出発点)
     _run_start: dict[str, float] = field(default_factory=dict, init=False, repr=False)
     #: 格子定数の走査(`_cell_scan`)が終わった時点の格子定数。ある相の格子定数が流れたとき、
@@ -260,6 +265,8 @@ class Recipe:
             if any(p.name.endswith(f":{tail}") for tail in POSITION_TAILS)
         }
         self._guard_fixed = []
+        self._guard_declined = False
+        self._guard_declined_final = False
         self.messages = []
         self._hump_adopted = False
         self._scan_start = {}
@@ -386,7 +393,9 @@ class Recipe:
             # 番人を 1 回だけ回す(Gemini のレビュー 2026-12-13)
             from kaisetsu.refine.width_check import width_violations
 
-            if any(v.kind == "lorentz" for v in width_violations(project)):
+            if not self._guard_declined_final and any(
+                v.kind == "lorentz" for v in width_violations(project)
+            ):
                 step, res = last_refined
                 now = {q.name: q.value for q in project.params}
                 new_res = self._guard_widths(
@@ -484,11 +493,64 @@ class Recipe:
         (PbSO4 の D1A 中性子: 幅の段階の終わりに X > 0、Y < 0 で低角が負 → Y を 0 に固定して
         最終 Rwp 3.88%。固定しなければ最後は X < 0、Y > 0 の負にならない形に落ち着き 3.47%。
         実データでの確認 2026-12-12)。最後まで負が残るガーネットは最終段階で固定する。
+
+        固定してやり直した結果が、固定する前の解(幅の式が一部で負の解)より
+        `WIDTH_GUARD_MAX_WORSENING` を超えて悪くなるなら、固定をやめて前の解に戻す。固定する値は
+        段階の前の値なので、X と Y が逆符号で釣り合っていた解の片方だけを残すと、幅がまるで
+        合わなくなることがある(COD 2242861: Y を 0、X を段階前の 2.4 に固定して Rwp 4.80 → 9.35%、
+        格子定数が 0.4% 動いた。COD の 94 件のうち 10 件で最後の段階の Rwp が上がっていた)。
+        負の範囲は 0 として計算されているので、前の解はプロファイルの記述としては使える。
+        幅のパラメータを装置や試料の性質として読めないことは、残差の注意が知らせる。
+        一度やめたら途中の段階ではもう試さず、最後の精密化の段階でもう一度だけ試す。
         """
+        from kaisetsu.refine.undo import UndoState
         from kaisetsu.refine.width_check import G2_REF, width_violations
+
+        if self._guard_declined and not final:
+            return res
 
         def is_free(name: str) -> bool:
             return name in project.params and project.params[name].is_free
+
+        entry: UndoState | None = None
+        rwp_entry = 0.0
+        res_entry = res
+        guard_fixed_entry = list(self._guard_fixed)
+
+        def outcome(res_now: FitResult) -> FitResult:
+            """固定した結果を採るか、固定する前の解に戻すかを決める。"""
+            if entry is None:
+                return res_now
+            rwp_now = float(project.rfactors()["total"].rwp)
+            remains = any(v.kind != "lorentz" or final for v in width_violations(project))
+            if not remains and rwp_now <= rwp_entry * (1.0 + WIDTH_GUARD_MAX_WORSENING):
+                return res_now
+            entry.restore(project)
+            project.params.evaluate_ties()
+            project.params.apply_all()
+            self._guard_fixed = guard_fixed_entry
+            self._guard_declined = True
+            if final:
+                self._guard_declined_final = True
+            if remains:
+                why = tr("ピーク幅を固定しても負の範囲が消えないので、固定せずに進めます。")
+            else:
+                why = tr(
+                    "ピーク幅を固定すると合い方が悪くなるので(Rwp {before:.2f}% → {after:.2f}%)、"
+                    "固定せずに進めます。",
+                    before=100 * rwp_entry,
+                    after=100 * rwp_now,
+                )
+            self._log(
+                project,
+                step,
+                why
+                + tr(
+                    "ピーク幅の式は一部の角度で負になっていて、そこは 0 として計算しています。"
+                    "幅のパラメータの値は、装置や試料の性質として読まないでください"
+                ),
+            )
+            return res_entry
 
         # 下限(W の最小値、負だったローレンツ項の 0)はやり直しのたびに当て直す。以前はその回に
         # 固定したものにしか当てず、次のやり直しで段階前の値に戻すと、先に 0 で固定した X が
@@ -525,7 +587,11 @@ class Recipe:
                     continue
                 fixed.extend(n for n in cands if is_free(n) and n not in fixed)
             if not fixed:
-                return res
+                return outcome(res)
+            if entry is None:
+                # 固定する前の解(幅の式が一部で負)。固定した結果が大きく悪ければここに戻す
+                entry = UndoState.capture(project)
+                rwp_entry = float(project.rfactors()["total"].rwp)
             for q in project.params:
                 if q.name in snapshot:
                     q.value = snapshot[q.name]
@@ -555,13 +621,13 @@ class Recipe:
                 project.last_fit = None
                 for q in project.params:
                     q.esd = None
-                return res
+                return outcome(res)
             res = project.refine(
                 max_cycles=step.max_cycles,
                 progress=iteration_progress,
                 le_bail_cycles=3 if _has_le_bail(project) else 0,
             )
-        return res
+        return outcome(res)
 
     def _width_start(self, project: Project, step: Step) -> None:
         """ピーク幅の初期値の桁をデータに合わせる(定波長のヒストグラムだけ)。
@@ -1998,6 +2064,10 @@ STRUCTURE_CHECK_CELL_RUNAWAY = 0.05
 STRUCTURE_CHECK_POSITION_ESD = 0.05
 #: 構造の点検で変位パラメータを戻すとき、出発の値が 0 以下(CIF に書かれていない)なら入れる値 [Å²]
 STRUCTURE_CHECK_U_DEFAULT = 0.006
+#: 幅の番人(`Recipe._guard_widths`)が幅を固定してやり直した結果を採る条件。固定する前の解より
+#: Rwp がこの割合を超えて悪くなるなら、固定をやめて前の解に戻す。固定の根拠は「固定しても Rwp は
+#: ほとんど変わらない」(PbSO4 9.88 → 9.86%)なので、それが成り立たないときは固定しない
+WIDTH_GUARD_MAX_WORSENING = 0.05
 #: 放射光とみなす波長の上限 [Å](軸発散 SH/L も動かす)
 SYNCHROTRON_WAVELENGTH_MAX = 1.2
 
