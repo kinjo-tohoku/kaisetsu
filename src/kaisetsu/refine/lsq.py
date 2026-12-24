@@ -14,7 +14,7 @@ import inspect
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
 import numpy.typing as npt
@@ -145,6 +145,27 @@ def numerical_jacobian(
     return jac
 
 
+class ResidualReuse(Protocol):
+    """直前に計算した点の残差を使い回すための、モデルの側の窓口(`refine_least_squares` の reuse)。
+
+    最小二乗は、同じ点の残差を続けて求めることがある(歩を受け入れた直後のヤコビアンの基準、
+    最初の点、最後の点)。全部のパラメータの値が直前の計算と同じで、`state` も同じなら、モデルは
+    同じ状態なので、計算し直さずに前の残差を返し、`restore` で計算結果を前のものに戻す。
+    """
+
+    def state(self) -> object:
+        """パラメータの値だけでは決まらないモデルの状態(== で比べられるもの)。"""
+        ...
+
+    def save(self) -> object:
+        """残差の計算が書き換えるもの(計算結果)を取っておく。"""
+        ...
+
+    def restore(self, saved: object) -> None:
+        """`save` で取っておいたものに戻す。"""
+        ...
+
+
 def refine_least_squares(
     params: ParameterSet,
     residual_fn: Callable[[], FloatArray],
@@ -156,6 +177,7 @@ def refine_least_squares(
     progress: Callable[[int, float], None] | None = None,
     jacobian_fn: Callable[[FloatArray], FloatArray] | None = None,
     n_penalty: int = 0,
+    reuse: ResidualReuse | None = None,
 ) -> FitResult:
     """ParameterSet の精密化変数を最小二乗で最適化する。
 
@@ -170,6 +192,9 @@ def refine_least_squares(
             ヤコビアン (N_resid, N_free) を返す関数。None なら前進差分
         n_penalty: residual_fn の末尾にある罰則行の数。最適化には使うが、χ² とデータ点数
             からは除く
+        reuse: 渡すと、直前に計算した点と同じ状態での残差を計算し直さない(`ResidualReuse`)。
+            residual_fn がモデルの状態だけで決まるときに限る。評価回数は計算し直したときと
+            同じに数える
 
     最初の点で微分が 0 の変数(その変数を動かしても残差が変わらない。Le Bail に切り替えた相の
     原子座標、Bragg-Brentano の disp_x、全範囲で 0 に切られた幅の U, V, W など)は、この精密化の
@@ -190,22 +215,49 @@ def refine_least_squares(
     n_par = len(free)
     # n_used: 自由度に数える変数の数(感度の無い変数を外したら、その分を引く)
     state = {"ssq": float("nan"), "n_data": 0, "n_used": n_par}
+    # 直前に残差を計算した点(全パラメータの値、モデルの状態、残差、計算結果)。reuse が無ければ空
+    last: dict[str, Any] = {}
+
+    def all_values() -> FloatArray:
+        return np.array([p.value for p in params], dtype=np.float64)
+
+    def remembered() -> FloatArray | None:
+        """今のモデルが直前に計算した点と同じ状態なら、その残差(計算結果も前のものに戻す)。"""
+        if reuse is None or not last:
+            return None
+        if not np.array_equal(all_values(), last["values"]) or reuse.state() != last["state"]:
+            return None
+        reuse.restore(last["saved"])
+        return np.array(last["r"], dtype=np.float64)
+
+    def remember(r: FloatArray) -> None:
+        if reuse is not None:
+            last.update(values=all_values(), state=reuse.state(), r=np.array(r), saved=reuse.save())
 
     def fun(x: FloatArray) -> FloatArray:
         nonlocal n_eval
         n_eval += 1
         params.set_vector(x)
-        try:
-            r = residual_fn()
-        except (PatternSizeError, InvalidLatticeError):
-            # 格子定数や幅が発散した試行点、または実在しない格子(三斜晶の角度が端)。最初の
-            # 点なら呼び出し側に知らせ、途中なら「残差が巨大」として扱い、信頼領域を縮めて
-            # 別の点を試させる(InvalidLatticeError はレビュー 2026-10-18 M1)
-            if state["n_data"] == 0:
-                raise
-            r = np.full(int(state["n_data"]) + n_penalty, 1e10)
-        if not np.all(np.isfinite(r)):
-            r = np.where(np.isfinite(r), r, 1e10)
+        kept = remembered()
+        if kept is not None:
+            r = kept
+        else:
+            try:
+                r = residual_fn()
+            except (PatternSizeError, InvalidLatticeError):
+                # 格子定数や幅が発散した試行点、または実在しない格子(三斜晶の角度が端)。最初の
+                # 点なら呼び出し側に知らせ、途中なら「残差が巨大」として扱い、信頼領域を縮めて
+                # 別の点を試させる(InvalidLatticeError はレビュー 2026-10-18 M1)
+                last.clear()
+                if state["n_data"] == 0:
+                    raise
+                r = np.full(int(state["n_data"]) + n_penalty, 1e10)
+            else:
+                if np.all(np.isfinite(r)):
+                    remember(r)
+                else:
+                    last.clear()
+                    r = np.where(np.isfinite(r), r, 1e10)
         rd = r[: len(r) - n_penalty] if n_penalty else r
         state["ssq"] = float(np.dot(rd, rd))
         state["n_data"] = len(rd)
@@ -293,7 +345,8 @@ def refine_least_squares(
         status = int(getattr(res, "status", -1))
 
     params.set_vector(x_final)
-    r = residual_fn()
+    kept = remembered()
+    r = residual_fn() if kept is None else kept
     if n_penalty:
         r = r[: len(r) - n_penalty]
     n_data = len(r)

@@ -37,7 +37,7 @@ import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -369,6 +369,39 @@ class PhaseEntry:
         if self._cell_dirty:
             self.structure.lattice = Lattice.from_parameters(self._cell)
             self._cell_dirty = False
+
+
+class _ResultKeeper:
+    """最小二乗が同じ点の残差を計算し直さないための窓口(`kaisetsu.refine.lsq.ResidualReuse`)。"""
+
+    def __init__(self, project: Project) -> None:
+        self._project = project
+
+    def state(self) -> object:
+        """パラメータの値だけでは決まらないモデルの状態。
+
+        値をモデルに書き込む関数は、FCJ 非対称の SH/L を除いて値をそのまま代入する。SH/L は
+        書き込むたびに今の S/L と H/L の比から分け直す(`CWInstrument.sh_l`)ので、比が 1 : 1 で
+        ない装置では、同じ値を書いても内訳が丸めの分だけ動くことがある。その内訳を返す。
+        """
+        out: list[float] = []
+        for h in self._project.histograms:
+            inst = h.instrument
+            if isinstance(inst, CWInstrument):
+                out += [inst.s_l, inst.h_l]
+        return tuple(out)
+
+    def save(self) -> object:
+        p = self._project
+        return [h.result for h in p.histograms], [g.result for g in p.pdf_datasets]
+
+    def restore(self, saved: object) -> None:
+        p = self._project
+        hist_results, pdf_results = cast(tuple[list[Any], list[Any]], saved)
+        for h, r in zip(p.histograms, hist_results, strict=True):
+            h.result = r
+        for g, gr in zip(p.pdf_datasets, pdf_results, strict=True):
+            g.result = gr
 
 
 def merge_ranges(ranges: Iterable[tuple[float, float]]) -> list[tuple[float, float]]:
@@ -2534,6 +2567,13 @@ class Project:
                         partial(self.jacobian, with_penalty=n_pen > 0) if use_analytic else None
                     ),
                     n_penalty=n_pen,
+                    # Pawley の相は残差を求めるたびに強度の表を書き換えるので、同じ点でも
+                    # 計算し直す
+                    reuse=(
+                        None
+                        if any(ph.pawley for ph in self.phases.values())
+                        else _ResultKeeper(self)
+                    ),
                 )
             if auto:
                 rwp = self.rfactors()["total"].rwp
