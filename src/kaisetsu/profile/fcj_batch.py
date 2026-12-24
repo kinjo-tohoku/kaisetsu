@@ -266,12 +266,54 @@ def _gauss_cutoff(eta: float) -> float:
 
 
 @nb.njit(cache=True, error_model="numpy")
+def _centre_terms(
+    xc: FloatArray, delta: float, fwhm: float, eta: float, lor: FloatArray, gau: FloatArray
+) -> None:
+    """中心の点 xc について、lor = η × ローレンツ項、gau = ガウス項 を求める。
+
+    lor、gau は先頭から xc の長さの分だけ使う。1 点ずつ `η L + (1 - η) G` を計算するループを、
+    まとめて計算できる部分(ローレンツ項、指数の中身、割り算)と指数関数の呼び出しに分けたもの。
+    点ごとの演算は `pseudo_voigt_point` と同じ。
+    """
+    m = xc.shape[0]
+    lc = 2.0 / (math.pi * fwhm)
+    f2 = fwhm * fwhm
+    sig = fwhm / _SQRT8LN2
+    s2 = sig * sig
+    gd = sig * _SQRT2PI
+    for i in range(m):
+        dx = xc[i] - delta
+        lor[i] = eta * (lc / (1.0 + 4.0 * dx * dx / f2))
+        gau[i] = -0.5 * dx * dx / s2
+    for i in range(m):
+        ex = gau[i]
+        if ex < -700.0:
+            gau[i] = 0.0
+        else:
+            gau[i] = math.exp(ex)
+    for i in range(m):
+        gau[i] = gau[i] / gd
+
+
+@nb.njit(cache=True, error_model="numpy")
 def _add_profile(
-    o: FloatArray, xs: FloatArray, delta: float, wg: float, fwhm: float, eta: float, tc: float
+    o: FloatArray,
+    xs: FloatArray,
+    delta: float,
+    wg: float,
+    fwhm: float,
+    eta: float,
+    tc: float,
+    lor: FloatArray,
+    gau: FloatArray,
 ) -> None:
     """o += wg × pV(xs - delta)。xs は昇順。裾(|dx| >= tc Γ)ではガウス項を計算しない。
 
     式と演算の順序は `pseudo_voigt_point` と同じ(裾で省くのは、足しても値が変わらない項だけ)。
+    lor、gau は作業用の配列(長さは xs 以上)。
+
+    ループは、配列を切り出してから 0 始まりの添字で回す。`for i in range(lb, n)` のように途中の
+    添字から回す形では、まとめて計算するコードにならず、同じ計算に約 4 倍の時間がかかる。
     """
     n = xs.shape[0]
     la = np.searchsorted(xs, delta - tc * fwhm)
@@ -281,20 +323,11 @@ def _add_profile(
     for i in range(0, la):
         dx = xs[i] - delta
         o[i] += wg * (eta * (lc / (1.0 + 4.0 * dx * dx / f2)))
-    sig = fwhm / _SQRT8LN2
-    s2 = sig * sig
-    gd = sig * _SQRT2PI
     e1 = 1.0 - eta
-    for i in range(la, lb):
-        dx = xs[i] - delta
-        ex = -0.5 * dx * dx / s2
-        if ex < -700.0:
-            gauss = 0.0
-        else:
-            gauss = math.exp(ex) / gd
-        o[i] += wg * (eta * (lc / (1.0 + 4.0 * dx * dx / f2)) + e1 * gauss)
-    # 高角側の裾は、切り出してから 0 始まりの添字で回す。`for i in range(lb, n)` の形では
-    # まとめて計算するコードにならず、同じ計算に約 5 倍の時間がかかる(点ごとの演算は同じ)
+    oc = o[la:lb]
+    _centre_terms(xs[la:lb], delta, fwhm, eta, lor, gau)
+    for i in range(lb - la):
+        oc[i] += wg * (lor[i] + e1 * gau[i])
     xt = xs[lb:]
     ot = o[lb:]
     for i in range(n - lb):
@@ -304,7 +337,15 @@ def _add_profile(
 
 @nb.njit(cache=True, error_model="numpy")
 def _set_profile(
-    o: FloatArray, xs: FloatArray, pk: float, amp: float, fwhm: float, eta: float, tc: float
+    o: FloatArray,
+    xs: FloatArray,
+    pk: float,
+    amp: float,
+    fwhm: float,
+    eta: float,
+    tc: float,
+    lor: FloatArray,
+    gau: FloatArray,
 ) -> None:
     """o = amp × pV(xs - pk)(非対称の無いピーク)。`_add_profile` と同じ分け方。"""
     n = xs.shape[0]
@@ -315,18 +356,11 @@ def _set_profile(
     for i in range(0, la):
         dx = xs[i] - pk
         o[i] = amp * (eta * (lc / (1.0 + 4.0 * dx * dx / f2)))
-    sig = fwhm / _SQRT8LN2
-    s2 = sig * sig
-    gd = sig * _SQRT2PI
     e1 = 1.0 - eta
-    for i in range(la, lb):
-        dx = xs[i] - pk
-        ex = -0.5 * dx * dx / s2
-        if ex < -700.0:
-            gauss = 0.0
-        else:
-            gauss = math.exp(ex) / gd
-        o[i] = amp * (eta * (lc / (1.0 + 4.0 * dx * dx / f2)) + e1 * gauss)
+    oc = o[la:lb]
+    _centre_terms(xs[la:lb], pk, fwhm, eta, lor, gau)
+    for i in range(lb - la):
+        oc[i] = amp * (lor[i] + e1 * gau[i])
     xt = xs[lb:]
     ot = o[lb:]
     for i in range(n - lb):
@@ -378,8 +412,11 @@ def _batch_kernel(
         tc = _gauss_cutoff(eta)
         amp = inten[p]
         pk = pos[p]
+        # 中心の点の計算に使う作業用の配列(反射ごとに 1 組)
+        lor = np.empty(b - a)
+        gau = np.empty(b - a)
         if not asym:
-            _set_profile(o, xs, pk, amp, fwhm, eta, tc)
+            _set_profile(o, xs, pk, amp, fwhm, eta, tc, lor, gau)
             continue
         cos2t = math.cos(pk * rad)
         sin2t = math.sin(pk * rad)
@@ -397,11 +434,11 @@ def _batch_kernel(
                 g = _fcj_weight(delta, pk, tpm, span_infl, cos2t, cos2t2, sin2t2, apb, small)
                 wg = tab_w[t, k] * g
                 sum_wg += wg
-                _add_profile(o, xs, delta, wg, fwhm, eta, tc)
+                _add_profile(o, xs, delta, wg, fwhm, eta, tc, lor, gau)
         else:
             span = pk - tpm
             if span == 0.0:
-                _set_profile(o, xs, pk, amp, fwhm, eta, tc)
+                _set_profile(o, xs, pk, amp, fwhm, eta, tc, lor, gau)
                 continue
             ratio = (pk - two_phi_infl[p]) / span
             if ratio < 0.0:
@@ -424,7 +461,7 @@ def _batch_kernel(
                     g = _fcj_weight(delta, pk, tpm, span_infl, cos2t, cos2t2, sin2t2, apb, small)
                     wg = tab_w[t, k] * half * g * 2.0 * span * u
                     sum_wg += wg
-                    _add_profile(o, xs, delta, wg, fwhm, eta, tc)
+                    _add_profile(o, xs, delta, wg, fwhm, eta, tc, lor, gau)
         if sum_wg != 0.0:
             scale = amp / sum_wg
             for i in range(b - a):
