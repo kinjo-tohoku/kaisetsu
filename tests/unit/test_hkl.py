@@ -85,3 +85,72 @@ def test_two_theta_and_invalid_dmin() -> None:
     assert tt[0] == pytest.approx(28.44, abs=0.01)
     with pytest.raises(ValueError):
         generate_reflections(Lattice.cubic(4.0), SpaceGroup.from_symbol("Pm-3m"), 0.0)
+
+
+@pytest.mark.parametrize(
+    ("lattice", "symbol"),
+    [
+        (Lattice.cubic(5.43), "Fd-3m"),
+        (Lattice.hexagonal(4.76, 12.99), "R-3c"),
+        (Lattice.monoclinic(5.0, 6.0, 7.0, 100.0), "P21/c"),
+        (Lattice(5.1, 6.2, 7.3, 81.0, 95.0, 103.0), "P-1"),
+    ],
+)
+def test_reused_box_gives_identical_lists(
+    lattice: Lattice, symbol: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 箱の中の代表の反射を覚えておく経路と、毎回 d の範囲で絞ってから選ぶ経路で、反射の一覧が
+    # 1 ビットまで同じ(格子定数を少し動かしたあとも、箱の大きさが変わったあとも)
+    import kaisetsu.reflections.hkl as hkl_module
+
+    sg = SpaceGroup.from_symbol(symbol)
+    p = lattice.parameters
+    lattices = [lattice] + [
+        Lattice(p[0] * f, p[1] * f, p[2] * f, p[3], p[4], p[5]) for f in (1.0 + 1e-7, 0.9997, 1.02)
+    ]
+    cases = [
+        (lat, d_min, d_max)
+        for lat in lattices
+        for d_min in (0.9, 1.3)
+        for d_max in (float("inf"), 4.0)
+    ]
+    reused = [generate_reflections(lat, sg, d_min, d_max) for lat, d_min, d_max in cases]
+    again = [generate_reflections(lat, sg, d_min, d_max) for lat, d_min, d_max in cases]
+    monkeypatch.setattr(hkl_module, "CANDIDATE_CACHE_MAX_BOX", 0)
+    direct = [generate_reflections(lat, sg, d_min, d_max) for lat, d_min, d_max in cases]
+    for a, b, c in zip(reused, again, direct, strict=True):
+        assert len(a) > 0
+        for name in ("hkl", "d", "multiplicity"):
+            x, y, z = getattr(a, name), getattr(b, name), getattr(c, name)
+            assert x.dtype == z.dtype
+            assert x.tobytes() == y.tobytes() == z.tobytes()
+
+
+def test_reflection_list_does_not_share_arrays_with_the_cache() -> None:
+    # 返った配列を書き換えても、次に同じ条件で作った一覧は変わらない
+    lat, sg = Lattice.cubic(5.43094), SpaceGroup.from_symbol("Fd-3m")
+    first = generate_reflections(lat, sg, 1.0)
+    expected = first.hkl.copy()
+    first.hkl[:] = 0
+    first.multiplicity[:] = 0
+    second = generate_reflections(lat, sg, 1.0)
+    assert np.array_equal(second.hkl, expected)
+    assert np.all(second.multiplicity > 0)
+
+
+def test_reused_box_tells_magnetic_groups_apart() -> None:
+    # 操作の並びが同じで時間反転だけが違う群は、覚えた候補を取り違えない。体心の並進が時間反転
+    # つきなら h + k + l が奇数の反射(磁気反射の出る場所)を残し、時間反転なしなら落とす
+    lat = Lattice.orthorhombic(4.0, 5.0, 6.0)
+    centred = ["x,y,z,+1", "x+1/2,y+1/2,z+1/2,{}"]
+    anti = SpaceGroup.from_magnetic_symops(
+        ["x,y,z,+1"], [c.format("-1") for c in centred], name="P_I 1"
+    )
+    plain = SpaceGroup.from_magnetic_symops(
+        ["x,y,z,+1"], [c.format("+1") for c in centred], name="I 1"
+    )
+    assert anti.operations_key != plain.operations_key
+    odd_anti = generate_reflections(lat, anti, 1.2, magnetic=True).hkl.sum(axis=1) % 2
+    odd_plain = generate_reflections(lat, plain, 1.2, magnetic=True).hkl.sum(axis=1) % 2
+    assert odd_anti.any()
+    assert not odd_plain.any()

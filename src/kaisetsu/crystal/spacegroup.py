@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import threading
+from collections import OrderedDict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from functools import cached_property
@@ -32,6 +34,65 @@ FRACTIONAL_TOL = 1e-4
 #: 格子を与えたときの、同じ位置とみなす直交座標の距離の許容差 [Å]。
 #: 3 桁に丸めた (0.333, 0.667, z) は 1/3, 2/3 から 0.002 Å 程度(a ≈ 3 Å)しか離れていない。
 DISTANCE_TOL = 0.01
+
+#: `SpaceGroup.equivalent_positions` の結果を覚えておく数(古いものから捨てる)。1 件は等価位置の
+#: 数 × 32 バイトと鍵で、192 個の一般位置でも 6 kB ほど
+_POSITION_CACHE_SIZE = 8192
+#: 鍵は (操作の中身, 座標のバイト列, 許容差, 格子定数)。どれも 1 ビットまで同じときだけ当たる
+_PositionKey = tuple[
+    bytes, bytes, float | None, tuple[float, float, float, float, float, float] | None
+]
+_position_cache: OrderedDict[_PositionKey, tuple[FloatArray, IntArray]] = OrderedDict()
+#: 格子だけが違う呼び出しのために覚えておくもの。鍵は (操作の中身, 座標のバイト列, 許容差)、
+#: 値は (等価位置, 操作の添字, 残した像と全部の像との差, その「重なる」の判定)。
+#: 1 件は 等価位置の数 × 操作の数 × 25 バイト(4a と 192 個の操作で 19 kB)
+_SiteKey = tuple[bytes, bytes, float | None]
+_SiteGrouping = tuple[FloatArray, IntArray, FloatArray, BoolArray]
+_site_cache: OrderedDict[_SiteKey, _SiteGrouping] = OrderedDict()
+_SITE_CACHE_SIZE = 4096
+#: 覚えておく差と判定の合計の上限と、1 件の上限 [バイト]。古いものから捨てる
+_SITE_CACHE_BYTES = 64_000_000
+_SITE_CACHE_ENTRY_BYTES = 2_000_000
+_site_cache_bytes = 0
+_position_cache_lock = threading.Lock()
+
+
+def _remember_grouping(
+    key: _SiteKey,
+    positions: FloatArray,
+    index: IntArray,
+    differences: FloatArray,
+    close_rows: BoolArray,
+) -> None:
+    """等価位置を選んだときの差と判定を覚える(`SpaceGroup.equivalent_positions`)。"""
+    global _site_cache_bytes
+    size = differences.nbytes + close_rows.nbytes
+    if size > _SITE_CACHE_ENTRY_BYTES:
+        return
+    with _position_cache_lock:
+        old = _site_cache.pop(key, None)
+        if old is not None:
+            _site_cache_bytes -= old[2].nbytes + old[3].nbytes
+        _site_cache[key] = (positions, index, differences, close_rows)
+        _site_cache_bytes += size
+        while len(_site_cache) > 1 and (
+            len(_site_cache) > _SITE_CACHE_SIZE or _site_cache_bytes > _SITE_CACHE_BYTES
+        ):
+            _, dropped = _site_cache.popitem(last=False)
+            _site_cache_bytes -= dropped[2].nbytes + dropped[3].nbytes
+
+
+def forget_equivalent_positions() -> None:
+    """`SpaceGroup.equivalent_positions` が覚えている結果を全部捨てる。
+
+    覚えていてもいなくても返る値は同じ。メモリを空けたいときと、テストで両方の経路を比べる
+    ときに使う。
+    """
+    global _site_cache_bytes
+    with _position_cache_lock:
+        _position_cache.clear()
+        _site_cache.clear()
+        _site_cache_bytes = 0
 
 
 @dataclass(frozen=True, eq=False)
@@ -244,6 +305,7 @@ class SpaceGroup:
                 raise ValueError(tr("磁気対称操作から群を閉じられません(操作が足りません)"))
         self._ops = tuple(SymOp(op.rot, op.trans, table[_op_key(op)]) for op in self._ops)
         self.__dict__.pop("time_reversals", None)
+        self.__dict__.pop("operations_key", None)
         # 積どうしが食い違わないか(θ が群の準同型になっているか)。全部の組 a·b を配列でまとめて
         # 作り、積の操作の θ が θ_a θ_b になっているかを見る(F 格子の立方晶は 192 × 192 組)
         rots, trans, theta = self.rotations, self.translations, self.time_reversals
@@ -387,6 +449,17 @@ class SpaceGroup:
         return np.array([op.time_reversal for op in self._ops], dtype=np.int64)
 
     @cached_property
+    def operations_key(self) -> bytes:
+        """操作の中身(回転・並進・時間反転)をそのまま並べたバイト列。
+
+        操作の並びが 1 ビットまで同じ空間群どうしでだけ等しくなる。空間群だけで決まる計算の結果
+        (等価位置、反射の候補)を覚えておくときの鍵に使う。
+        """
+        return (
+            self.rotations.tobytes() + self.translations.tobytes() + self.time_reversals.tobytes()
+        )
+
+    @cached_property
     def polar_axes(self) -> tuple[int, ...]:
         """原点が対称性で決まらない軸(0 = a、1 = b、2 = c)。
 
@@ -484,20 +557,58 @@ class SpaceGroup:
             op_index: (m,)。positions[i] = ops[op_index[i]](xyz) となる最初の操作の添字。
         """
         x = np.asarray(xyz, dtype=np.float64).reshape(3)
-        pos = (self.rotations @ x + self.translations) % 1.0
-        pos = np.where(pos > 1.0 - 1e-9, 0.0, pos)  # 丸め誤差で 1.0 になった成分を 0 に
-        d = pos[:, None, :] - pos[None, :, :]
-        d -= np.round(d)
-        close = _within_tolerance(d, tol, lattice)
-        taken = np.zeros(len(pos), dtype=bool)
-        keep: list[int] = []
-        for i in range(len(pos)):
-            if taken[i]:
-                continue
-            keep.append(i)
-            taken |= close[i]
-        index = np.array(keep, dtype=np.int64)
-        return pos[index].reshape(-1, 3), index
+        # 結果は操作・座標・許容差・格子だけで決まる。精密化では、動いていないサイトについて同じ
+        # 計算を何千回も頼まれるので(操作が 192 個の群では 1 回が 3.7 万組の距離)、入力が 1 ビット
+        # まで同じなら前の結果を返す
+        key: _PositionKey = (
+            self.operations_key,
+            x.tobytes(),
+            tol,
+            None
+            if lattice is None
+            else (lattice.a, lattice.b, lattice.c, lattice.alpha, lattice.beta, lattice.gamma),
+        )
+        site_key: _SiteKey = key[:3]
+        with _position_cache_lock:
+            hit = _position_cache.get(key)
+            if hit is not None:
+                _position_cache.move_to_end(key)
+            grouping = None if lattice is None or hit is not None else _site_cache.get(site_key)
+            if grouping is not None:
+                _site_cache.move_to_end(site_key)
+        if hit is not None:
+            return hit[0].copy(), hit[1].copy()
+        found: tuple[FloatArray, IntArray] | None = None
+        if grouping is not None:
+            # 格子だけが違う(格子定数が動いた)。像の座標と差は格子によらないので、前に残した像の
+            # 行について「重なる」の判定が前と同じなら、残る像も前と同じになる(下の選び方は、
+            # 残した像の行しか使わない)。残した像の数 × 操作の数の距離で済む
+            positions, index, differences, close_rows = grouping
+            if np.array_equal(_within_tolerance(differences, tol, lattice), close_rows):
+                found = positions, index
+        if found is None:
+            pos = (self.rotations @ x + self.translations) % 1.0
+            pos = np.where(pos > 1.0 - 1e-9, 0.0, pos)  # 丸め誤差で 1.0 になった成分を 0 に
+            d = pos[:, None, :] - pos[None, :, :]
+            d -= np.round(d)
+            close = _within_tolerance(d, tol, lattice)
+            taken = np.zeros(len(pos), dtype=bool)
+            keep: list[int] = []
+            for i in range(len(pos)):
+                if taken[i]:
+                    continue
+                keep.append(i)
+                taken |= close[i]
+            index = np.array(keep, dtype=np.int64)
+            positions = pos[index].reshape(-1, 3)
+            found = positions, index
+            if lattice is not None:
+                _remember_grouping(site_key, positions, index, d[index], close[index])
+        with _position_cache_lock:
+            _position_cache[key] = found
+            while len(_position_cache) > _POSITION_CACHE_SIZE:
+                _position_cache.popitem(last=False)
+        return found[0].copy(), found[1].copy()
 
     def multiplicity(
         self, xyz: npt.ArrayLike, tol: float | None = None, *, lattice: Lattice | None = None

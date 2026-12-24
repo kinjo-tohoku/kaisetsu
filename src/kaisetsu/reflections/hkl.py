@@ -12,6 +12,8 @@ d_min 以上の全ての格子点 hkl を列挙し、ラウエ群で等価なも
 from __future__ import annotations
 
 import math
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 
 import numpy as np
@@ -29,6 +31,18 @@ FloatArray = npt.NDArray[np.float64]
 #: メモリを使い尽くす前に止める(2e7 で int64 の格子が 480 MB)
 MAX_HKL_CANDIDATES = 20_000_000
 BoolArray = npt.NDArray[np.bool_]
+
+#: 候補がこの数以下なら、箱の中の代表の反射と多重度を覚えておいて使い回す(`_box_representatives`)。
+#: 精密化では同じ空間群・同じ箱で何千回も頼まれる。これより大きい箱では、先に d の範囲で絞ってから
+#: 代表を選ぶ(箱全体で選ぶと作業用の配列が大きくなる)
+CANDIDATE_CACHE_MAX_BOX = 2_000_000
+#: 覚えておく箱の数と、行数の合計の上限(1 行 32 バイト)。古いものから捨てる
+_BOX_CACHE_ENTRIES = 64
+_BOX_CACHE_ROWS = 4_000_000
+#: 鍵は (空間群の操作の中身, hmax, kmax, lmax, 消滅する反射も含めるか, 磁気反射を残すか)
+_BoxKey = tuple[bytes, int, int, int, bool, bool]
+_box_cache: OrderedDict[_BoxKey, tuple[IntArray, IntArray]] = OrderedDict()
+_box_cache_lock = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -154,35 +168,71 @@ def generate_reflections(
                 d_min=d_min,
             )
         )
+    empty = ReflectionList(
+        np.zeros((0, 3), dtype=np.int64), np.zeros(0), np.zeros(0, dtype=np.int64)
+    )
+    m = max(hmax, kmax, lmax)
+    limit_min = 1.0 / d_min**2 * (1.0 + 1e-12)
+    limit_max = 1.0 / d_max**2 * (1.0 - 1e-12) if math.isfinite(d_max) else None
+    if n_cand <= CANDIDATE_CACHE_MAX_BOX:
+        # 代表の反射と多重度は空間群と候補の箱だけで決まるので覚えておき、格子定数で変わる
+        # d の範囲の判定だけをやり直す。判定は行ごとに独立なので、絞る順番を入れ替えても
+        # 残る反射とその並びは変わらない
+        cand, cand_mult = _box_representatives(
+            spacegroup, hmax, kmax, lmax, include_absent, magnetic
+        )
+        inv_d2 = lattice.inverse_d_squared(cand)
+        keep = inv_d2 <= limit_min
+        if limit_max is not None:
+            keep &= inv_d2 >= limit_max
+        hkl = cand[keep]
+        mult = cand_mult[keep]
+        if len(hkl) == 0:
+            return empty
+    else:
+        grid = _box_points(hmax, kmax, lmax)
+        inv_d2 = lattice.inverse_d_squared(grid)
+        keep = inv_d2 <= limit_min
+        if limit_max is not None:
+            keep &= inv_d2 >= limit_max
+        hkl_all = grid[keep]
+        if len(hkl_all) == 0:
+            return empty
+        hkl, mult = _representatives(hkl_all, spacegroup, m, include_absent, magnetic)
+
+    d = lattice.d_spacing(hkl)
+    order = np.lexsort((-hkl[:, 2], -hkl[:, 1], -hkl[:, 0], -d))
+    return ReflectionList(hkl[order], d[order], mult[order].astype(np.int64))
+
+
+def _box_points(hmax: int, kmax: int, lmax: int) -> IntArray:
+    """|h| ≤ hmax、|k| ≤ kmax、|l| ≤ lmax の格子点(000 を除く)。"""
     hr = np.arange(-hmax, hmax + 1, dtype=np.int64)
     kr = np.arange(-kmax, kmax + 1, dtype=np.int64)
     lr = np.arange(-lmax, lmax + 1, dtype=np.int64)
     grid = np.stack(np.meshgrid(hr, kr, lr, indexing="ij"), axis=-1).reshape(-1, 3)
-    grid = grid[np.any(grid != 0, axis=1)]
+    return np.asarray(grid[np.any(grid != 0, axis=1)], dtype=np.int64)
 
-    inv_d2 = lattice.inverse_d_squared(grid)
-    keep = inv_d2 <= 1.0 / d_min**2 * (1.0 + 1e-12)
-    if math.isfinite(d_max):
-        keep &= inv_d2 >= 1.0 / d_max**2 * (1.0 - 1e-12)
-    hkl_all = grid[keep]
-    if len(hkl_all) == 0:
-        return ReflectionList(
-            np.zeros((0, 3), dtype=np.int64), np.zeros(0), np.zeros(0, dtype=np.int64)
-        )
 
-    # 代表 hkl と安定化部分群の大きさ
-    m = max(hmax, kmax, lmax)
+def _representatives(
+    points: IntArray, spacegroup: SpaceGroup, m: int, include_absent: bool, magnetic: bool
+) -> tuple[IntArray, IntArray]:
+    """格子点の集まりから、代表の反射(消滅則で消えるものを除く)と多重度を取り出す。
+
+    m は位取りに使う指数の上限(候補の箱の max(hmax, kmax, lmax))。どの判定も行ごとに独立で、
+    ほかの行に何があるかによらない。
+    """
     base = 2 * m + 1
-    own_key = _hkl_key(hkl_all, base, m)
+    own_key = _hkl_key(points, base, m)
     best_key = own_key.copy()
-    stabilizer = np.zeros(len(hkl_all), dtype=np.int64)
+    stabilizer = np.zeros(len(points), dtype=np.int64)
     laue = spacegroup.laue_rotations
     for rot in laue:
-        hr_ = hkl_all @ rot
-        stabilizer += np.all(hr_ == hkl_all, axis=1)
+        hr_ = points @ rot
+        stabilizer += np.all(hr_ == points, axis=1)
         np.maximum(best_key, _hkl_key(hr_, base, m), out=best_key)
     is_rep = own_key == best_key
-    hkl = hkl_all[is_rep]
+    hkl = points[is_rep]
     mult = len(laue) // stabilizer[is_rep]
 
     if not include_absent:
@@ -190,7 +240,39 @@ def generate_reflections(
         present = ~absent
         hkl = hkl[present]
         mult = mult[present]
+    return hkl, np.asarray(mult, dtype=np.int64)
 
-    d = lattice.d_spacing(hkl)
-    order = np.lexsort((-hkl[:, 2], -hkl[:, 1], -hkl[:, 0], -d))
-    return ReflectionList(hkl[order], d[order], mult[order].astype(np.int64))
+
+def _box_representatives(
+    spacegroup: SpaceGroup,
+    hmax: int,
+    kmax: int,
+    lmax: int,
+    include_absent: bool,
+    magnetic: bool,
+) -> tuple[IntArray, IntArray]:
+    """候補の箱の中の代表の反射と多重度。空間群と箱が同じなら前に求めたものを返す。
+
+    返す配列は書き換えられない(覚えているものそのものなので)。
+    """
+    key: _BoxKey = (spacegroup.operations_key, hmax, kmax, lmax, include_absent, magnetic)
+    with _box_cache_lock:
+        hit = _box_cache.get(key)
+        if hit is not None:
+            _box_cache.move_to_end(key)
+    if hit is not None:
+        return hit
+    hkl, mult = _representatives(
+        _box_points(hmax, kmax, lmax), spacegroup, max(hmax, kmax, lmax), include_absent, magnetic
+    )
+    hkl.flags.writeable = False
+    mult.flags.writeable = False
+    with _box_cache_lock:
+        _box_cache[key] = (hkl, mult)
+        rows = sum(len(v[0]) for v in _box_cache.values())
+        while len(_box_cache) > 1 and (
+            len(_box_cache) > _BOX_CACHE_ENTRIES or rows > _BOX_CACHE_ROWS
+        ):
+            _, dropped = _box_cache.popitem(last=False)
+            rows -= len(dropped[0])
+    return hkl, mult

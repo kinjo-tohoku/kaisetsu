@@ -168,3 +168,80 @@ def test_equivalent_positions_fd3m_8a() -> None:
     }
     got = {tuple(np.round(p, 6)) for p in pos}
     assert got == expected
+
+
+def test_equivalent_positions_reuse_keeps_results_exact() -> None:
+    # 同じ入力なら前の結果を返すが、返った配列を書き換えても次の結果は変わらず、
+    # 格子や許容差が違えば計算し直す
+    from kaisetsu.crystal.lattice import Lattice
+
+    sg = SpaceGroup.from_symbol("Fm-3m")
+    small, large = Lattice.cubic(5.0), Lattice.cubic(30.0)
+    x = (0.0005, 0.0, 0.0)  # 像どうしの距離は a = 5 Å で 0.005 Å 以下、a = 30 Å で 0.02 Å 以上
+    pos, idx = sg.equivalent_positions(x, lattice=small)
+    assert len(pos) == 4  # 許容差 0.01 Å の中なので、原点(4a)と同じ数にまとまる
+    kept = pos.copy(), idx.copy()
+    pos[:] = -1.0
+    idx[:] = -1
+    pos2, idx2 = sg.equivalent_positions(x, lattice=small)
+    assert pos2.tobytes() == kept[0].tobytes()
+    assert idx2.tobytes() == kept[1].tobytes()
+    assert len(sg.equivalent_positions(x, lattice=large)[0]) == 24  # 24e (x, 0, 0)
+    assert len(sg.equivalent_positions(x, 0.1, lattice=large)[0]) == 4
+    assert len(sg.equivalent_positions(x)[0]) == 24  # 分率座標の許容差 1e-4 では別の位置
+
+
+@pytest.mark.parametrize(
+    ("symbol", "cell"),
+    [
+        ("Fm-3m", (5.46, 5.46, 5.46, 90.0, 90.0, 90.0)),
+        ("Ia-3d", (12.0, 12.0, 12.0, 90.0, 90.0, 90.0)),
+        ("R-3c", (4.76, 4.76, 12.99, 90.0, 90.0, 120.0)),
+        ("P63/mmc", (3.2, 3.2, 5.2, 90.0, 90.0, 120.0)),
+        ("P21/c", (5.0, 6.0, 7.0, 90.0, 100.0, 90.0)),
+    ],
+)
+def test_equivalent_positions_after_a_cell_change_match_a_fresh_calculation(
+    symbol: str, cell: tuple[float, ...]
+) -> None:
+    # 格子定数だけが動いたときは前の選び方を確かめ直して使う。覚えたものを全部捨ててから計算した
+    # 結果と 1 ビットまで同じ(特殊位置、特殊位置のすぐそば、一般位置。格子を大きく変えて
+    # まとまり方が変わる場合も)
+    from kaisetsu.crystal.lattice import Lattice
+    from kaisetsu.crystal.spacegroup import forget_equivalent_positions
+
+    sg = SpaceGroup.from_symbol(symbol)
+    a, b, c, al, be, ga = cell
+    lattices = [
+        Lattice(a * f, b * f, c * g, al, be, ga)
+        for f, g in ((1.0, 1.0), (1.0 + 1e-7, 1.0), (1.0003, 0.9998), (6.0, 6.0), (1.0, 1.0))
+    ]
+    sites = [
+        (0.0, 0.0, 0.0),
+        (0.25, 0.25, 0.25),
+        (1 / 3, 2 / 3, 0.25),
+        (0.333, 0.667, 0.25),
+        (0.0005, 0.0, 0.0),
+        (0.3064, 0.0, 0.25),
+        (0.11, 0.23, 0.37),
+    ]
+    forget_equivalent_positions()
+    reused = [sg.equivalent_positions(x, lattice=lat) for lat in lattices for x in sites]
+    fresh = []
+    for lat in lattices:
+        for x in sites:
+            forget_equivalent_positions()
+            fresh.append(sg.equivalent_positions(x, lattice=lat))
+    for (p1, i1), (p2, i2) in zip(reused, fresh, strict=True):
+        assert p1.tobytes() == p2.tobytes()
+        assert i1.tobytes() == i2.tobytes()
+
+
+def test_operations_key_is_the_same_only_for_the_same_operations() -> None:
+    assert (
+        SpaceGroup.from_symbol("Pnma").operations_key == SpaceGroup.from_number(62).operations_key
+    )
+    assert (
+        SpaceGroup.from_symbol("Pnma").operations_key
+        != SpaceGroup.from_symbol("Pbnm").operations_key
+    )
