@@ -293,9 +293,13 @@ def _add_profile(
         else:
             gauss = math.exp(ex) / gd
         o[i] += wg * (eta * (lc / (1.0 + 4.0 * dx * dx / f2)) + e1 * gauss)
-    for i in range(lb, n):
-        dx = xs[i] - delta
-        o[i] += wg * (eta * (lc / (1.0 + 4.0 * dx * dx / f2)))
+    # 高角側の裾は、切り出してから 0 始まりの添字で回す。`for i in range(lb, n)` の形では
+    # まとめて計算するコードにならず、同じ計算に約 5 倍の時間がかかる(点ごとの演算は同じ)
+    xt = xs[lb:]
+    ot = o[lb:]
+    for i in range(n - lb):
+        dx = xt[i] - delta
+        ot[i] += wg * (eta * (lc / (1.0 + 4.0 * dx * dx / f2)))
 
 
 @nb.njit(cache=True, error_model="numpy")
@@ -323,9 +327,11 @@ def _set_profile(
         else:
             gauss = math.exp(ex) / gd
         o[i] = amp * (eta * (lc / (1.0 + 4.0 * dx * dx / f2)) + e1 * gauss)
-    for i in range(lb, n):
-        dx = xs[i] - pk
-        o[i] = amp * (eta * (lc / (1.0 + 4.0 * dx * dx / f2)))
+    xt = xs[lb:]
+    ot = o[lb:]
+    for i in range(n - lb):
+        dx = xt[i] - pk
+        ot[i] = amp * (eta * (lc / (1.0 + 4.0 * dx * dx / f2)))
 
 
 @nb.njit(cache=True, parallel=True, error_model="numpy")
