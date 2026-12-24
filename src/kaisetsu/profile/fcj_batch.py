@@ -134,7 +134,7 @@ def _fcj_weight(
 
 
 @nb.njit(cache=True, parallel=True)
-def _batch_kernel(
+def _reference_kernel(
     x: FloatArray,
     pos: FloatArray,
     fwhm_g: FloatArray,
@@ -154,6 +154,11 @@ def _batch_kernel(
     tab_n: IntArray,
     out: FloatArray,
 ) -> None:
+    """窓の全部の点で pseudo-Voigt をそのまま計算する核(基準)。
+
+    x が昇順でないときに使う。`_batch_kernel` はこれと同じ値(ビットまで)を速く出すもので、
+    テストがこの核と比べる。
+    """
     rad = math.pi / 180.0
     apb = s_l + h_l
     small = min(s_l, h_l)
@@ -227,6 +232,208 @@ def _batch_kernel(
                 out[off + i - a] *= scale
 
 
+#: ガウス項がローレンツ項のこの倍率より小さければ、足しても倍精度の値は変わらない。
+#: a の隣の倍精度数までの間隔 u は 2^-53 |a| より大きいので、|b| < 2^-56 |a| なら |b| < u/8 で、
+#: a + b は(a が 2 のべきでも)a に丸まる。式の値の丸め誤差の分の余裕は 4 倍ある
+_NEGLIGIBLE = 2.0**-56
+#: 面積 1 のガウス関数とローレンツ関数の頂点の高さ × Γ(2 √(ln 2 / π) と 2 / π)
+_GAUSS_PEAK = 0.9394372786996513
+_LORENTZ_PEAK = 0.6366197723675814
+_FOUR_LN2 = 2.772588722239781
+_SQRT8LN2 = 2.3548200450309493
+_SQRT2PI = 2.5066282746310002
+
+
+@nb.njit(cache=True, error_model="numpy")
+def _gauss_cutoff(eta: float) -> float:
+    """|dx| / Γ がこの値以上なら、ガウス項を足しても pseudo-Voigt の倍精度の値が変わらない。
+
+    pV = η L + (1 - η) G で、t = |dx| / Γ のとき
+    (1 - η) G / (η L) = (1 - η) / η × (G(0) / L(0)) exp(-4 ln2 t²) (1 + 4 t²)。
+    これは t > 0.34 で単調に減るので、`_NEGLIGIBLE` を下回る最初の t(0.25 刻み)を返す。
+    η が 0 以下のときは 16(その外では `pseudo_voigt_point` もガウス項を 0 にしている。
+    指数が -700 より小さくなるのは t > 15.9)。
+    """
+    if not eta > 0.0:
+        return 16.0
+    c = abs(1.0 - eta) / eta * (_GAUSS_PEAK / _LORENTZ_PEAK)
+    t = 1.0
+    while t < 16.0:
+        if c * math.exp(-_FOUR_LN2 * t * t) * (1.0 + 4.0 * t * t) < _NEGLIGIBLE:
+            return t
+        t += 0.25
+    return 16.0
+
+
+@nb.njit(cache=True, error_model="numpy")
+def _add_profile(
+    o: FloatArray, xs: FloatArray, delta: float, wg: float, fwhm: float, eta: float, tc: float
+) -> None:
+    """o += wg × pV(xs - delta)。xs は昇順。裾(|dx| >= tc Γ)ではガウス項を計算しない。
+
+    式と演算の順序は `pseudo_voigt_point` と同じ(裾で省くのは、足しても値が変わらない項だけ)。
+    """
+    n = xs.shape[0]
+    la = np.searchsorted(xs, delta - tc * fwhm)
+    lb = np.searchsorted(xs, delta + tc * fwhm)
+    lc = 2.0 / (math.pi * fwhm)
+    f2 = fwhm * fwhm
+    for i in range(0, la):
+        dx = xs[i] - delta
+        o[i] += wg * (eta * (lc / (1.0 + 4.0 * dx * dx / f2)))
+    sig = fwhm / _SQRT8LN2
+    s2 = sig * sig
+    gd = sig * _SQRT2PI
+    e1 = 1.0 - eta
+    for i in range(la, lb):
+        dx = xs[i] - delta
+        ex = -0.5 * dx * dx / s2
+        if ex < -700.0:
+            gauss = 0.0
+        else:
+            gauss = math.exp(ex) / gd
+        o[i] += wg * (eta * (lc / (1.0 + 4.0 * dx * dx / f2)) + e1 * gauss)
+    for i in range(lb, n):
+        dx = xs[i] - delta
+        o[i] += wg * (eta * (lc / (1.0 + 4.0 * dx * dx / f2)))
+
+
+@nb.njit(cache=True, error_model="numpy")
+def _set_profile(
+    o: FloatArray, xs: FloatArray, pk: float, amp: float, fwhm: float, eta: float, tc: float
+) -> None:
+    """o = amp × pV(xs - pk)(非対称の無いピーク)。`_add_profile` と同じ分け方。"""
+    n = xs.shape[0]
+    la = np.searchsorted(xs, pk - tc * fwhm)
+    lb = np.searchsorted(xs, pk + tc * fwhm)
+    lc = 2.0 / (math.pi * fwhm)
+    f2 = fwhm * fwhm
+    for i in range(0, la):
+        dx = xs[i] - pk
+        o[i] = amp * (eta * (lc / (1.0 + 4.0 * dx * dx / f2)))
+    sig = fwhm / _SQRT8LN2
+    s2 = sig * sig
+    gd = sig * _SQRT2PI
+    e1 = 1.0 - eta
+    for i in range(la, lb):
+        dx = xs[i] - pk
+        ex = -0.5 * dx * dx / s2
+        if ex < -700.0:
+            gauss = 0.0
+        else:
+            gauss = math.exp(ex) / gd
+        o[i] = amp * (eta * (lc / (1.0 + 4.0 * dx * dx / f2)) + e1 * gauss)
+    for i in range(lb, n):
+        dx = xs[i] - pk
+        o[i] = amp * (eta * (lc / (1.0 + 4.0 * dx * dx / f2)))
+
+
+@nb.njit(cache=True, parallel=True, error_model="numpy")
+def _batch_kernel(
+    x: FloatArray,
+    pos: FloatArray,
+    fwhm_g: FloatArray,
+    fwhm_l: FloatArray,
+    inten: FloatArray,
+    i0: IntArray,
+    i1: IntArray,
+    offsets: IntArray,
+    two_phi_min: FloatArray,
+    two_phi_infl: FloatArray,
+    s_l: float,
+    h_l: float,
+    method: int,
+    tab_idx: IntArray,
+    tab_x: FloatArray,
+    tab_w: FloatArray,
+    tab_n: IntArray,
+    out: FloatArray,
+) -> None:
+    """`_reference_kernel` と同じ値を出す核。x は昇順であること。
+
+    ピークの窓は幅の 50〜75 倍あるが、ガウス項が効くのは中心の数幅だけなので、求積の節点ごとに
+    窓を「裾・中心・裾」に分け、裾ではローレンツ項だけを計算する(`_gauss_cutoff`)。裾のループに
+    exp が無くなり、割り算の 0 の検査も無い(error_model="numpy")ので、まとめて計算できる。
+    このファイルの割り算の分母は 0 にならない(幅は 1e-6 以上、cos は 90° でも 0 にならない)。
+    """
+    rad = math.pi / 180.0
+    apb = s_l + h_l
+    small = min(s_l, h_l)
+    asym = s_l > 0.0 or h_l > 0.0
+    for p in nb.prange(pos.shape[0]):
+        a = i0[p]
+        b = i1[p]
+        if b <= a:
+            continue
+        off = offsets[p]
+        xs = x[a:b]
+        o = out[off : off + b - a]
+        fwhm, eta = tch_fwhm_eta(fwhm_g[p], fwhm_l[p])
+        tc = _gauss_cutoff(eta)
+        amp = inten[p]
+        pk = pos[p]
+        if not asym:
+            _set_profile(o, xs, pk, amp, fwhm, eta, tc)
+            continue
+        cos2t = math.cos(pk * rad)
+        sin2t = math.sin(pk * rad)
+        cos2t2 = cos2t * cos2t
+        sin2t2 = sin2t * sin2t
+        tpm = two_phi_min[p]
+        span_infl = abs(two_phi_infl[p] - tpm)
+        t = tab_idx[p]
+        nn = tab_n[t]
+        o[:] = 0.0
+        sum_wg = 0.0
+        if method == 0:
+            for k in range(nn):
+                delta = tpm + (pk - tpm) * tab_x[t, k]
+                g = _fcj_weight(delta, pk, tpm, span_infl, cos2t, cos2t2, sin2t2, apb, small)
+                wg = tab_w[t, k] * g
+                sum_wg += wg
+                _add_profile(o, xs, delta, wg, fwhm, eta, tc)
+        else:
+            span = pk - tpm
+            if span == 0.0:
+                _set_profile(o, xs, pk, amp, fwhm, eta, tc)
+                continue
+            ratio = (pk - two_phi_infl[p]) / span
+            if ratio < 0.0:
+                ratio = 0.0
+            if ratio > 1.0:
+                ratio = 1.0
+            u_infl = math.sqrt(ratio)
+            for panel in range(2):
+                if panel == 0:
+                    ua, ub = 0.0, u_infl
+                else:
+                    ua, ub = u_infl, 1.0
+                if ub - ua < 1e-12:
+                    continue
+                half = 0.5 * (ub - ua)
+                mid = 0.5 * (ub + ua)
+                for k in range(nn):
+                    u = mid + half * tab_x[t, k]
+                    delta = pk - span * u * u
+                    g = _fcj_weight(delta, pk, tpm, span_infl, cos2t, cos2t2, sin2t2, apb, small)
+                    wg = tab_w[t, k] * half * g * 2.0 * span * u
+                    sum_wg += wg
+                    _add_profile(o, xs, delta, wg, fwhm, eta, tc)
+        if sum_wg != 0.0:
+            scale = amp / sum_wg
+            for i in range(b - a):
+                o[i] *= scale
+
+
+@nb.njit(cache=True)
+def _tch_fwhm_all(fwhm_g: FloatArray, fwhm_l: FloatArray) -> FloatArray:
+    """全ピークの TCH の全 FWHM(1 本ずつ `tch_fwhm_eta` を呼ぶのと同じ値)。"""
+    out = np.empty(fwhm_g.shape[0])
+    for i in range(fwhm_g.shape[0]):
+        out[i] = tch_fwhm_eta(fwhm_g[i], fwhm_l[i])[0]
+    return out
+
+
 def fcj_profile_batch(
     x: FloatArray,
     pos: FloatArray,
@@ -268,18 +475,19 @@ def fcj_profile_batch(
             tab_idx = quadrature_table_index(pos_c, tpm, fl)
             tab_x, tab_w, tab_n = _node_tables()
         else:
-            fwhm_tot = np.array(
-                [tch_fwhm_eta(float(a), float(b))[0] for a, b in zip(fg, fl, strict=True)]
-            )
-            tab_idx = substitution_table_index(pos_c, tpm, fwhm_tot)
+            tab_idx = substitution_table_index(pos_c, tpm, _tch_fwhm_all(fg, fl))
             tab_x, tab_w, tab_n = _full_tables()
     else:
         tpm = pos_c.copy()
         tpi = pos_c.copy()
         tab_idx = np.zeros(n, dtype=np.int64)
         tab_x, tab_w, tab_n = _full_tables()
-    _batch_kernel(
-        np.ascontiguousarray(x, dtype=np.float64),
+    xc = np.ascontiguousarray(x, dtype=np.float64)
+    # 速い核は窓の中の x が昇順であることを使う。そうでない x(普通のデータには無い)は基準の核で
+    ascending = xc.size < 2 or bool(np.all(xc[1:] >= xc[:-1]))
+    kernel = _batch_kernel if ascending else _reference_kernel
+    kernel(
+        xc,
         pos_c,
         fg,
         fl,
