@@ -2009,16 +2009,22 @@ class Project:
             out.append(pc)
         return out
 
-    def calculate(self, hist: int = 0, *, pawley: bool = True) -> PatternResult:
-        """パターンを計算する。Pawley 相があれば反射強度を線形最小二乗で解いて反映する。"""
+    def calculate(self, hist: int = 0, *, pawley: bool = True, peaks: bool = True) -> PatternResult:
+        """パターンを計算する。Pawley 相があれば反射強度を線形最小二乗で解いて反映する。
+
+        peaks が偽なら、反射ごとの寄与の配列を作らない(計算値は同じ)。数値微分の列のように、
+        計算値だけを使ってすぐ捨てる計算のためのもの。Pawley の相があるヒストグラム(強度を解くのに
+        寄与が要る)と TOF では、peaks が偽でも寄与を作る。
+        """
         h = self.histograms[hist]
-        res = self._calculate_raw(hist, h)
-        if pawley and any(self.phases[n].pawley for n in h.contributions):
+        has_pawley = any(self.phases[n].pawley for n in h.contributions)
+        res = self._calculate_raw(hist, h, peaks=peaks or has_pawley)
+        if pawley and has_pawley:
             self._pawley_solve(hist, h, res)
         h.result = res
         return res
 
-    def _calculate_raw(self, hist: int, h: HistogramEntry) -> PatternResult:
+    def _calculate_raw(self, hist: int, h: HistogramEntry, *, peaks: bool = True) -> PatternResult:
         """Pawley の線形解を含まない素のパターン計算(CW / TOF で分岐)。"""
         if isinstance(h.instrument, TOFInstrument):
             return calculate_pattern_tof(
@@ -2044,6 +2050,7 @@ class Project:
             fcj_method=h.fcj_method,
             anomalous=h.anomalous,
             scattering_override=h.scattering_overrides(),
+            store_peaks=peaks,
         )
 
     def phase_pattern(self, hist: int, phase: str) -> FloatArray:
@@ -2085,6 +2092,7 @@ class Project:
                 fcj_method=h.fcj_method,
                 anomalous=h.anomalous,
                 scattering_override=h.scattering_overrides(),
+                store_peaks=False,
             )
         return np.asarray(res.y_bragg, dtype=np.float64)
 
@@ -2168,6 +2176,8 @@ class Project:
             tbl.intensity_total = a
             tbl.f2 = new_f2
             tbl.contributions = [p * ak if len(p) else p for p, ak in zip(profs, a, strict=True)]
+            tbl.contrib_flat = None
+            tbl.contrib_offsets = None
             ph.pawley_solutions[i] = PawleySolution(a, sig, y_phase, sol.chi2, [])
         res.y_calc = y_calc
 
@@ -2292,7 +2302,8 @@ class Project:
         from kaisetsu.refine.jacobian import project_jacobian
 
         fn = self.residuals_with_penalty if with_penalty else self.residuals
-        jac = project_jacobian(self, base, residual_fn=fn)
+        # 数値微分の列は残差しか使わないので、反射ごとの寄与を作らない計算で済ませる
+        jac = project_jacobian(self, base, residual_fn=fn, perturbed_fn=lambda: fn(peaks=False))
         if with_penalty and self.restraints:
             # 解析列(背景・スケール・構造パラメータ)はデータの行しか埋めない。ソフト拘束の行は
             # 座標と格子定数に依存するので、拘束の残差だけを微分して入れ直す
@@ -2320,9 +2331,12 @@ class Project:
         n = n_penalty_rows(self) if self.penalize_negative_widths else 0
         return n + len(self.restraints)
 
-    def residuals_with_penalty(self) -> FloatArray:
-        """残差の末尾に幅の罰則行とソフト拘束の行を付けたもの(精密化の目的関数)。"""
-        r = self.residuals()
+    def residuals_with_penalty(self, *, peaks: bool = True) -> FloatArray:
+        """残差の末尾に幅の罰則行とソフト拘束の行を付けたもの(精密化の目的関数)。
+
+        peaks は `residuals` と同じ。
+        """
+        r = self.residuals(peaks=peaks)
         parts = [r]
         if self.penalize_negative_widths:
             pen = self.width_penalty()
@@ -2416,10 +2430,15 @@ class Project:
             else:
                 h.frozen_weight = None
 
-    def residuals(self) -> FloatArray:
+    def residuals(self, *, peaks: bool = True) -> FloatArray:
+        """重み付きの残差(全ヒストグラムと PDF)。各ヒストグラムの result を今の状態にする。
+
+        peaks が偽なら、result に反射ごとの寄与を作らない(`calculate` を参照。残差は同じ)。
+        その result は微分の解析列や報告には使えないので、呼んだ側が前の result に戻すこと。
+        """
         parts = []
         for i, h in enumerate(self.histograms):
-            res = self.calculate(i)
+            res = self.calculate(i, peaks=peaks)
             m = h.mask()
             if h.model_weights and h.frozen_weight is None:
                 # 精密化の外から呼ばれた(保存したプロジェクトを開いた直後の走査など)

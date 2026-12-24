@@ -25,7 +25,7 @@ import numpy.typing as npt
 
 from kaisetsu.i18n import tr
 from kaisetsu.profile.fcj import _NTERMS, _half_gauss_legendre
-from kaisetsu.profile.pseudo_voigt import pseudo_voigt_point, tch_fwhm_eta
+from kaisetsu.profile.pseudo_voigt import pseudo_voigt_point, tch_fwhm_each, tch_fwhm_eta
 
 FloatArray = npt.NDArray[np.float64]
 IntArray = npt.NDArray[np.int64]
@@ -425,15 +425,6 @@ def _batch_kernel(
                 o[i] *= scale
 
 
-@nb.njit(cache=True)
-def _tch_fwhm_all(fwhm_g: FloatArray, fwhm_l: FloatArray) -> FloatArray:
-    """全ピークの TCH の全 FWHM(1 本ずつ `tch_fwhm_eta` を呼ぶのと同じ値)。"""
-    out = np.empty(fwhm_g.shape[0])
-    for i in range(fwhm_g.shape[0]):
-        out[i] = tch_fwhm_eta(fwhm_g[i], fwhm_l[i])[0]
-    return out
-
-
 def fcj_profile_batch(
     x: FloatArray,
     pos: FloatArray,
@@ -475,7 +466,7 @@ def fcj_profile_batch(
             tab_idx = quadrature_table_index(pos_c, tpm, fl)
             tab_x, tab_w, tab_n = _node_tables()
         else:
-            tab_idx = substitution_table_index(pos_c, tpm, _tch_fwhm_all(fg, fl))
+            tab_idx = substitution_table_index(pos_c, tpm, tch_fwhm_each(fg, fl))
             tab_x, tab_w, tab_n = _full_tables()
     else:
         tpm = pos_c.copy()

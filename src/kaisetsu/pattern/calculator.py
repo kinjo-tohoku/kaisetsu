@@ -26,6 +26,7 @@ from kaisetsu.crystal.structure import Structure
 from kaisetsu.errors import PatternSizeError
 from kaisetsu.i18n import tr
 from kaisetsu.pattern.instrument import CWInstrument, GeometryKind, SampleGeometry
+from kaisetsu.pattern.peak_windows import add_windows, merge_windows
 from kaisetsu.profile.corrections import (
     axis_cos2,
     cylinder_absorption,
@@ -36,7 +37,7 @@ from kaisetsu.profile.corrections import (
     surface_roughness_suortti,
 )
 from kaisetsu.profile.fcj_batch import fcj_profile_batch
-from kaisetsu.profile.pseudo_voigt import tch_fwhm_eta
+from kaisetsu.profile.pseudo_voigt import tch_fwhm_each
 from kaisetsu.profile.stephens import stephens_fwhm
 from kaisetsu.profile.texture import symmetrized_harmonics, texture_factor
 from kaisetsu.reflections.hkl import ReflectionList
@@ -231,9 +232,60 @@ class PeakTable:
     contributions: list[FloatArray] = field(default_factory=list)
     #: 変調構造の衛星反射の次数 m(散乱ベクトルは hkl + m q)。変調構造でなければ None
     satellite: IntArray | None = None
+    #: contributions の中身を 1 本につないだ配列と、反射ごとの開始位置(contributions の各要素は
+    #: この配列の一部分)。微分の組み立てが反射ごとの配列をたどらずに済むように持つ。
+    #: contributions を別の配列に差し替えたら None に戻す
+    contrib_flat: FloatArray | None = None
+    contrib_offsets: IntArray | None = None
 
     def windows(self) -> list[tuple[int, int]]:
         return [(int(a), int(b)) for a, b in zip(self.window_start, self.window_stop, strict=True)]
+
+    def set_contributions(
+        self, parts: Sequence[tuple[FloatArray, IntArray, IntArray, IntArray]]
+    ) -> None:
+        """波長成分ごとの寄与から、全波長を合わせた寄与を作る。
+
+        parts の各要素は (値, 開始位置, 窓の始まり, 窓の長さ)で、値は `fcj_profile_batch` の
+        平らな配列。成分が 1 つならその配列をそのまま持ち、2 つ以上なら反射ごとに全成分の窓を覆う
+        範囲で足し合わせる(足す順序は成分の順)。窓の無い反射の寄与は長さ 0。
+        """
+        n_refl = len(self.hkl)
+        if len(parts) == 1:
+            flat, offsets, starts, lengths = parts[0]
+            has = lengths > 0
+            self.window_start = np.where(has, starts, 0).astype(np.int64)
+            self.window_stop = np.where(has, starts + lengths, 0).astype(np.int64)
+        else:
+            far = np.iinfo(np.int64).max
+            lo = np.full(n_refl, far, dtype=np.int64)
+            hi = np.zeros(n_refl, dtype=np.int64)
+            for _values, _offsets, starts, lengths in parts:
+                has = lengths > 0
+                lo = np.where(has, np.minimum(lo, starts), lo)
+                hi = np.where(has, np.maximum(hi, starts + lengths), hi)
+            seen = lo != far
+            self.window_start = np.where(seen, lo, 0).astype(np.int64)
+            self.window_stop = np.where(seen, hi, 0).astype(np.int64)
+            sizes = self.window_stop - self.window_start
+            offsets = np.zeros(n_refl, dtype=np.int64)
+            if n_refl > 1:
+                offsets[1:] = np.cumsum(sizes)[:-1]
+            flat = np.zeros(int(sizes.sum()), dtype=np.float64)
+            current_start = np.zeros(n_refl, dtype=np.int64)
+            current_stop = np.zeros(n_refl, dtype=np.int64)
+            count = np.zeros(n_refl, dtype=np.int64)
+            for values, part_offsets, starts, lengths in parts:
+                merge_windows(
+                    flat, offsets, self.window_start, current_start, current_stop, count,
+                    values, part_offsets, starts, lengths,
+                )  # fmt: skip
+        sizes = self.window_stop - self.window_start
+        self.contrib_flat = flat
+        self.contrib_offsets = offsets
+        self.contributions = [
+            flat[o : o + n] for o, n in zip(offsets.tolist(), sizes.tolist(), strict=True)
+        ]
 
 
 @dataclass
@@ -300,6 +352,7 @@ def calculate_pattern(
     scattering_override: Mapping[str, complex] | None = None,
     fcj_method: str = "accurate",
     max_window_points: int = MAX_WINDOW_POINTS,
+    store_peaks: bool = True,
 ) -> PatternResult:
     """パターンを計算する。
 
@@ -319,6 +372,8 @@ def calculate_pattern(
         scattering_override: 散乱種 → 散乱因子そのものの上書き(検証用、中性子の b など)
         max_window_points: ピーク窓の点数の合計の上限。超えたら `PatternSizeError`
             (ピーク幅の発散)
+        store_peaks: 偽なら、反射ごとの寄与(`PeakTable.contributions` と窓)を作らない。計算値
+            (y_calc, y_phases)は同じ。数値微分の列や走査のように計算値だけが要るときに使う
     """
     xa = np.asarray(x, dtype=np.float64).ravel()
     if sample is None:
@@ -368,9 +423,8 @@ def calculate_pattern(
             )
         volume = st.lattice.volume
         n_refl = len(refl)
-        w_start = np.zeros(n_refl, dtype=np.int64)
-        w_stop = np.zeros(n_refl, dtype=np.int64)
-        contrib: list[FloatArray | None] = [None] * n_refl
+        # 波長成分ごとの寄与(平らな配列、開始位置、窓の始まり、窓の長さ)
+        parts: list[tuple[FloatArray, IntArray, IntArray, IntArray]] = []
         inten_total = np.zeros(n_refl)
 
         po = ph.orientation_factor(refl.hkl)
@@ -410,9 +464,6 @@ def calculate_pattern(
             ok = np.isfinite(pos)
             ext = ph.extinction_factor(f2, wl, np.where(ok, pos, 90.0), rad.is_xray)
             inten = ph.scale * ratio / volume * refl.multiplicity * f2 * corr * po * ext
-            fwhm = np.array(
-                [tch_fwhm_eta(float(a), float(b))[0] for a, b in zip(fg, fl, strict=True)]
-            )
             # ピーク窓(GSAS-II と同じ規則: 低角側 50 幅 + 軸発散分、高角側 75 幅。90° を越えたら
             # 入れ替え。幅は Γ_G + Γ_L で TCH の全 FWHM より少し大きい)をまとめて決め、全ピークを
             # 一括計算する。この式はここだけにある(以前あった同じ式の関数 peak_window は未使用の
@@ -446,22 +497,12 @@ def calculate_pattern(
                 instrument.h_l,
                 method=fcj_method,
             )
-            for i in np.nonzero(lengths > 0)[0]:
-                a, b = int(i0[i]), int(i1[i])
-                part = out[offsets[i] : offsets[i] + lengths[i]]
-                yp[a:b] += part
-                inten_total[i] += inten[i]
-                prev = contrib[i]
-                if prev is None:
-                    w_start[i], w_stop[i] = a, b
-                    contrib[i] = part.copy()
-                else:
-                    s0, s1 = min(int(w_start[i]), a), max(int(w_stop[i]), b)
-                    merged = np.zeros(s1 - s0)
-                    merged[w_start[i] - s0 : w_stop[i] - s0] += prev
-                    merged[a - s0 : b - s0] += part
-                    w_start[i], w_stop[i] = s0, s1
-                    contrib[i] = merged
+            # 反射の順に窓の値を足す(反射 1 本ずつ配列を切り出して足すのと同じ順序の足し算)
+            add_windows(yp, out, offsets, i0, lengths)
+            has_window = lengths > 0
+            inten_total[has_window] += inten[has_window]
+            if store_peaks:
+                parts.append((out, offsets, i0, lengths))
             if table is None:
                 table = PeakTable(
                     hkl=refl.hkl,
@@ -470,16 +511,18 @@ def calculate_pattern(
                     two_theta=pos,
                     f2=f2,
                     intensity=inten,
-                    fwhm=fwhm,
+                    fwhm=tch_fwhm_each(
+                        np.ascontiguousarray(fg, dtype=np.float64),
+                        np.ascontiguousarray(fl, dtype=np.float64),
+                    ),
                     fwhm_gauss=fg,
                     fwhm_lorentz=fl,
                     satellite=refl.satellite,
                 )
         if table is not None:
             table.intensity_total = inten_total
-            table.window_start = w_start
-            table.window_stop = w_stop
-            table.contributions = [c if c is not None else np.zeros(0) for c in contrib]
+            if store_peaks:
+                table.set_contributions(parts)
         y_phases.append(yp)
         y_total += yp
         peak_tables.append(table if table is not None else _empty_peak_table())

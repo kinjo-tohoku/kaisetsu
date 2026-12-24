@@ -50,6 +50,15 @@ def tch_fwhm_eta(fwhm_g: float, fwhm_l: float) -> tuple[float, float]:
 
 
 @nb.njit(cache=True)
+def tch_fwhm_each(fwhm_g: FloatArray, fwhm_l: FloatArray) -> FloatArray:
+    """ピークごとの TCH の全 FWHM(1 本ずつ `tch_fwhm_eta` を呼ぶのと同じ値)。"""
+    out = np.empty(fwhm_g.shape[0])
+    for i in range(fwhm_g.shape[0]):
+        out[i] = tch_fwhm_eta(fwhm_g[i], fwhm_l[i])[0]
+    return out
+
+
+@nb.njit(cache=True)
 def pseudo_voigt_point(dx: float, fwhm: float, eta: float) -> float:
     """面積 1 の pseudo-Voigt の 1 点の値。"""
     sig = fwhm / SQRT8LN2

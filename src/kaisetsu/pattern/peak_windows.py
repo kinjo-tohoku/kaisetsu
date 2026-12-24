@@ -1,0 +1,94 @@
+"""反射ごとの寄与(ピークの窓の中の値)を、1 本につないだ配列のまま足し込む numba のループ。
+
+パターン計算は反射ごとの寄与を「平らな配列 + 反射ごとの開始位置と長さ」で受け取る
+(`kaisetsu.profile.fcj_batch.fcj_profile_batch`)。それを反射 1 本ずつ Python で切り出して足すと、
+反射の数だけ配列の確保とコピーが起きる。ここの関数は同じ足し算を同じ順序(波長 → 反射 → 点)で
+行うので、結果は Python のループとビットまで同じになる。
+"""
+
+from __future__ import annotations
+
+import math
+
+import numba as nb
+import numpy as np
+import numpy.typing as npt
+
+FloatArray = npt.NDArray[np.float64]
+IntArray = npt.NDArray[np.int64]
+
+
+@nb.njit(cache=True)
+def add_windows(
+    y: FloatArray, values: FloatArray, offsets: IntArray, starts: IntArray, lengths: IntArray
+) -> None:
+    """反射 p の寄与 values[offsets[p] : offsets[p] + lengths[p]] を y[starts[p] : ...] に足す。"""
+    for p in range(starts.shape[0]):
+        n = lengths[p]
+        if n > 0:
+            a = starts[p]
+            o = offsets[p]
+            for j in range(n):
+                y[a + j] += values[o + j]
+
+
+@nb.njit(cache=True)
+def merge_windows(
+    flat: FloatArray,
+    flat_offsets: IntArray,
+    union_start: IntArray,
+    current_start: IntArray,
+    current_stop: IntArray,
+    count: IntArray,
+    values: FloatArray,
+    offsets: IntArray,
+    starts: IntArray,
+    lengths: IntArray,
+) -> None:
+    """1 つの波長成分の寄与を、全波長を合わせた寄与 flat に足し込む(波長の順に 1 回ずつ呼ぶ)。
+
+    flat は 0 で初期化してあり、反射 p の分は flat[flat_offsets[p] :] に、点 union_start[p] から
+    並ぶ(全波長の窓を覆う範囲)。演算は、反射ごとに配列を作り直していたときと同じにしてある:
+    最初の成分はそのまま写し、2 つ目からは「0 の配列に、それまでの和を足し、新しい成分を足す」。
+    """
+    for p in range(starts.shape[0]):
+        n = lengths[p]
+        if n <= 0:
+            continue
+        a = starts[p]
+        o = offsets[p]
+        base = flat_offsets[p] - union_start[p]
+        if count[p] == 0:
+            for j in range(n):
+                flat[base + a + j] = values[o + j]
+            current_start[p] = a
+            current_stop[p] = a + n
+        else:
+            for i in range(current_start[p], current_stop[p]):
+                flat[base + i] = 0.0 + flat[base + i]
+            for j in range(n):
+                flat[base + a + j] += values[o + j]
+            current_start[p] = min(current_start[p], a)
+            current_stop[p] = max(current_stop[p], a + n)
+        count[p] += 1
+
+
+@nb.njit(cache=True)
+def assemble_windows(
+    dy: FloatArray,
+    ratio: FloatArray,
+    flat: FloatArray,
+    flat_offsets: IntArray,
+    window_start: IntArray,
+    window_stop: IntArray,
+) -> None:
+    """dy[窓] += ratio[p] × (反射 p の寄与)を反射の順に(ratio が 0 か有限でない反射は飛ばす)。"""
+    for p in range(ratio.shape[0]):
+        r = ratio[p]
+        if r == 0.0 or not math.isfinite(r):
+            continue
+        a = window_start[p]
+        n = window_stop[p] - a
+        o = flat_offsets[p]
+        for j in range(n):
+            dy[a + j] += r * flat[o + j]

@@ -31,6 +31,7 @@ import numpy.typing as npt
 
 from kaisetsu.errors import InvalidLatticeError, PatternSizeError
 from kaisetsu.pattern.calculator import PeakTable, PhaseContribution
+from kaisetsu.pattern.peak_windows import assemble_windows
 from kaisetsu.pattern.tof import TOFInstrument
 from kaisetsu.profile.texture import coefficient_names
 from kaisetsu.refine.lsq import bounded_step
@@ -124,6 +125,17 @@ def _assemble(hist: HistogramEntry, phase: str, ratio: FloatArray) -> FloatArray
     k = list(hist.contributions).index(phase)
     tbl = res.peaks[k]
     dy = np.zeros(len(res.x))
+    if tbl.contrib_flat is not None and tbl.contrib_offsets is not None:
+        # 寄与が 1 本の配列になっていれば、反射ごとの配列をたどらずに同じ順序で足す
+        assemble_windows(
+            dy,
+            np.ascontiguousarray(ratio, dtype=np.float64),
+            tbl.contrib_flat,
+            tbl.contrib_offsets,
+            tbl.window_start,
+            tbl.window_stop,
+        )
+        return dy
     for j in np.nonzero(np.isfinite(ratio) & (ratio != 0.0))[0]:
         a, b = int(tbl.window_start[j]), int(tbl.window_stop[j])
         if b > a and len(tbl.contributions[j]) == b - a:
@@ -135,14 +147,18 @@ def project_jacobian(
     project: Project,
     numerical_residual: FloatArray | None = None,
     residual_fn: Callable[[], FloatArray] | None = None,
+    perturbed_fn: Callable[[], FloatArray] | None = None,
 ) -> FloatArray:
     """現在のパラメータでの残差ヤコビアン (N_resid, N_free)。
 
     呼ぶ前に `project.residuals()` が評価されていること(各ヒストグラムの result が現在の状態)。
     residual_fn を渡すと数値微分にそれを使う(ピーク幅の罰則行を含む残差など)。
     罰則行は背景・スケール・構造パラメータに依存しないので、解析列ではデータ行だけ埋める。
+    perturbed_fn は、値を動かした先の残差を求める関数(residual_fn と同じ値を返すこと)。動かした
+    先の result は列ごとに捨てるので、反射ごとの寄与を作らない安い計算を渡せる。
     """
     fn = residual_fn if residual_fn is not None else project.residuals
+    moved_fn = perturbed_fn if perturbed_fn is not None else fn
     params = project.params
     free = params.free()
     hists = project.histograms
@@ -288,7 +304,7 @@ def project_jacobian(
         v0 = p.value
         try:
             _set_value(project, p, v0 + step)
-            r1 = fn()
+            r1 = moved_fn()
         except (PatternSizeError, InvalidLatticeError):
             # 動かした先が実在しない格子か巨大なパターン(三斜晶の角度が端にあるとき)。
             # 列は 0 のままにして、最小二乗にその方向を使わせない(レビュー 2026-10-18 M1)
