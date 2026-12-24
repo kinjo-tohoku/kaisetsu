@@ -4,6 +4,10 @@
 (`kaisetsu.profile.fcj_batch.fcj_profile_batch`)。それを反射 1 本ずつ Python で切り出して足すと、
 反射の数だけ配列の確保とコピーが起きる。ここの関数は同じ足し算を同じ順序(波長 → 反射 → 点)で
 行うので、結果は Python のループとビットまで同じになる。
+
+内側のループは、窓を切り出してから 0 始まりの添字で回す。`y[a + j] += values[o + j]` のように
+添字に足し算がある書き方では、コンパイルされたコードが 1 点ずつの足し算になり(まとめて足す命令に
+ならない)、同じ足し算に 2.7 倍の時間がかかる。どちらの書き方でも、点ごとの演算と順序は同じ。
 """
 
 from __future__ import annotations
@@ -26,10 +30,10 @@ def add_windows(
     for p in range(starts.shape[0]):
         n = lengths[p]
         if n > 0:
-            a = starts[p]
-            o = offsets[p]
+            ys = y[starts[p] : starts[p] + n]
+            vs = values[offsets[p] : offsets[p] + n]
             for j in range(n):
-                y[a + j] += values[o + j]
+                ys[j] += vs[j]
 
 
 @nb.njit(cache=True)
@@ -56,18 +60,20 @@ def merge_windows(
         if n <= 0:
             continue
         a = starts[p]
-        o = offsets[p]
         base = flat_offsets[p] - union_start[p]
+        part = values[offsets[p] : offsets[p] + n]
+        new = flat[base + a : base + a + n]
         if count[p] == 0:
             for j in range(n):
-                flat[base + a + j] = values[o + j]
+                new[j] = part[j]
             current_start[p] = a
             current_stop[p] = a + n
         else:
-            for i in range(current_start[p], current_stop[p]):
-                flat[base + i] = 0.0 + flat[base + i]
+            old = flat[base + current_start[p] : base + current_stop[p]]
+            for i in range(old.shape[0]):
+                old[i] = 0.0 + old[i]
             for j in range(n):
-                flat[base + a + j] += values[o + j]
+                new[j] += part[j]
             current_start[p] = min(current_start[p], a)
             current_stop[p] = max(current_stop[p], a + n)
         count[p] += 1
@@ -89,6 +95,8 @@ def assemble_windows(
             continue
         a = window_start[p]
         n = window_stop[p] - a
-        o = flat_offsets[p]
-        for j in range(n):
-            dy[a + j] += r * flat[o + j]
+        if n > 0:
+            ds = dy[a : a + n]
+            fs = flat[flat_offsets[p] : flat_offsets[p] + n]
+            for j in range(n):
+                ds[j] += r * fs[j]

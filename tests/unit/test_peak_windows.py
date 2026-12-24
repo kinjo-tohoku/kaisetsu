@@ -21,7 +21,7 @@ from kaisetsu.api import (
     Structure,
     calculate_pattern,
 )
-from kaisetsu.pattern import calculator
+from kaisetsu.pattern import calculator, peak_windows
 from kaisetsu.profile.pseudo_voigt import tch_fwhm_each, tch_fwhm_eta
 from kaisetsu.refine import jacobian as jacobian_module
 from kaisetsu.refine.jacobian import project_jacobian
@@ -206,6 +206,106 @@ def test_jacobian_columns_without_peak_arrays_are_identical() -> None:
     assert fast.shape[1] == len(proj.params.free())
     assert np.all(np.linalg.norm(fast, axis=0) > 0)
     assert fast.tobytes() == slow.tobytes()
+
+
+def _random_windows(
+    rng: np.random.Generator, n_x: int, n_refl: int, max_len: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """でたらめな窓(長さ 0 のもの、パターンの端で切れるものを含む)と、その寄与。"""
+    starts = rng.integers(0, n_x, n_refl).astype(np.int64)
+    lengths = np.minimum(rng.integers(1, max_len, n_refl), n_x - starts).astype(np.int64)
+    lengths[rng.random(n_refl) < 0.1] = 0
+    offsets = np.zeros(n_refl, dtype=np.int64)
+    offsets[1:] = np.cumsum(lengths)[:-1]
+    return rng.normal(size=int(lengths.sum())), offsets, starts, lengths
+
+
+def _random_ratio(rng: np.random.Generator, n: int) -> np.ndarray:
+    ratio = rng.normal(0.0, 3.0, n)
+    ratio[rng.random(n) < 0.2] = 0.0
+    ratio[rng.integers(0, n)] = np.nan
+    ratio[rng.integers(0, n)] = np.inf
+    return ratio
+
+
+def _added(y0: np.ndarray, windows: tuple[np.ndarray, ...], ratio: np.ndarray | None) -> np.ndarray:
+    """反射 1 本ずつ配列を切り出して足す手順(比べる相手)。ratio があれば掛けて足す。"""
+    values, offsets, starts, lengths = windows
+    y = y0.copy()
+    for p in range(len(starts)):
+        part = values[offsets[p] : offsets[p] + lengths[p]]
+        if ratio is None:
+            y[starts[p] : starts[p] + lengths[p]] += part
+        elif np.isfinite(ratio[p]) and ratio[p] != 0.0:
+            y[starts[p] : starts[p] + lengths[p]] += ratio[p] * part
+    return y
+
+
+def test_adding_windows_is_the_reflection_by_reflection_sum() -> None:
+    rng = np.random.default_rng(2)
+    n_x = 301
+    windows = _random_windows(rng, n_x, 400, 250)
+    values, offsets, starts, lengths = windows
+    assert values.size > 20_000 and np.count_nonzero(starts + lengths == n_x) > 50
+    y0 = rng.normal(size=n_x)
+    got = y0.copy()
+    peak_windows.add_windows(got, values, offsets, starts, lengths)
+    assert got.tobytes() == _added(y0, windows, None).tobytes()
+    ratio = _random_ratio(rng, len(starts))
+    got = y0.copy()
+    peak_windows.assemble_windows(got, ratio, values, offsets, starts, starts + lengths)
+    assert got.tobytes() == _added(y0, windows, ratio).tobytes()
+
+
+def test_merging_three_components_is_the_zeros_and_add_procedure() -> None:
+    # 波長成分が 3 つで、成分によって窓の無い反射がある場合
+    rng = np.random.default_rng(4)
+    n_x, n_refl = 2000, 300
+    parts = [_random_windows(rng, n_x, n_refl, 600) for _ in range(3)]
+    lo = np.full(n_refl, n_x, dtype=np.int64)
+    hi = np.zeros(n_refl, dtype=np.int64)
+    for _values, _offsets, starts, lengths in parts:
+        has = lengths > 0
+        lo = np.where(has, np.minimum(lo, starts), lo)
+        hi = np.where(has, np.maximum(hi, starts + lengths), hi)
+    union_start = np.where(hi > 0, lo, 0).astype(np.int64)
+    sizes = np.where(hi > 0, hi - lo, 0).astype(np.int64)
+    flat_offsets = np.zeros(n_refl, dtype=np.int64)
+    flat_offsets[1:] = np.cumsum(sizes)[:-1]
+    flat = np.zeros(int(sizes.sum()))
+    current_start = np.zeros(n_refl, dtype=np.int64)
+    current_stop = np.zeros(n_refl, dtype=np.int64)
+    count = np.zeros(n_refl, dtype=np.int64)
+    for values, offsets, starts, lengths in parts:
+        peak_windows.merge_windows(
+            flat, flat_offsets, union_start, current_start, current_stop, count,
+            values, offsets, starts, lengths,
+        )  # fmt: skip
+    assert np.count_nonzero(count == 3) > 100 and np.count_nonzero(count < 3) > 20
+    for p in range(n_refl):
+        # 反射ごとに配列を作り直す手順: 0 の配列に、それまでの和を足し、新しい成分を足す
+        merged: np.ndarray | None = None
+        s0 = s1 = 0
+        for values, offsets, starts, lengths in parts:
+            n = int(lengths[p])
+            if n == 0:
+                continue
+            a = int(starts[p])
+            part = values[offsets[p] : offsets[p] + n]
+            if merged is None:
+                merged, s0, s1 = part.copy(), a, a + n
+            else:
+                t0, t1 = min(s0, a), max(s1, a + n)
+                wider = np.zeros(t1 - t0)
+                wider[s0 - t0 : s1 - t0] += merged
+                wider[a - t0 : a + n - t0] += part
+                merged, s0, s1 = wider, t0, t1
+        got = flat[flat_offsets[p] : flat_offsets[p] + sizes[p]]
+        if merged is None:
+            assert got.size == 0 and count[p] == 0
+        else:
+            assert (s0, s1) == (current_start[p], current_stop[p]) == (lo[p], hi[p])
+            assert got.tobytes() == merged.tobytes()
 
 
 def test_tch_fwhm_each_is_the_scalar_function() -> None:
