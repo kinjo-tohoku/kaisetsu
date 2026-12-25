@@ -1,4 +1,5 @@
 import math
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -15,7 +16,7 @@ from kaisetsu.profile.corrections import (
     surface_roughness_suortti,
 )
 from kaisetsu.profile.fcj import fcj_limits, quadrature_order
-from kaisetsu.profile.pseudo_voigt import pseudo_voigt_fwhm
+from kaisetsu.profile.pseudo_voigt import pseudo_voigt_fwhm, pseudo_voigt_point
 
 
 def _fwhm_numeric(x: np.ndarray, y: np.ndarray) -> float:
@@ -53,6 +54,22 @@ def test_gaussian_limit_matches_formula() -> None:
     sig = fwhm / (2 * math.sqrt(2 * math.log(2)))
     expected = np.exp(-0.5 * x**2 / sig**2) / (sig * math.sqrt(2 * math.pi))
     assert np.allclose(pseudo_voigt(x, fwhm, 0.0), expected)
+
+
+def test_lorentzian_term_is_correct_to_rounding() -> None:
+    """ローレンツ項 (2Γ/π) / (Γ² + 4 dx²) が、丸めの範囲で正しい値になる(η = 1、裾の先まで)。
+
+    丸めが入るのは π の定数、2Γ/π、Γ²、4 dx²、和、最後の割り算で、相対誤差は合わせて
+    2^-53 の 5 倍より小さい。
+    """
+    pi = Fraction("3.14159265358979323846264338327950288419716939937510")
+    rng = np.random.default_rng(7)
+    for fwhm in (1e-6, 0.004, 0.08, 1.5):
+        for t in (0.0, 0.3, 1.0, 16.0, 75.0, *rng.uniform(0.0, 80.0, 20)):
+            dx = float(t) * fwhm
+            exact = 2 * Fraction(fwhm) / pi / (Fraction(fwhm) ** 2 + 4 * Fraction(dx) ** 2)
+            got = Fraction(float(pseudo_voigt_point(dx, fwhm, 1.0)))
+            assert abs(got - exact) <= 5 * Fraction(1, 2**53) * exact
 
 
 def test_fcj_reduces_to_pv_without_asymmetry() -> None:

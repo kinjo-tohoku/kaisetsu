@@ -276,14 +276,14 @@ def _centre_terms(
     点ごとの演算は `pseudo_voigt_point` と同じ。
     """
     m = xc.shape[0]
-    lc = 2.0 / (math.pi * fwhm)
+    ln = 2.0 * fwhm / math.pi
     f2 = fwhm * fwhm
     sig = fwhm / _SQRT8LN2
     s2 = sig * sig
     gd = sig * _SQRT2PI
     for i in range(m):
         dx = xc[i] - delta
-        lor[i] = eta * (lc / (1.0 + 4.0 * dx * dx / f2))
+        lor[i] = eta * (ln / (f2 + 4.0 * dx * dx))
         gau[i] = -0.5 * dx * dx / s2
     for i in range(m):
         ex = gau[i]
@@ -318,11 +318,11 @@ def _add_profile(
     n = xs.shape[0]
     la = np.searchsorted(xs, delta - tc * fwhm)
     lb = np.searchsorted(xs, delta + tc * fwhm)
-    lc = 2.0 / (math.pi * fwhm)
+    ln = 2.0 * fwhm / math.pi
     f2 = fwhm * fwhm
     for i in range(0, la):
         dx = xs[i] - delta
-        o[i] += wg * (eta * (lc / (1.0 + 4.0 * dx * dx / f2)))
+        o[i] += wg * (eta * (ln / (f2 + 4.0 * dx * dx)))
     e1 = 1.0 - eta
     oc = o[la:lb]
     _centre_terms(xs[la:lb], delta, fwhm, eta, lor, gau)
@@ -332,7 +332,7 @@ def _add_profile(
     ot = o[lb:]
     for i in range(n - lb):
         dx = xt[i] - delta
-        ot[i] += wg * (eta * (lc / (1.0 + 4.0 * dx * dx / f2)))
+        ot[i] += wg * (eta * (ln / (f2 + 4.0 * dx * dx)))
 
 
 @nb.njit(cache=True, error_model="numpy")
@@ -351,11 +351,11 @@ def _set_profile(
     n = xs.shape[0]
     la = np.searchsorted(xs, pk - tc * fwhm)
     lb = np.searchsorted(xs, pk + tc * fwhm)
-    lc = 2.0 / (math.pi * fwhm)
+    ln = 2.0 * fwhm / math.pi
     f2 = fwhm * fwhm
     for i in range(0, la):
         dx = xs[i] - pk
-        o[i] = amp * (eta * (lc / (1.0 + 4.0 * dx * dx / f2)))
+        o[i] = amp * (eta * (ln / (f2 + 4.0 * dx * dx)))
     e1 = 1.0 - eta
     oc = o[la:lb]
     _centre_terms(xs[la:lb], pk, fwhm, eta, lor, gau)
@@ -365,7 +365,7 @@ def _set_profile(
     ot = o[lb:]
     for i in range(n - lb):
         dx = xt[i] - pk
-        ot[i] = amp * (eta * (lc / (1.0 + 4.0 * dx * dx / f2)))
+        ot[i] = amp * (eta * (ln / (f2 + 4.0 * dx * dx)))
 
 
 @nb.njit(cache=True, parallel=True, error_model="numpy")

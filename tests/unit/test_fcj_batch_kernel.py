@@ -136,7 +136,7 @@ def test_gauss_cutoff_is_where_the_gaussian_term_stops_mattering() -> None:
         fwhm = 0.08
         for t in (tc, tc * 1.0001, tc + 0.5, 20.0):
             dx = t * fwhm
-            lor = (2.0 / (np.pi * fwhm)) / (1.0 + 4.0 * dx * dx / (fwhm * fwhm))
+            lor = (2.0 * fwhm / np.pi) / (fwhm * fwhm + 4.0 * dx * dx)
             assert pseudo_voigt_point(dx, fwhm, eta) == eta * lor
     assert fb._gauss_cutoff(0.0) == 16.0
     assert fb._gauss_cutoff(-0.1) == 16.0

@@ -60,14 +60,18 @@ def tch_fwhm_each(fwhm_g: FloatArray, fwhm_l: FloatArray) -> FloatArray:
 
 @nb.njit(cache=True)
 def pseudo_voigt_point(dx: float, fwhm: float, eta: float) -> float:
-    """面積 1 の pseudo-Voigt の 1 点の値。"""
+    """面積 1 の pseudo-Voigt の 1 点の値。
+
+    ローレンツ項は L = (2Γ/π) / (Γ² + 4 dx²) の形で計算する。
+    (2/(πΓ)) / (1 + 4 dx²/Γ²) と同じ式で、点ごとの割り算が 1 回で済む。
+    """
     sig = fwhm / SQRT8LN2
     ex = -0.5 * dx * dx / (sig * sig)
     if ex < -700.0:
         gauss = 0.0
     else:
         gauss = math.exp(ex) / (sig * _SQRT2PI)
-    lor = (2.0 / (math.pi * fwhm)) / (1.0 + 4.0 * dx * dx / (fwhm * fwhm))
+    lor = (2.0 * fwhm / math.pi) / (fwhm * fwhm + 4.0 * dx * dx)
     return eta * lor + (1.0 - eta) * gauss
 
 
