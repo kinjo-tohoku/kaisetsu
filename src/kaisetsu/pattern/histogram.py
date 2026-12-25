@@ -18,6 +18,12 @@ BoolArray = npt.NDArray[np.bool_]
 ZERO_COUNT_NEIGHBOUR_MAX = 5.0
 #: 0 カウントの点の分散(カウントの 2 乗)。重みは 1/max(y, 1)(TOPAS の既定と同じ)
 ZERO_COUNT_VARIANCE = 1.0
+#: 0 が続く区間を「測っていない所」とみなす長さ: `ZERO_RUN_MIN` 点以上で、ほかの 0 の並びの
+#: いちばん長いもの(+1)の `ZERO_RUN_FACTOR` 倍より長い。数えた結果の 0 の並びの長さは、まわりの
+#: 並びと同じ程度になる(平均 μ カウントの所で N 点続く確率は exp(−μN)。平均 2 カウントで
+#: 10 点続く確率は 2×10⁻⁹)。範囲の外や検出器の継ぎ目を 0 で埋めた区間だけが、けた違いに長い
+ZERO_RUN_MIN = 10
+ZERO_RUN_FACTOR = 5.0
 
 
 def is_count_data(y: npt.ArrayLike) -> bool:
@@ -38,7 +44,9 @@ def poisson_weights(y: npt.ArrayLike) -> FloatArray:
     docs/validation/rowles_qpa.md 8 節)。
 
     0 を入れる条件を「まわりも数カウント」に限るのは、十分なカウントのあるデータで 0 が並んで
-    いるのは測っていない点だから(`ZERO_COUNT_NEIGHBOUR_MAX`)。
+    いるのは測っていない点だから(`ZERO_COUNT_NEIGHBOUR_MAX`)。まわりが数カウントでも、ほかの
+    0 の並びよりけた違いに長く 0 が続く区間は、測っていない所を 0 で埋めたものなので外す
+    (`_padded_zero_runs`)。
     """
     v = np.asarray(y, dtype=np.float64).ravel()
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -54,7 +62,33 @@ def poisson_weights(y: npt.ArrayLike) -> FloatArray:
     near = np.where(valid, v[positive[np.clip(pick, 0, len(positive) - 1)]], np.nan)
     counted = np.nanmedian(near, axis=1) < ZERO_COUNT_NEIGHBOUR_MAX
     w[zero[counted]] = 1.0 / ZERO_COUNT_VARIANCE
+    w[_padded_zero_runs(v)] = 0.0
     return np.asarray(w, dtype=np.float64)
+
+
+def _padded_zero_runs(v: FloatArray) -> BoolArray:
+    """0 が続く区間のうち、測っていない所を 0 で埋めたとみなす区間の点を真にした配列。
+
+    0 の並びを長い順に並べ、`ZERO_RUN_MIN` 点以上で、次に長い並び(+1)の `ZERO_RUN_FACTOR` 倍
+    より長い所を境にして、それより長い並びを全部、埋めた区間とみなす(範囲の両端と継ぎ目の
+    ように、いくつあってもよい)。カウントの少ないデータで、測定範囲の外を 0 で埋めたファイルを
+    読むと、その 0 が全部「0 個数えた点」になり、背景がそこへ引き下げられる。
+    """
+    out = np.zeros(len(v), dtype=bool)
+    is_zero = np.concatenate(([False], v == 0.0, [False]))
+    edges = np.flatnonzero(np.diff(is_zero.astype(np.int8)))
+    starts, stops = edges[0::2], edges[1::2]
+    lengths = stops - starts
+    if not len(lengths):
+        return out
+    order = np.argsort(lengths, kind="stable")[::-1]
+    ranked = lengths[order].astype(np.float64)
+    following = np.append(ranked[1:], 0.0)
+    gap = np.flatnonzero((ranked >= ZERO_RUN_MIN) & (ranked > ZERO_RUN_FACTOR * (following + 1.0)))
+    if len(gap):
+        for j in order[: gap[-1] + 1]:
+            out[starts[j] : stops[j]] = True
+    return out
 
 
 @dataclass

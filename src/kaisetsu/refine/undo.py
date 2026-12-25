@@ -30,7 +30,9 @@ F2Tables = dict[str, dict[int, dict[tuple[int, int, int], float]]]
 
 
 def _copy_tie(tie: Tie | None) -> Tie | None:
-    return None if tie is None else Tie(tuple(tie.masters), tuple(tie.coeffs), tie.offset)
+    if tie is None:
+        return None
+    return Tie(tuple(tie.masters), tuple(tie.coeffs), tie.offset, tie.auto)
 
 
 @dataclass(frozen=True)

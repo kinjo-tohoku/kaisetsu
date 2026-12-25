@@ -41,6 +41,35 @@ def test_zero_padding_in_a_well_counted_pattern_stays_excluded() -> None:
     assert np.allclose(w[y > 0], 1.0 / y[y > 0])
 
 
+def test_zero_padding_in_a_low_count_pattern_is_excluded() -> None:
+    """まわりが数カウントでも、ほかの 0 の並びよりけた違いに長い 0 の区間は、測っていない所。
+
+    範囲の外を 0 で埋めたファイルや検出器の継ぎ目。数えた結果の 0 として入れると、背景がそこへ
+    引き下げられる(平均 2 カウントの背景の先に 0 が 965 点続く合成データで、スケールが 1.36 倍)。
+    """
+    rng = np.random.default_rng(3)
+    measured = rng.poisson(2.0, size=1200).astype(float)
+    assert 100 < np.count_nonzero(measured == 0) < 250
+    measured[[0, 599, 600, -1]] = 2.0  # 埋めた区間に接する 0 は、埋めた区間と区別できない
+    y = np.concatenate([np.zeros(40), measured[:600], np.zeros(100), measured[600:], np.zeros(300)])
+    w = poisson_weights(y)
+    padded = np.zeros(len(y), dtype=bool)
+    padded[:40] = padded[640:740] = padded[-300:] = True
+    assert np.all(w[padded] == 0.0)
+    # 測った範囲の 0 は、今までどおり数えた点
+    assert np.all(w[~padded & (y == 0)] == 1.0)
+    assert np.allclose(w[y > 0], 1.0 / y[y > 0])
+
+
+def test_long_runs_of_counted_zeros_are_kept() -> None:
+    """ほとんどの点が 0 のデータでは、長い 0 の並びがいくつもある。どれも数えた結果。"""
+    rng = np.random.default_rng(4)
+    y = rng.poisson(0.03, size=6000).astype(float)
+    lengths = np.diff(np.flatnonzero(np.concatenate(([1.0], y, [1.0])) > 0)) - 1
+    assert lengths.max() > 100
+    assert np.all(poisson_weights(y) > 0)
+
+
 def test_zeros_in_scaled_intensities_stay_excluded() -> None:
     """整数でない強度(規格化、時間で割った値)では、0 の点の分散がわからない。"""
     y = np.array([0.0, 0.25, 0.0, 0.5, 0.75, 0.0])
@@ -122,6 +151,49 @@ def test_model_weights_remove_the_bias_of_observed_weights(data_dir: Path) -> No
     # 1 カウントより少ない点の分散を 1 と多めに見るので、ずっと小さい)
     assert 0.9 < model.rfactors()["total"].chi2 < 1.1
     assert observed.rfactors()["total"].chi2 < 0.7
+
+
+def test_model_weights_keep_the_observed_weight_far_above_the_model(data_dir: Path) -> None:
+    """観測が計算値よりずっと高い点(モデルに無いピーク、飛び値)は、観測からの重みのまま。"""
+    y = np.array([1.0, 0.0, 2.0, 1.0, 2.0, 5.0, 9.0, 10.0, 50.0, 400.0, 460.0] + [1.0] * 12)
+    p = _nickel(data_dir, y, n=len(y))
+    h = p.histograms[0]
+    assert np.all(h.data.weight > 0)
+    calc = np.array([1.0, 0.3, 3.0, 1.0, 3.0, 3.0, 3.0, 0.5, 3.0, 400.0, 400.0] + [1.0] * 12)
+    w = h.weights_from_model(calc)
+    # 0.5 + 6 = 6.5、3 + 6√3 = 13.4、400 + 6√400 = 520 を超えた点だけが 1/y_obs
+    expected = 1.0 / calc
+    expected[7] = 1.0 / 10.0
+    expected[8] = 1.0 / 50.0
+    assert np.allclose(w, expected)
+
+
+def test_model_weights_are_not_dragged_by_spikes(data_dir: Path) -> None:
+    """モデルに無い高い点が少しあっても、計算値からの重みで背景とスケールが引きずられない。
+
+    計算値が背景だけの所では、重み 1/y_calc は 1/y_obs の何十倍にもなる(入れていない相が 2 割ある
+    最大 3000 カウントの合成データで、原子座標のずれが 0.009 → 0.032 Å になった)。
+    """
+    y = _low_count_pattern(data_dir, 11, peak=60.0, background=BACKGROUND)
+    clean = _nickel(data_dir, y)
+    clean.histograms[0].model_weights = True
+    _fit(clean)
+    _fit(clean)
+    spiked = y.copy()
+    spiked[np.arange(150, 4000, 320)] += 60.0  # 13 点。Ni のピークの外
+    assert np.all(clean.calculate(0).y_calc[np.arange(150, 4000, 320)] < 1.0)
+    p = _nickel(data_dir, spiked)
+    p.histograms[0].model_weights = True
+    _fit(p)
+    _fit(p)
+
+    def background(q: Project) -> float:
+        return float(np.mean(q.calculate(0).y_background))
+
+    # 外れた点をそのまま 1/y_calc で入れると、背景は 0.4 → 0.6 に上がる
+    assert abs(background(p) - background(clean)) < 0.02
+    scale = p.params["h0:Ni:scale"].value / clean.params["h0:Ni:scale"].value
+    assert abs(scale - 1.0) < 0.02
 
 
 def test_standard_recipe_switches_weights_only_for_low_counts(data_dir: Path) -> None:

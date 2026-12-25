@@ -1552,14 +1552,16 @@ class Recipe:
                         found.revert[q.name] = u_start(q)
                         found.esds[q.name] = q.esd or 0.0
                         # このサイトに合わせて共通にしてある変位パラメータ(軽い原子)は、共通を
-                        # 解いて、それぞれの出発の値に戻す。共通のままだと、主のサイトの値にそろう
+                        # 解いて、それぞれの出発の値に戻す。共通のままだと、主のサイトの値にそろう。
+                        # 解くのは手順が付けた拘束だけ(利用者が付けた拘束は、主に従ったまま残す)
                         for dep in project.params:
                             if (
                                 dep.tie is not None
                                 and q.name in dep.tie.masters
                                 and dep.name.endswith(":uiso")
                             ):
-                                found.untie[dep.name] = u_start(dep)
+                                if dep.tie.auto:
+                                    found.untie[dep.name] = u_start(dep)
                                 found.esds[dep.name] = q.esd or 0.0
                     if is_loose or is_large:
                         shown = loose if is_loose else large
@@ -2436,7 +2438,7 @@ def _tie_uiso_group(
     # limit で指定するので、範囲の変更や背景の設定でモデルを作り直しても「0 以上」は残る
     project.params[master].limit(lower=0.0)
     for n in dependents:
-        project.tie(n, master)
+        project.tie(n, master, auto=True)
     project.params.evaluate_ties()
     project.params.apply_all()
     return master, dependents

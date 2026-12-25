@@ -26,11 +26,16 @@ FloatArray = npt.NDArray[np.float64]
 
 @dataclass
 class Tie:
-    """線形拘束: value = Σ coeffs[j] × masters[j] + offset。"""
+    """線形拘束: value = Σ coeffs[j] × masters[j] + offset。
+
+    auto は、標準の手順が自分で付けた拘束の印(軽い原子の U_iso の共通化)。手順の点検は、主の値が
+    決まらなかったときにこの印のある拘束だけを解く。利用者が付けた拘束は解かない。
+    """
 
     masters: tuple[str, ...]
     coeffs: tuple[float, ...]
     offset: float = 0.0
+    auto: bool = False
 
     def __post_init__(self) -> None:
         if len(self.masters) != len(self.coeffs):
@@ -213,8 +218,10 @@ class ParameterSet:
         masters: str | Iterable[str],
         coeffs: float | Iterable[float] = 1.0,
         offset: float = 0.0,
+        *,
+        auto: bool = False,
     ) -> None:
-        """name を主パラメータに線形拘束する。
+        """name を主パラメータに線形拘束する(auto は `Tie.auto`)。
 
         主パラメータに従属パラメータは選べない。name がすでに別の拘束の主になっていてもよい
         (立方晶の a を別の相の a や占有率に連動させると b, c ← a ← … の連鎖になる。評価は
@@ -237,7 +244,7 @@ class ParameterSet:
                     tr("拘束の連鎖はできません: {name!r} はすでに従属パラメータです", name=mm)
                 )
         p = self[name]
-        p.tie = Tie(m, c, offset)
+        p.tie = Tie(m, c, offset, bool(auto))
         p.vary = False
         self._evaluate_tie(p)
 

@@ -167,6 +167,10 @@ SAMPLING_POINTS_COARSE = 2.0
 SAMPLING_POINTS_SPARSE = 1.0
 #: 計算値から重みを作るときの、計算値の下限 [カウント](`HistogramEntry.weights_from_model`)
 MODEL_WEIGHT_FLOOR = 0.05
+#: 計算値から重みを作るときに、観測が計算値よりこれだけ高い点は観測からの重みのままにする
+#: [計算値の標準偏差 √max(y_calc, 1) の何倍か]。モデルが合っていれば、計数の揺らぎでここまで
+#: 高くなる点は 1 万点に 1 点もない(平均 1 カウントの点が 8 カウント以上になる確率は 1×10⁻⁵)
+MODEL_WEIGHT_OUTLIER = 6.0
 #: カウントが少ないデータとみなす条件(`is_low_count_data`): フィットに使う点のうち、
 #: `LOW_COUNT_LEVEL` カウントより少ない点の割合がこれ以上。観測のカウントから作った重みは、
 #: 平均 μ カウントの点を約 1 カウント低く合わせる(μ = 10 で 1 割)
@@ -467,11 +471,21 @@ class HistogramEntry:
         収束した解は Poisson 分布の最尤推定と同じ式を満たす(Antoniadis, Berruyer & Filhol
         (1990), Acta Cryst. A46, 692–711)。重みは精密化の間は固定する。計算値を分母に入れたまま
         微分すると、逆に高い側に偏る。
+
+        ただし、観測が計算値より `MODEL_WEIGHT_OUTLIER` σ(σ = √max(y_calc, 1))を超えて高い点は、
+        観測からの重み(1/y_obs)のままにする。モデルに無い相のピークや飛び値の所では、計算値が
+        背景だけなので 1/y_calc は 1/y_obs の何十倍にもなり、そこに合わせようとしてスケール・
+        格子定数・原子座標が引きずられる(入れていない相が 2 割ある最大 3000 カウント・背景
+        3 カウントの合成データで、座標のずれが 0.009 → 0.032 Å)。モデルが合っているデータでは、
+        計数の揺らぎでこの条件に入る点はほとんど無いので、上の性質は変わらない。
         """
         assert self.data.weight is not None
         yc = np.asarray(y_calc, dtype=np.float64)
         with np.errstate(invalid="ignore"):
-            w = 1.0 / np.maximum(np.where(np.isfinite(yc), yc, 0.0), MODEL_WEIGHT_FLOOR)
+            yc = np.maximum(np.where(np.isfinite(yc), yc, 0.0), MODEL_WEIGHT_FLOOR)
+            w = 1.0 / yc
+            far = self.data.y > yc + MODEL_WEIGHT_OUTLIER * np.sqrt(np.maximum(yc, 1.0))
+        w = np.where(far, np.minimum(w, self.data.weight), w)
         return np.asarray(np.where(self.data.weight > 0, w, 0.0), dtype=np.float64)
 
     def low_count_share(self) -> float | None:
@@ -1204,7 +1218,7 @@ class Project:
                 if p.tie is None and not p.locked:
                     p.vary = op.vary
                 if op.tie is not None and p.tie is None and all(m in ps for m in op.tie.masters):
-                    ps.tie(p.name, op.tie.masters, op.tie.coeffs, op.tie.offset)
+                    ps.tie(p.name, op.tie.masters, op.tie.coeffs, op.tie.offset, auto=op.tie.auto)
                 if op.initial is not None and p.value == op.value:
                     p.initial = op.initial
                 if op.min_limit is not None or op.max_limit is not None:
@@ -2003,8 +2017,12 @@ class Project:
         masters: str | Iterable[str],
         coeffs: float | Iterable[float] = 1.0,
         offset: float = 0.0,
+        *,
+        auto: bool = False,
     ) -> None:
         """name を主パラメータに線形拘束する(従属側の値は主から決まる値になる)。
+
+        auto は標準の手順が自分で付ける拘束の印(`Tie.auto`)。スクリプトから付ける拘束には付けない。
 
         決まった値はすぐモデルに書き込み、直近の計算パターンは捨てる(以前は表の値だけが変わり、
         モデルは次に何かが `apply_all` するまで古い値のままで、Rwp も古かった。レビュー
@@ -2014,7 +2032,7 @@ class Project:
         言い続け、拘束した量に前の esd が残った。レビュー 2026-12-16 RA-4 / RA-5)。
         """
         before = self.snapshot()
-        self.params.tie(name, masters, coeffs, offset)
+        self.params.tie(name, masters, coeffs, offset, auto=auto)
         self.params.evaluate_ties()
         self.params.apply_all()
         for p in self.params:

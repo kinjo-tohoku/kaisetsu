@@ -498,7 +498,7 @@ def test_structure_check_reverts_a_mixed_site_without_stopping(
     proj.params.apply_all()
     master.esd = 0.02  # 点検の基準(0.005 Å²)を超える
     found = recipe._undetermined_structure_parameters(proj)
-    assert set(found.revert) == {master.name} and set(found.untie) == {partner.name}
+    assert set(found.revert) == {master.name} and not found.untie
     monkeypatch.setattr(proj, "refine", lambda **kw: None)
     recipe.add(CHECK, [], 5, kind="structure_check")
     recipe._structure_check(proj, recipe.steps[0], None)
@@ -506,6 +506,75 @@ def test_structure_check_reverts_a_mixed_site_without_stopping(
     # 従う側は拘束のまま、先頭の種と同じ値に戻る
     assert partner.tie is not None and partner.value == pytest.approx(0.006)
     assert {master.name, partner.name} <= set(proj.undetermined)
+
+
+def test_structure_check_keeps_the_ties_of_the_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    """利用者が付けた拘束は、主の値を出発の値に戻すときも解かない(手順が付けた共通化だけを解く)。
+
+    以前は、主の変位パラメータを戻すと、それに従う U_iso の拘束を、誰が付けたものでも解いて
+    いた。スクリプトで O2・O3 を O1 に拘束してから標準の手順を走らせると、拘束が黙って消えた。
+    """
+    st = Structure.from_cif(str(ROOT / "data" / "public" / "pbso4" / "PbSO4-Wyckoff.cif"))
+    proj = Project("fit")
+    proj.add_phase(st, name="P")
+    x = np.arange(20.0, 80.0, 0.05)
+    data = PowderData(x, np.full_like(x, 100.0))
+    proj.add_histogram(data, _instrument(SH_L_SETTING), SampleGeometry(), n_background=2)
+    proj.build_parameters()
+    oxygens = [s.label for s in st.sites if s.species.startswith("O")]
+    master, *dependents = [f"P:{label}:uiso" for label in oxygens]
+    starts = dict(zip([master, *dependents], (0.008, 0.030, 0.015), strict=True))
+    for name, value in starts.items():
+        proj.params[name].value = value
+    proj.params.apply_all()
+    recipe = Recipe("t", guard_widths=False)
+    recipe._run_start = proj.snapshot()
+    for name in dependents:
+        proj.tie(name, master)
+    proj.vary(master)
+    proj.params[master].value = 0.05
+    proj.params.evaluate_ties()
+    proj.params.apply_all()
+    proj.params[master].esd = 0.02  # 点検の基準(0.005 Å²)を超える
+    found = recipe._undetermined_structure_parameters(proj)
+    assert found.revert == {master: pytest.approx(starts[master])} and not found.untie
+    monkeypatch.setattr(proj, "refine", lambda **kw: None)
+    recipe.add(CHECK, [], 5, kind="structure_check")
+    recipe._structure_check(proj, recipe.steps[0], None)
+    for name in dependents:
+        q = proj.params[name]
+        assert q.tie is not None and tuple(q.tie.masters) == (master,)
+        assert q.value == pytest.approx(starts[master])
+    assert {master, *dependents} <= set(proj.undetermined)
+
+
+def test_ties_of_the_recipe_keep_their_mark_through_save_and_rebuild() -> None:
+    """手順が付けた拘束の印は、保存 → 読み込み(複製)とパラメータの作り直しで消えない。"""
+    from kaisetsu.io.project import clone_project
+
+    st = Structure.from_cif(str(ROOT / "data" / "public" / "pbso4" / "PbSO4-Wyckoff.cif"))
+    proj = Project("fit")
+    proj.add_phase(st, name="P")
+    x = np.arange(20.0, 80.0, 0.05)
+    data = PowderData(x, np.full_like(x, 100.0))
+    proj.add_histogram(data, _instrument(SH_L_SETTING), SampleGeometry(), n_background=2)
+    proj.build_parameters()
+    oxygens = [s.label for s in st.sites if s.species.startswith("O")]
+    tied = recipe_module._tie_uiso_group(proj, "P", oxygens[:2])
+    assert tied is not None
+    _master, (by_recipe,) = tied
+    by_user = f"P:{oxygens[2]}:uiso"
+    proj.tie(by_user, "P:Pb:uiso")
+
+    def marks(p: Project) -> tuple[bool, bool]:
+        a, b = p.params[by_recipe].tie, p.params[by_user].tie
+        assert a is not None and b is not None
+        return a.auto, b.auto
+
+    assert marks(proj) == (True, False)
+    assert marks(clone_project(proj)) == (True, False)
+    proj.build_parameters()
+    assert marks(proj) == (True, False)
 
 
 def test_structure_check_survives_a_divergence_after_reverting(

@@ -420,6 +420,8 @@ def project_to_dict(proj: Project) -> dict[str, Any]:
                 "masters": list(p.tie.masters),
                 "coeffs": list(p.tie.coeffs),
                 "offset": p.tie.offset,
+                # 標準の手順が付けた拘束の印(`Tie.auto`)。印のあるものだけ書く
+                **({"auto": True} if p.tie.auto else {}),
             },
         }
     return {
@@ -659,7 +661,13 @@ def project_from_dict(d: dict[str, Any]) -> Project:
             p.vary = bool(pd.get("vary", False))
         t = pd.get("tie")
         if t and p.tie is None and all(m in proj.params for m in t["masters"]):
-            proj.params.tie(name, t["masters"], t["coeffs"], t.get("offset", 0.0))
+            proj.params.tie(
+                name,
+                t["masters"],
+                t["coeffs"],
+                t.get("offset", 0.0),
+                auto=bool(t.get("auto", False)),
+            )
     proj.params.evaluate_ties()
     proj.params.apply_all()
     before = d.get("scale_vary_before")
