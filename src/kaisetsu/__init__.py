@@ -9,4 +9,4 @@ import os
 # いれば、そのまま。
 os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
 
-__version__ = "0.1.27"
+__version__ = "0.1.28"
