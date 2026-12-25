@@ -70,6 +70,96 @@ def test_kalpha2_trial_drops_kalpha2_for_monochromatic_data() -> None:
     assert proj.rfactors()["total"].chi2 < 1.5  # 雑音だけが残る(Rwp ≈ R_exp)
 
 
+def _monochromatic_trial(
+    monkeypatch: pytest.MonkeyPatch, fixed_rwp_ratio: float | None, *, guard_runs: bool = False
+) -> Project:
+    """Kα1 だけのデータで、Kα2 なしの解の幅の式が負のまま残ったことにして、試行の段階を走らせる。
+
+    Kα2 なしの状態では幅の点検が「ガウス幅が負」を返すようにする。guard_runs が偽なら、番人は
+    「固定した解の Rwp は、試行の前の Rwp の fixed_rwp_ratio 倍だった。固定をやめた」とだけ記録する
+    (None なら「固定しても負の範囲が消えなかった」)。真なら本物の番人を走らせる。
+    """
+    import importlib
+
+    width_check = importlib.import_module("kaisetsu.refine.width_check")
+    real = width_check.width_violations
+
+    def no_kalpha2(project: Project) -> bool:
+        inst = project.histograms[0].instrument
+        return isinstance(inst, CWInstrument) and inst.radiation.ratio2 == 0.0
+
+    def fake_violations(project: Project, n_points: int = 512) -> list[object]:
+        if no_kalpha2(project):
+            return [width_check.WidthViolation(0, "gauss", 20.0, 30.0, -1e-4, 25.0)]
+        return list(real(project, n_points))
+
+    monkeypatch.setattr(width_check, "width_violations", fake_violations)
+    st = Structure.from_cif(str(LAB6_CIF))
+    data = _synthetic(st, CWInstrument(Radiation.xray(1.54056), **_widths()))
+    proj = _fit_project(data, CWInstrument(Radiation.xray(1.54056, 1.5444, 0.5), **_widths()))
+    r = standard_recipe("*", "h0", coordinates=False, adp=False)
+    k = [s.name for s in r.steps].index("Kα2 なしを試す")
+    Recipe("前半", r.steps[:k]).run(proj)
+    rwp0 = proj.rfactors()["total"].rwp
+    trial = Recipe("試行", [r.steps[k]])
+    if not guard_runs:
+
+        def fake_guard(
+            self: Recipe, project: Project, step: Step, snapshot, res, progress, *, final=True
+        ):  # type: ignore[no-untyped-def]
+            if no_kalpha2(project):
+                self._guard_declined = True
+                self._guard_fixed_rwp = None if fixed_rwp_ratio is None else fixed_rwp_ratio * rwp0
+            return res
+
+        monkeypatch.setattr(Recipe, "_guard_widths", fake_guard)
+    trial.run(proj, reset=False)
+    return proj
+
+
+def test_kalpha2_trial_compares_the_solution_whose_width_function_is_not_negative(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Kα2 なしの解の幅の式が負のまま残ったら、番人が固定して作った解の Rwp で採否を決める。
+
+    以前のコードは、幅の式が一部で負の解の Rwp をそのまま比べていた。負の範囲は幅 0 として計算
+    されるので、その解は山の形を余分に変えられ、Kα2 のあるデータでも Kα2 なしが良く見えることが
+    あった(COD 2311093、2021812。docs/validation/auto_vs_manual.md の 6 節)。
+    """
+    # 固定した解が試行の前と同じ Rwp なら、負の解がどれだけ良くても外さない
+    proj = _monochromatic_trial(monkeypatch, 1.0)
+    inst = proj.histograms[0].instrument
+    assert isinstance(inst, CWInstrument)
+    assert inst.radiation.ratio2 == 0.5
+    lines = [line for line in proj.log if "Kα2 なしを試す" in line]
+    assert any("ピーク幅の式が負にならない解で比べると良くなりません" in line for line in lines)
+
+
+def test_kalpha2_trial_drops_kalpha2_when_the_fixed_solution_is_better_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """固定した解でも試行の前より十分に良ければ、Kα2 を外す(番人が選んだ解のまま進む)。"""
+    proj = _monochromatic_trial(monkeypatch, 0.5)
+    inst = proj.histograms[0].instrument
+    assert isinstance(inst, CWInstrument)
+    assert inst.radiation.ratio2 == 0.0
+    assert any("Kα2 を外しました" in line for line in proj.log)
+
+
+def test_kalpha2_trial_keeps_kalpha2_when_no_solution_has_a_valid_width_function(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """幅を固定しても負の範囲が消えないなら、比べられる解が無いので Kα2 を外さない。"""
+    for guard_runs in (False, True):
+        with monkeypatch.context() as patch:
+            proj = _monochromatic_trial(patch, None, guard_runs=guard_runs)
+        inst = proj.histograms[0].instrument
+        assert isinstance(inst, CWInstrument)
+        assert inst.radiation.ratio2 == 0.5
+        lines = [line for line in proj.log if "Kα2 なしを試す" in line]
+        assert any("幅を固定しても消えません" in line for line in lines)
+
+
 def test_kalpha2_trial_keeps_kalpha2_when_data_has_it() -> None:
     """Kα2 入りのデータでは試行しても戻し、比も値も元のまま。"""
     st = Structure.from_cif(str(LAB6_CIF))

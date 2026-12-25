@@ -124,10 +124,56 @@ def test_asymmetry_trial_is_rejected_when_an_impossible_value_appears(
     proj = _project(_synthetic(SH_L_TRUE))
     standard_recipe("*", "h0", humps=False, cell_scan=False).run(proj)
     p = proj.params["h0:inst:sh_l"]
-    assert calls["n"] == 2
+    # 試行の前、試行のあと、SH/L を動かさない対照(対照には問題が出ないので、試行のせい)
+    assert calls["n"] == 3
     assert not p.vary and p.value == pytest.approx(SH_L_SETTING)
     lines = _log_of(proj, "非対称を試す")
     assert any("採りません" in line and "試験用のあり得ない値" in line for line in lines)
+    # 対照の精密化のログは残さない(この段階の行は採否の 1 行だけ)
+    assert len(lines) == 1
+
+
+def test_asymmetry_trial_is_adopted_when_the_impossible_value_appears_without_it_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """あり得ない値が、SH/L を動かさない対照でも出るのなら、試行のせいではないので採る。
+
+    以前のコードでは、試行のあとに新しく出たあり得ない値が 1 つでもあれば採らなかった。採らなくても
+    最後の精密化で同じ値になるデータでは、合い方だけが悪いまま終わっていた(COD 2242532:
+    Rwp 4.38%、採れば 2.5%)。
+    """
+    assess_module = importlib.import_module("kaisetsu.refine.search.assess")
+
+    real = assess_module.assess
+    calls = {"n": 0}
+
+    def fake(project: Project) -> object:
+        calls["n"] += 1
+        result = real(project)
+        if calls["n"] in (2, 3):  # 試行のあとと、対照のあとの両方に同じ問題を足す
+            result.issues.append(
+                assess_module.Issue("occ_range", "L:La:occ", True, "試験用のあり得ない値")
+            )
+        return result
+
+    monkeypatch.setattr(assess_module, "assess", fake)
+    data = _synthetic(SH_L_TRUE)
+    proj = _project(data)
+    standard_recipe("*", "h0", humps=False, cell_scan=False).run(proj)
+    p = proj.params["h0:inst:sh_l"]
+    assert calls["n"] == 3
+    assert p.vary and p.value == pytest.approx(SH_L_TRUE, abs=0.005)
+    lines = _log_of(proj, "非対称を試す")
+    assert len(lines) == 1
+    assert "非対称 SH/L を動かしました" in lines[0]
+    assert "試験用のあり得ない値" in lines[0] and "非対称のせいではありません" in lines[0]
+    assert abs(proj.params["L:cell:a"].value - A_TRUE) < 2e-4
+
+    # 対照をはさんでも、採った結果は、対照の要らない普通の採用と同じになる
+    monkeypatch.setattr(assess_module, "assess", real)
+    plain = _project(data)
+    standard_recipe("*", "h0", humps=False, cell_scan=False).run(plain)
+    assert proj.snapshot() == plain.snapshot()
 
 
 def test_asymmetry_trial_targets() -> None:

@@ -197,6 +197,9 @@ class Recipe:
     _guard_declined: bool = field(default=False, init=False, repr=False)
     #: 最後の精密化の段階でも固定をやめた(終わりの保険で同じことを繰り返さない)
     _guard_declined_final: bool = field(default=False, init=False, repr=False)
+    #: 幅の番人が直近に固定をやめたときの、固定した解(幅の式が負にならない解)の Rwp。固定しても
+    #: 負の範囲が消えなかったときは None。Kα2 なしの試行が、幅の扱いをそろえて比べるのに使う
+    _guard_fixed_rwp: float | None = field(default=None, init=False, repr=False)
     #: `run` の開始時の全パラメータの値(Kα2 なしの試行が幅を合わせ直す出発点)
     _run_start: dict[str, float] = field(default_factory=dict, init=False, repr=False)
     #: 格子定数の走査(`_cell_scan`)が終わった時点の格子定数。ある相の格子定数が流れたとき、
@@ -267,6 +270,7 @@ class Recipe:
         self._guard_fixed = []
         self._guard_declined = False
         self._guard_declined_final = False
+        self._guard_fixed_rwp = None
         self.messages = []
         self._hump_adopted = False
         self._scan_start = {}
@@ -538,6 +542,7 @@ class Recipe:
             project.params.apply_all()
             self._guard_fixed = guard_fixed_entry
             self._guard_declined = True
+            self._guard_fixed_rwp = None if remains else rwp_now
             if final:
                 self._guard_declined_final = True
             if remains:
@@ -747,7 +752,18 @@ class Recipe:
         レビュー 2026-12-12 RA-2)。採らなかったときは固定も元に戻す。同じ理由で、この試行は
         位置の補正の選択と残差のこぶの試行より前に置く(誤った放射線のモデルのまま選ぶと、
         Bragg ピークの上にハンプを 3 個採用することがあった)。
+
+        Kα2 なしの側の Rwp は、ピーク幅の式が負にならない解のもので比べる。Kα2 なしの解で
+        ガウス幅の式が一部の角度で負のまま残ったとき(番人が、固定すると合い方が悪くなるとして
+        固定をやめたとき)は、番人が固定して作った解の Rwp を使う。負の範囲は幅 0 として計算
+        されるので、その解は二重線の無いモデルでも山の形を余分に変えられ、その分だけ Rwp が
+        低く出る(COD 2311093: Kα2 あり 3.65%、Kα2 なしは幅を固定した解で 3.68%、固定をやめた解で
+        3.31%。以前は 3.31% と比べて Kα2 を外していた。docs/validation/auto_vs_manual.md の 6 節)。
+        固定しても負の範囲が消えないときは、Kα2 を外さない。Kα2 ありの側で番人が固定をやめていても、
+        Kα2 なしの側ではもう一度番人に見させる。
         """
+        from kaisetsu.refine.width_check import width_violations
+
         target_idx = [
             i
             for i, h in enumerate(project.histograms)
@@ -766,11 +782,16 @@ class Recipe:
         rwp0 = project.rfactors()["total"].rwp
         res: FitResult | None = None
         rwp1 = float("inf")
+        #: Kα2 なしの、幅の式が負にならない解の Rwp(採るかどうかはこれで決める)
+        rwp_valid = float("inf")
         released: list[str] = []
         try:
             for h in targets:
                 assert isinstance(h.instrument, CWInstrument)
                 h.instrument.radiation = replace(h.instrument.radiation, ratio2=0.0)
+            # 放射線のモデルが変わるので、番人の「固定をやめた」は持ち越さずに見直させる
+            self._guard_declined = False
+            self._guard_fixed_rwp = None
             released = [
                 n
                 for n in guard_fixed
@@ -820,10 +841,20 @@ class Recipe:
                         max_cycles=step.max_cycles, progress=iteration_progress, le_bail_cycles=lb
                     )
                     if self.guard_widths:
+                        if stage == "all":
+                            # W だけの段階で固定をやめていても、全部の幅を動かした解は見直させる
+                            self._guard_declined = False
+                            self._guard_fixed_rwp = None
                         res = self._guard_widths(
                             project, step, snapshot, res, iteration_progress, final=False
                         )
                 rwp1 = project.rfactors()["total"].rwp
+                rwp_valid = rwp1
+                if self.guard_widths and any(
+                    v.kind != "lorentz" for v in width_violations(project)
+                ):
+                    fixed_rwp = self._guard_fixed_rwp if self._guard_declined else None
+                    rwp_valid = float("inf") if fixed_rwp is None else fixed_rwp
             except (PatternSizeError, ValueError, np.linalg.LinAlgError) as exc:
                 res = None
                 self._log(project, step, tr("Kα2 なしの試行でエラー({error})", error=exc))
@@ -833,7 +864,7 @@ class Recipe:
             self._guard_fixed = guard_fixed
             self._guard_declined = guard_declined
             raise
-        if res is not None and rwp0 - rwp1 >= KALPHA2_GAIN:
+        if res is not None and rwp0 - rwp_valid >= KALPHA2_GAIN:
             again = [n for n in released if project.params[n].is_free]
             text = tr(
                 "Kα2 なしの方が合います(Rwp {before:.2f}% → {after:.2f}%)。"
@@ -855,16 +886,31 @@ class Recipe:
         # 採らなかった試行の中で番人が固定をやめていても、元のモデルには持ち越さない(持ち越すと、
         # このあとの途中の段階で幅の点検が飛ばされる)
         self._guard_declined = guard_declined
-        self._log(
-            project,
-            step,
-            tr(
+        if res is None or rwp_valid == rwp1:
+            text = tr(
                 "Kα2 なしでは良くなりません(Rwp {before:.2f}% → {after:.2f}%)。"
                 "Kα2 ありのまま進めます",
                 before=100 * rwp0,
                 after=100 * rwp1,
-            ),
-        )
+            )
+        elif math.isfinite(rwp_valid):
+            text = tr(
+                "Kα2 なしでは、ピーク幅の式が負にならない解で比べると良くなりません"
+                "(Rwp {before:.2f}% → {valid:.2f}%。幅の式が一部の角度で負の解では {after:.2f}%)。"
+                "Kα2 ありのまま進めます",
+                before=100 * rwp0,
+                valid=100 * rwp_valid,
+                after=100 * rwp1,
+            )
+        else:
+            text = tr(
+                "Kα2 なしの解は、ピーク幅の式が一部の角度で負になり、幅を固定しても消えません"
+                "(Rwp {before:.2f}% → {after:.2f}%)。幅の式が負の解では比べられないので、"
+                "Kα2 ありのまま進めます",
+                before=100 * rwp0,
+                after=100 * rwp1,
+            )
+        self._log(project, step, text)
         return None
 
     def _count_weights(
@@ -998,6 +1044,13 @@ class Recipe:
         採る。そうでなければ値も vary の旗も元に戻す。構造が合っていないと判定が当てにならない
         ので、座標と変位パラメータの段階のあとに置く。
 
+        新しく出たあり得ない値は、SH/L のせいとは限らない。残差は基準を超えて減るのにあり得ない値が
+        出たときは、試行の前の状態から、SH/L を固定したまま最後の精密化の段階と同じこと(同じ変数の
+        精密化と、幅の番人)をした結果(対照)でも同じ値が出るかを確かめ、対照でも出るものは判定から
+        外す。採らなくても最後に同じ値になるのなら、採らない理由にならない(COD 2242532: 試行は
+        Rwp 4.35 → 2.47% で陽イオンの U_iso が負になるとして採らず、最後の段階で同じサイトが負に
+        なって 4.38% で終わっていた。docs/validation/auto_vs_manual.md の 6 節)。
+
         ヒストグラムが 2 つ以上あるときは、1 つずつ別々に試す。まとめて動かしてまとめて判定すると、
         非対称の効かない高角だけのヒストグラムで SH/L が決まらないだけで、効いているヒストグラムの
         分まで捨てていた(15〜50°、50〜100°、100〜140° の 3 本に分けて測ったモナズ石型の固溶体:
@@ -1027,12 +1080,14 @@ class Recipe:
         iteration_progress: Callable[[int, float], None] | None,
     ) -> FitResult | None:
         """`_asymmetry_trial` の 1 回分: names の SH/L を動かして、採るか戻すかを決める。"""
-        from kaisetsu.refine.search.assess import assess
+        from kaisetsu.refine.search.assess import Assessment, assess
         from kaisetsu.refine.search.criteria import reduction, thresholds
+        from kaisetsu.refine.undo import UndoState
 
         state = _ModelState.capture(project)
         guard_fixed = list(self._guard_fixed)
         guard_declined = self._guard_declined
+        guard_declined_final = self._guard_declined_final
         # 前後の残差を同じ重みで比べる(重みを計算値から作るヒストグラムでは、試行の精密化が
         # 始めに作る重みと同じものを、試行の前の集計にも使う)
         project.freeze_model_weights()
@@ -1078,20 +1133,74 @@ class Recipe:
         values = ", ".join(
             f"{n.split(':')[0]}: {start[n]:.3g} → {project.params[n].value:.3g}" for n in names
         )
-        if not new and math.isfinite(gain) and gain >= need:
-            self._log(
-                project,
-                step,
-                tr(
-                    "非対称 SH/L を動かしました({values}。Rwp {before:.2f}% → {after:.2f}%、"
-                    "残差 {gain:.1f}% 減)。低角のピークの裾が、装置の設定の値では合って"
-                    "いませんでした。格子定数にも効く補正です",
-                    values=values,
-                    before=100 * before.rwp,
-                    after=100 * after.rwp,
-                    gain=100 * reduction(gain),
-                ),
+        enough = math.isfinite(gain) and gain >= need
+        shared: set[tuple[str, str]] = set()
+        if new and enough:
+            # あり得ない値が、SH/L を動かさなくても出るものかを対照で確かめる。対照のあいだのログと
+            # 番人の記録は残さない(採るなら試行の結果に、採らないなら試行の前に戻す)
+            trial = UndoState.capture(project)
+            trial_guard = (
+                list(self._guard_fixed),
+                self._guard_declined,
+                self._guard_declined_final,
             )
+            n_log, n_messages = len(project.log), len(self.messages)
+            control: list[Assessment] = []
+            try:
+                state.restore(project)
+                self._guard_fixed = list(guard_fixed)
+                self._guard_declined = guard_declined
+                self._guard_declined_final = guard_declined_final
+                try:
+                    snapshot = project.snapshot()
+                    res_control = project.refine(
+                        max_cycles=step.max_cycles,
+                        progress=iteration_progress,
+                        le_bail_cycles=3 if _has_le_bail(project) else 0,
+                    )
+                    control.append(assess(project))
+                    if self.guard_widths:
+                        guarded = self._guard_widths(
+                            project, step, snapshot, res_control, iteration_progress, final=True
+                        )
+                        if guarded is not res_control:
+                            # 番人が幅を固定してやり直した(または固定をやめた)あとの状態でも見る
+                            control.append(assess(project))
+                except (PatternSizeError, ValueError, np.linalg.LinAlgError):
+                    control = []
+            except BaseException:
+                state.restore(project)
+                self._guard_fixed = guard_fixed
+                self._guard_declined = guard_declined
+                self._guard_declined_final = guard_declined_final
+                raise
+            finally:
+                del project.log[n_log:]
+                del self.messages[n_messages:]
+            for seen in control:
+                shared |= new & seen.hard_keys
+            new = new - shared
+            if not new:
+                trial.restore(project)
+                self._guard_fixed, self._guard_declined, self._guard_declined_final = trial_guard
+        if not new and enough:
+            text = tr(
+                "非対称 SH/L を動かしました({values}。Rwp {before:.2f}% → {after:.2f}%、"
+                "残差 {gain:.1f}% 減)。低角のピークの裾が、装置の設定の値では合って"
+                "いませんでした。格子定数にも効く補正です",
+                values=values,
+                before=100 * before.rwp,
+                after=100 * after.rwp,
+                gain=100 * reduction(gain),
+            )
+            if shared:
+                text = tr(
+                    "{text}。あり得ない値({problems})が出ますが、非対称を動かさずに同じ変数を"
+                    "動かしても出るので、非対称のせいではありません",
+                    text=text,
+                    problems="; ".join(i.message for i in after.issues if i.key in shared),
+                )
+            self._log(project, step, text)
             return res
         if new:
             problems = "; ".join(i.message for i in after.issues if i.key in new)
@@ -1116,6 +1225,7 @@ class Recipe:
         state.restore(project)
         self._guard_fixed = guard_fixed
         self._guard_declined = guard_declined
+        self._guard_declined_final = guard_declined_final
         self._log(project, step, text)
         return None
 
