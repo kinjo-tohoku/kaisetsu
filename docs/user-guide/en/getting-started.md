@@ -147,7 +147,12 @@ low weigh more, the fitted curve comes out about one count too low, weak peaks a
 displacement parameters come out too large. From this stage on, after the peak positions and widths fit, the
 weights are taken from the calculated intensities instead (this matches the counting statistics; the R
 factors are computed with the same weights). Points with zero counts are used as measurements when their
-neighbours have only a few counts. Nothing changes for data with enough counts.
+neighbours have only a few counts (a run of zeros far longer than the other runs of zeros is taken as an
+unmeasured region filled with zeros and is left out). Points far above the calculated pattern, such as the
+peaks of a phase that has not been entered, keep the weight from the observed count so that the fit is not
+pulled towards them. Nothing changes for data with enough counts. In projects saved with version 0.1.27 or
+earlier the zero-count points are still left out, so this stage is skipped (read the data file again to use
+it).
 The next stage, "Try residual bumps as background", looks for broad bumps left in the residual (from a glass
 capillary or an amorphous component), adds Gaussian humps to the background, refines, and adopts them if Rwp
 improves by 0.5 points or more (the log gives the centre and width). If a hump shrinks to 10 times the peak

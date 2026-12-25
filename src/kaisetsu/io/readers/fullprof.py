@@ -239,6 +239,10 @@ def read_fullprof(path: str | Path) -> PowderData:
         with np.errstate(divide="ignore", invalid="ignore"):
             y = np.where(n_det > 0, counts, 0.0)
             w = np.where((n_det > 0) & (counts > 0), n_det / np.maximum(counts, 1e-300), 0.0)
+        if np.all(n_det == 1):
+            # 検出器の数がどの点も 1 なら、数えたままのカウント。0 カウントの点の扱いを、σ の無い
+            # ほかの形式とそろえる(`poisson_weights`)
+            w = poisson_weights(y)
     else:
         y = np.array(_collect_free(body_lines), dtype=float)
         w = poisson_weights(y)

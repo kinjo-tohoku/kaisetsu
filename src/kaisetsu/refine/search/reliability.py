@@ -670,7 +670,9 @@ def stability_check(
                 need=100 * need_same,
             )
         )
-        payload = project_to_dict(base)
+        # 解き直しは、基準の精密化と同じ重みで行う(重みを計算値から作るデータでは、精密化の
+        # たびに重みを作り直すと、同じ解に戻っても残差二乗和が基準と合わない)
+        payload = project_to_dict(base, held_weights=True)
         seeds = [int(seed) * 1000 + k for k in range(max(0, int(starts)))]
         moves = correction_variants(base, a0) if models else []
 
@@ -679,7 +681,7 @@ def stability_check(
         outcomes: list[_Outcome | None] = [None] * len(jobs_list)
 
         def run_here(kind: str, item: Any) -> _Outcome:
-            clone = clone_project(base)
+            clone = project_from_dict(payload)
             if kind == "start":
                 return _restart(clone, item, scale, names, max_cycles, tick, keep=True)
             return _variant(clone, item, names, max_cycles, tick)

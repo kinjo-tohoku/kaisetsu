@@ -144,6 +144,8 @@ def read_gsas(path: str | Path, bank: int = 1) -> PowderData:
     x: list[float] = []
     y: list[float] = []
     w: list[float] = []
+    #: STD 形式で、検出器の数がどの点も 1(数えたままのカウント)
+    single_detector = fmt == "STD"
     if fmt == "STD":
         j = 0
         for line in body:
@@ -153,6 +155,7 @@ def read_gsas(path: str | Path, bank: int = 1) -> PowderData:
                 if len(field.strip()) == 0:
                     break
                 n = max(_sint(field[:2]), 1)
+                single_detector = single_detector and n == 1
                 yi = max(_sfloat(field[2:8]), 0.0)
                 x.append(start + step * j)
                 y.append(yi)
@@ -208,8 +211,10 @@ def read_gsas(path: str | Path, bank: int = 1) -> PowderData:
     if len(x) > nchan:
         x, y, w = x[:nchan], y[:nchan], w[:nchan]
     xa, ya, wa = np.array(x), np.array(y), np.array(w)
-    if fmt == "FXY" and not is_tof:
-        # σ の無い定波長のデータ。0 カウントの点の扱いをほかの形式とそろえる
+    if (fmt == "FXY" or single_detector) and not is_tof:
+        # σ の無い定波長のデータ(STD 形式は、検出器の数がどの点も 1 のとき)。0 カウントの点の
+        # 扱いをほかの形式とそろえる。STD 形式だけ 0 の点を全部外していたので、同じカウントを
+        # 2 列のテキストで読んだときと背景が違った(平均 0.4 カウントの背景が 1.16 と出た)
         wa = poisson_weights(ya)
     if is_tof and len(xa) > 1:
         # GSAS 形式の TOF データは x がビンの左端で、強度はビンあたりの計数。

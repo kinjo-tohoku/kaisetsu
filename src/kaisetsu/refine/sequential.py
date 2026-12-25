@@ -34,7 +34,7 @@ from kaisetsu.io.readers.gsas import is_gsas_file
 from kaisetsu.pattern.histogram import PowderData
 from kaisetsu.refine.cell_scan import CellScanResult, scan_all_cells
 from kaisetsu.refine.lsq import FitResult, convergence_note
-from kaisetsu.refine.project import Project, check_data_matches_instrument
+from kaisetsu.refine.project import LOW_COUNT_SHARE, Project, check_data_matches_instrument
 from kaisetsu.refine.recipe import Recipe
 from kaisetsu.refine.undo import UndoState
 
@@ -165,6 +165,11 @@ def refine_sequence(
     # フィット範囲は最初の設定を保ち、データが届かない分だけ狭める(前のデータで狭めた範囲を
     # 次のデータに引きずらない。GLM レビュー 2026-10-17 #7)
     x_min0, x_max0 = h.x_min, h.x_max
+    # 重みを計算値から作るかどうかは、データごとに決め直す(最初のデータで標準の手順が入れた
+    # ものを、カウントの十分なデータにもそのまま使うと、モデルに無いピークに引きずられやすい
+    # 重みのまま解くことになる。カウントが 10 倍のデータが 1 本混ざった系列で、その 1 本の
+    # Rwp が 8% → 19% になった)。最初のデータで入っていなかったときは、入れない
+    model_weights0 = h.model_weights
 
     real_fit: FitResult | None = None  # 行に採った精密化の結果(備考の「未収束」はこれで決める)
 
@@ -198,6 +203,10 @@ def refine_sequence(
             h.x_min = max(x_min0, float(data.x[0]))
             h.x_max = min(x_max0, float(data.x[-1]))
             h.result = None
+            h.frozen_weight = None
+            if model_weights0:
+                share = h.low_count_share()
+                h.model_weights = share is not None and share >= LOW_COUNT_SHARE
             if reset_background:
                 project.reset_background(hist, None, True)
             project.build_parameters()

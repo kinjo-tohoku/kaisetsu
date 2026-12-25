@@ -127,6 +127,35 @@ def test_overall_block_lists_conditions_parameters_and_constraints(
     ]
 
 
+def test_weighting_scheme_follows_the_weights_in_use(refined: Project, tmp_path: Path) -> None:
+    """重みを計算値から作るプロジェクトでは、重みの説明も calc にする。
+
+    説明は 'w = 1/sigma(Y_obs)^2' のままで、同じファイルの _pd_proc_ls_weight(計算値からの重み)と
+    合わなかった。
+    """
+    overall = _blocks(write_pdcif(refined, tmp_path / "observed.cif"))["fit_overall"]
+    assert overall.find_value("_refine_ls_weighting_scheme") == "sigma"
+    assert "sigma(Y_obs)" in gemmi.cif.as_string(overall.find_value("_refine_ls_weighting_details"))
+    h = refined.histograms[0]
+    h.model_weights = True
+    try:
+        blocks = _blocks(write_pdcif(refined, tmp_path / "model.cif"))
+        overall = blocks["fit_overall"]
+        assert overall.find_value("_refine_ls_weighting_scheme") == "calc"
+        details = gemmi.cif.as_string(overall.find_value("_refine_ls_weighting_details"))
+        assert "1/Y_calc" in details and "sigma(Y_obs)" not in details
+        # 書かれた重みは説明のとおり(計算値より 6σ を超えて高い点のほかは 1/y_calc)
+        pattern = blocks["fit_pattern_0"]
+        w = _column(pattern, "_pd_proc_ls_weight")
+        calc = _column(pattern, "_pd_calc_intensity_total")
+        obs = _column(pattern, "_pd_meas_intensity_total")
+        usual = (w > 0) & (obs <= calc + 6.0 * np.sqrt(np.maximum(calc, 1.0)))
+        assert np.count_nonzero(usual) > 100
+        assert np.allclose(w[usual], 1.0 / calc[usual], rtol=1e-3)
+    finally:
+        h.model_weights = False
+
+
 def test_two_phases_write_mass_fractions_with_uncertainty(tmp_path: Path) -> None:
     x = np.arange(20.0, 90.0, 0.02)
     proj = _project({"A": _fluorite(A0), "B": _fluorite(A0 * 1.01, "Sr")}, x)

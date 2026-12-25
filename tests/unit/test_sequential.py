@@ -67,3 +67,48 @@ def test_refine_sequence_tracks_lattice(tmp_path: Path) -> None:
     bad.write_text("garbage\n", encoding="utf-8")
     res2 = refine_sequence(proj, [bad, paths[1]], params=["Ni:cell:a"])
     assert not res2.rows[0].ok and res2.rows[1].ok
+
+
+def test_refine_sequence_decides_the_weights_for_each_data_set(tmp_path: Path) -> None:
+    """重みを計算値から作るかどうかは、データごとに決め直す。
+
+    最初のデータ(カウントが少ない)で標準の手順が入れた切り替えを、カウントの十分なデータにも
+    そのまま使っていた。そのデータでは、モデルに無いピークに引きずられにくい観測からの重みに戻す。
+    """
+    inst = CWInstrument(Radiation.xray(1.5406), w=0.004, s_l=0.01, h_l=0.01, polarization=0.7)
+    x = np.arange(20.0, 80.0, 0.03)
+    st = Structure(Lattice.cubic(4.0), SpaceGroup.from_symbol("P m -3 m"),
+                   [AtomSite("Ni", "Ni", [0, 0, 0], u_iso=0.006)])  # fmt: skip
+    flat = ChebyshevBackground([0.0], 20.0, 80.0)
+    peaks = calculate_pattern(
+        x, [PhaseContribution(st, scale=1.0)], inst, SampleGeometry(), flat
+    ).y_calc
+    peaks = peaks / peaks.max()
+    rng = np.random.default_rng(2)
+    paths = []
+    for i, (height, level) in enumerate([(80.0, 0.5), (20000.0, 200.0), (80.0, 0.5)]):
+        y = rng.poisson(height * peaks + level).astype(float)
+        p = tmp_path / f"S{i}.xy"
+        np.savetxt(p, np.column_stack([x, y]), fmt="%.4f %d")
+        paths.append(p)
+    proj = Project("seq")
+    proj.add_phase(st, name="Ni")
+    first = PowderData(*np.loadtxt(paths[0]).T)
+    proj.add_histogram(first, inst, SampleGeometry(), n_background=2)
+    proj.build_parameters()
+    proj.vary("h0:bkg:*", "h0:Ni:scale")
+    h = proj.histograms[0]
+    h.model_weights = True  # 最初のデータで標準の手順が入れた状態
+    flags: list[bool] = []
+    res = refine_sequence(
+        proj, paths, params=["h0:Ni:scale"], progress=lambda _m: flags.append(h.model_weights)
+    )
+    assert all(r.ok for r in res.rows)
+    assert flags == [True, False, True]
+    # 入っていなかったプロジェクトでは、カウントの少ないデータでも入れない
+    h.model_weights = False
+    flags.clear()
+    refine_sequence(
+        proj, paths[:1], params=["h0:Ni:scale"], progress=lambda _m: flags.append(h.model_weights)
+    )
+    assert flags == [False]

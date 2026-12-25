@@ -214,6 +214,72 @@ def test_standard_recipe_switches_weights_only_for_low_counts(data_dir: Path) ->
     assert not high.histograms[0].model_weights
 
 
+def test_projects_that_left_out_zero_counts_keep_observed_weights(data_dir: Path) -> None:
+    """0.1.27 までに保存したプロジェクトは 0 カウントの点が外れたまま。重みの切り替えも入れない。
+
+    0 の点を外したまま重みだけ計算値から作ると、背景を高く見積もったまま弱い反射が重くなり、
+    どちらの版の結果よりも悪くなる。
+    """
+    y = _low_count_pattern(data_dir, 5, peak=80.0, background=BACKGROUND)
+    new = _nickel(data_dir, y)
+    assert new.histograms[0].low_count_share() is not None
+    old = _nickel(data_dir, y)
+    h = old.histograms[0]
+    h.data.weight = np.where(y > 0, 1.0 / np.maximum(y, 1.0), 0.0)  # 前の版の重み
+    assert h.low_count_share() is None
+    recipe = standard_recipe("*", "h*", kalpha2="keep", cell_scan=False)
+    recipe.run(old)
+    assert not h.model_weights
+
+
+def test_stability_check_compares_fits_with_the_same_weights(data_dir: Path) -> None:
+    """結果の確かさの点検: 重みを計算値から作るデータでも、同じ解に戻った解き直しは「同じ」。
+
+    解き直しのたびに、ずらした出発の計算値から重みを作り直していたので、同じ解に戻っても
+    残差二乗和が基準と合わず、「悪い残差で止まった」「もっと良い解が見つかりました」と出た。
+    """
+    from kaisetsu.refine.search import stability_check
+
+    p = _nickel(data_dir, _low_count_pattern(data_dir, 11, peak=60.0, background=BACKGROUND))
+    p.histograms[0].model_weights = True
+    _fit(p)
+    _fit(p)
+    res = stability_check(p, starts=5, models=False, jobs=1)
+    assert [r.status for r in res.starts] == ["same"] * 5
+    assert res.better is None
+    # 重みを作り直さない設定は、点検の中の複製だけ
+    assert not p.hold_model_weights
+
+
+def test_profile_scan_has_its_minimum_at_the_refined_value(data_dir: Path) -> None:
+    """値を固定した走査: 点ごとに重みを作り直すと、最小が精密化した値からずれて見えた。"""
+    from kaisetsu.refine.profile_scan import profile_scan
+
+    p = _nickel(data_dir, _low_count_pattern(data_dir, 11, peak=60.0, background=BACKGROUND))
+    p.histograms[0].model_weights = True
+    _fit(p)
+    _fit(p)
+    for name in ("h0:Ni:scale", "Ni:Ni1:uiso"):
+        res = profile_scan(p, name, n_points=7, extend=False, jobs=1)
+        assert res.best.value == res.start_value
+        assert all(q.ssq >= res.best.ssq for q in res.good)
+    assert not p.hold_model_weights
+
+
+def test_rfactors_with_observed_weights(data_dir: Path) -> None:
+    """重みの違う別の精密化と比べるための、観測のカウントからの重みの R 因子。"""
+    p = _nickel(data_dir, _low_count_pattern(data_dir, 2, peak=60.0, background=BACKGROUND))
+    _fit(p)
+    observed = p.rfactors()["total"].rwp
+    assert p.rfactors(observed_weights=True)["total"].rwp == observed
+    p.histograms[0].model_weights = True
+    assert p.rfactors()["total"].rwp != observed
+    assert p.rfactors(observed_weights=True)["total"].rwp == observed
+    assert "点ごとの重みは計算値から作っています" in p.summary()
+    p.histograms[0].model_weights = False
+    assert "点ごとの重みは計算値から作っています" not in p.summary()
+
+
 def test_model_weights_survive_save_and_undo(data_dir: Path, tmp_path: Path) -> None:
     p = _nickel(data_dir, _low_count_pattern(data_dir, 2, peak=60.0, background=BACKGROUND))
     before = UndoState.capture(p)

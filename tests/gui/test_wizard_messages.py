@@ -37,6 +37,42 @@ def test_companion_message_for_ordinary_fits_is_unchanged() -> None:
     assert "Le Bail(構造なし)でも" not in companion_message(35.0, 36.0, 1.2)
 
 
+def test_companion_compares_rwp_values_with_the_same_weights(
+    qtbot, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    """カウントの少ないデータでは、Rietveld の側も観測からの重みの Rwp にして Le Bail と比べる。
+
+    Rietveld は計算値からの重み、Le Bail は観測からの重みの Rwp のまま比べていたので、下限の
+    はずの Le Bail のほうが大きく出た(合っているモデルで 23.96% 対 26.60%)。
+    """
+    from types import SimpleNamespace
+
+    from kaisetsu.gui.wizard import le_bail_companion
+    from kaisetsu.pattern.instrument import CWInstrument, SampleGeometry
+    from kaisetsu.scattering.radiation import Radiation
+
+    win = MainWindow()
+    qtbot.addWidget(win)
+    inst = CWInstrument(Radiation.xray(1.5405, 1.5443, 0.5), w=0.004, polarization=0.7)
+    win.load_data_file(str(data_dir / "pbso4" / "PBSO4.XRA"), inst, SampleGeometry())
+    cif = str(data_dir / "pbso4" / "PbSO4-Wyckoff.cif")
+    win.add_phase_file(cif, name="PbSO4")
+    h = win.project.histograms[0]
+    fake = SimpleNamespace(ok=True, rwp=0.05, chi2=1.2, message="")
+    monkeypatch.setattr("kaisetsu.refine.lattice.refine_lattice", lambda *a, **k: fake)
+    run = le_bail_companion(
+        win, h.data, cif, inst, SampleGeometry(), n_background=6, position="zero"
+    )
+    observed = 100 * win.project.rfactors()["total"].rwp
+    assert f"{observed:.2f}%" in run(lambda _text: None)
+    assert "観測のカウントからの重みで計算した Rwp" not in run(lambda _text: None)
+    h.model_weights = True
+    assert abs(100 * win.project.rfactors()["total"].rwp - observed) > 0.01
+    text = run(lambda _text: None)
+    assert f"{observed:.2f}%" in text
+    assert "観測のカウントからの重みで計算した Rwp" in text
+
+
 def test_file_hint_text() -> None:
     assert "書かれていません" in file_hint_text({})
     assert "1.54060" in file_hint_text({"wavelength": 1.5406})

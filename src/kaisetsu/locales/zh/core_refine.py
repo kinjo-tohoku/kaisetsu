@@ -213,6 +213,7 @@ T: dict[str, str] = {
     "プロジェクト {name}": "项目 {name}",
     "相 {name}: {spacegroup}, {lattice}": "物相 {name}：{spacegroup}，{lattice}",
     "ヒストグラム h{index} ({name}): {n} 点, {rfactors}": "数据集 h{index}（{name}）：{n} 个点，{rfactors}",
+    "点ごとの重みは計算値から作っています(カウントの少ないデータ)。上の R 因子もこの重みで計算した値です": "各点的权重由计算值生成（计数较少的数据）。上面的 R 因子也是用这种权重计算的",
     "集合組織指数 J = {j:.3f}": "织构指数 J = {j:.3f}",
     "重量分率: {fractions}": "质量分数：{fractions}",
     "(± はスケール因子を精密化すると出ます)": "（精修标度因子后给出 ±）",

@@ -2105,6 +2105,13 @@ class MainWindow(QMainWindow):
         # 標準手順が付けた拘束(軽原子の U_iso の共通化)と下限も外す。GUI には拘束を外す操作が
         # 無いので、値だけ戻すと共通のまま残り、読み込んだときの状態にならなかった
         dropped = self.project.drop_added_constraints()
+        # 重みを計算値から作る切り替え(カウントの少ないデータで標準の手順が入れる)も戻す。
+        # 残したままだと、初期値からの手動の精密化が、モデルがまだ合っていないうちから
+        # 計算値からの重みで走る
+        switched = [h for h in self.project.histograms if h.model_weights]
+        for h in switched:
+            h.model_weights = False
+            h.frozen_weight = None
         names = self.project.reset_to_initial()
         self.log(
             tr(
@@ -2119,6 +2126,8 @@ class MainWindow(QMainWindow):
                     n=len(dropped),
                 )
             )
+        if switched:
+            self.log(tr("点ごとの重みも、観測のカウントから作るものに戻しました"))
         self.mark_dirty()
         self._after_restore()
 

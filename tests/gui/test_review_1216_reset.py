@@ -68,6 +68,20 @@ def test_reset_all_removes_ties_and_limits_added_after_loading(qtbot, data_dir: 
     assert proj.params[o3].value == pytest.approx(0.02)
 
 
+def test_reset_all_goes_back_to_weights_from_the_observed_counts(qtbot, data_dir: Path) -> None:
+    """「すべて初期値に戻す」は、標準の手順が入れた重みの切り替えも戻す(Ctrl+Z で元に戻る)。"""
+    win = _window(qtbot, data_dir)
+    h = win.project.histograms[0]
+    h.model_weights = True
+
+    win.reset_to_initial(confirm=False)
+
+    assert not win.project.histograms[0].model_weights
+    assert "観測のカウントから作るものに戻しました" in win.log_view.toPlainText()
+    win.undo_refine()
+    assert win.project.histograms[0].model_weights
+
+
 def test_drop_added_constraints_keeps_the_ties_of_the_model() -> None:
     st = Structure(
         Lattice.cubic(5.431),

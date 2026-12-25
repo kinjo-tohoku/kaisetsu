@@ -297,7 +297,14 @@ def _contribution_to_dict(pc: PhaseContribution) -> dict[str, Any]:
     }
 
 
-def project_to_dict(proj: Project) -> dict[str, Any]:
+def project_to_dict(proj: Project, *, held_weights: bool = False) -> dict[str, Any]:
+    """プロジェクトを保存形式の辞書にする。
+
+    held_weights が真なら、計算値から作って固定してある重み(`HistogramEntry.frozen_weight`)も
+    入れる。`project_from_dict` はそれを受け取ると、精密化しても重みを作り直さないプロジェクトを
+    返す(`Project.hold_model_weights`)。同じデータを解き直して残差を比べる処理が、複製や別の
+    プロセスへ渡すときに使う。ファイルへの保存には使わない。
+    """
     phases = []
     for ph in proj.phases.values():
         ph.sync()
@@ -348,6 +355,11 @@ def project_to_dict(proj: Project) -> dict[str, Any]:
                 # 重みを計算値から作るか(カウントの少ないデータで標準の手順が入れる)。保存しないと、
                 # 開き直したときに R 因子が観測の重みの値に変わる
                 "model_weights": h.model_weights,
+                **(
+                    {"frozen_weight": h.frozen_weight.tolist()}
+                    if held_weights and h.model_weights and h.frozen_weight is not None
+                    else {}
+                ),
                 "kalpha2_mode": h.kalpha2_mode,
                 # 異常分散 f′ + if″ と散乱因子の上書き(以前は保存されず、複製でも落ちた。
                 # レビュー 2026-12-12 RA-11)
@@ -572,6 +584,10 @@ def project_from_dict(d: dict[str, Any]) -> Project:
             check_units=False,  # 保存されている組み合わせのまま開く
         )
         h.model_weights = bool(hd.get("model_weights", False))
+        held = hd.get("frozen_weight")
+        if h.model_weights and held is not None and len(held) == len(data.x):
+            h.frozen_weight = np.asarray(held, dtype=np.float64)
+            proj.hold_model_weights = True
         h.d_min = hd.get("d_min")
         h.d_min_margin_deg = hd.get("d_min_margin_deg", 2.0)
         for hm in hd.get("humps", []):
@@ -949,14 +965,15 @@ def load_project(path: str | Path) -> Project:
     return load_project_with_notes(path)[0]
 
 
-def clone_project(proj: Project) -> Project:
+def clone_project(proj: Project, *, held_weights: bool = False) -> Project:
     """保存形式を経由した独立なコピー(元のモデルやデータと何も共有しない)。
 
     `copy.deepcopy` はパラメータの setter(クロージャ)を関数ごと共有するので、コピー側の値を
     書くと元のモデルが書き換わる。保存 → 読み込みと同じ経路なら完全に独立になる。
     直近の精密化の記録(`last_fit`)は保存される分(反復の履歴以外)を引き継ぐ。
+    held_weights は `project_to_dict` と同じ(計算値から作った重みを固定したまま渡す)。
     """
-    return project_from_dict(project_to_dict(proj))
+    return project_from_dict(project_to_dict(proj, held_weights=held_weights))
 
 
 # ----------------------------------------------------------------------

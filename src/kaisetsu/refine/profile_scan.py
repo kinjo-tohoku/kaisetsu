@@ -434,7 +434,7 @@ def profile_scan(
         ValueError: name が無い、拘束されている、ヒストグラムが無い、自由な変数が無い
         ScanCancelled: 途中で中止された
     """
-    from kaisetsu.io.project import clone_project, project_to_dict
+    from kaisetsu.io.project import clone_project, project_from_dict, project_to_dict
 
     t0 = time.perf_counter()
     if not project.histograms:
@@ -495,7 +495,9 @@ def profile_scan(
         # 固定する 1 つを除いた変数の数にそろえる(走査の点と同じ数え方)
         n_fixed_free = len([p for p in base.params.free() if p.name != name])
         start = ProfilePoint(v0, start.ssq, start.rwp, start.n_eff, n_fixed_free)
-        payload = project_to_dict(base)
+        # 走査の点は、基準の精密化と同じ重みで解く(重みを計算値から作るデータでは、点ごとに重みを
+        # 作り直すと残差二乗和どうしが比べられず、最小が基準の値からずれて見える)
+        payload = project_to_dict(base, held_weights=True)
         result = ProfileScanResult(
             name=name,
             unit=str(getattr(target, "unit", "") or ""),
@@ -555,7 +557,7 @@ def profile_scan(
             for v in todo:
                 if cancelled():
                     raise _Interrupted()
-                keep(_fit_point(clone_project(base), name, v, max_cycles, tick))
+                keep(_fit_point(project_from_dict(payload), name, v, max_cycles, tick))
 
         def keep(point: ProfilePoint) -> None:
             done[point.value] = point

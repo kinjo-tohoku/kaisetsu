@@ -213,6 +213,7 @@ T: dict[str, str] = {
     "プロジェクト {name}": "Project {name}",
     "相 {name}: {spacegroup}, {lattice}": "Phase {name}: {spacegroup}, {lattice}",
     "ヒストグラム h{index} ({name}): {n} 点, {rfactors}": "Histogram h{index} ({name}): {n} points, {rfactors}",
+    "点ごとの重みは計算値から作っています(カウントの少ないデータ)。上の R 因子もこの重みで計算した値です": "The weight of each point is taken from the calculated pattern (low-count data). The R factors above use these weights",
     "集合組織指数 J = {j:.3f}": "Texture index J = {j:.3f}",
     "重量分率: {fractions}": "Weight fractions: {fractions}",
     "(± はスケール因子を精密化すると出ます)": " (± appears after the scale factors are refined)",

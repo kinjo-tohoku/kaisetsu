@@ -493,8 +493,13 @@ class HistogramEntry:
 
         数えたままの計数(0 以上の整数)で、重みが計数統計のデータでだけ値を返す。規格化した強度、
         σ の列のあるデータ、TOF のデータは None(カウントの大きさがわからない)。
+
+        0 カウントの点の扱いが今の規則(`poisson_weights`)と違うデータも None。0.1.27 までに
+        保存したプロジェクトでは、0 カウントの点が全部外れている(重み 0 のまま保存されている)。
+        その点を外したまま重みだけ計算値から作ると、背景を高く見積もったまま弱い反射が重くなり、
+        どちらの版の結果よりも悪くなる(平均 0.4 カウントの背景が 1.16 と出た)。
         """
-        from kaisetsu.pattern.histogram import ZERO_COUNT_VARIANCE, is_count_data
+        from kaisetsu.pattern.histogram import ZERO_COUNT_VARIANCE, is_count_data, poisson_weights
 
         assert self.data.weight is not None
         m = self.mask()
@@ -506,7 +511,16 @@ class HistogramEntry:
         poisson = 1.0 / np.where(y > 0, y, ZERO_COUNT_VARIANCE)
         if not np.allclose(self.data.weight[m], poisson, rtol=1e-9, atol=0.0):
             return None
+        counted = self.range_mask() & (poisson_weights(self.data.y) > 0)
+        if np.any(counted & ~m):
+            return None
         return float(np.mean(y < LOW_COUNT_LEVEL))
+
+    def has_frozen_weight(self) -> bool:
+        """計算値から作った重みが固定してあるか(点の数がデータと合うもの)。"""
+        assert self.data.weight is not None
+        frozen = self.frozen_weight
+        return frozen is not None and frozen.shape == self.data.weight.shape
 
     def fit_weights(self) -> FloatArray:
         """最小二乗に使う重み(全点の長さ)。`model_weights` なら固定してある計算値からの重み。"""
@@ -713,6 +727,10 @@ class Project:
         self.undetermined: dict[str, float] = {}
         #: Le Bail / Pawley でスケールを固定する前の vary(構造に戻したときに戻す)
         self._scale_vary_before: dict[str, bool] = {}
+        #: 真なら、計算値から作った重み(`HistogramEntry.frozen_weight`)を精密化のたびに作り直さず、
+        #: 固定してあるものを使い続ける。同じデータを出発の値やモデルを変えて解き直し、残差
+        #: 二乗和どうしを比べる処理(結果の確かさの点検、値を固定した走査)が、複製に立てる
+        self.hold_model_weights: bool = False
         self.log: list[str] = []
 
     # ------------------------------------------------------------------
@@ -2474,12 +2492,18 @@ class Project:
 
     def freeze_model_weights(self) -> None:
         """重みを計算値から作るヒストグラム(`HistogramEntry.model_weights`)の重みを、今の計算値で
-        作り直して固定する。精密化の始めに呼ぶ。"""
+        作り直して固定する。精密化の始めに呼ぶ。
+
+        `hold_model_weights` が真なら、すでに固定してある重みはそのまま使う。重みを作り直すと、
+        最小にする量そのものが変わる。出発の値をずらして解き直した残差二乗和を、元の解のものと
+        比べるときは、同じ重みでなければ比べられない(ずらした出発の計算値から作った重みでは、
+        同じ解に戻っても残差二乗和が数 % から数十 % 違った)。
+        """
         for i, h in enumerate(self.histograms):
-            if h.model_weights:
-                h.frozen_weight = h.weights_from_model(self.calculate(i).y_calc)
-            else:
+            if not h.model_weights:
                 h.frozen_weight = None
+            elif not (self.hold_model_weights and h.has_frozen_weight()):
+                h.frozen_weight = h.weights_from_model(self.calculate(i).y_calc)
 
     def residuals(self, *, peaks: bool = True) -> FloatArray:
         """重み付きの残差(全ヒストグラムと PDF)。各ヒストグラムの result を今の状態にする。
@@ -2844,8 +2868,12 @@ class Project:
     # ------------------------------------------------------------------
     # 結果
     # ------------------------------------------------------------------
-    def rfactors(self) -> dict[str, RFactors]:
+    def rfactors(self, *, observed_weights: bool = False) -> dict[str, RFactors]:
         """ヒストグラムごと(名前)・PDF ごと(g0, g1, …)・全体("total")の R 因子。
+
+        observed_weights が真なら、重みを計算値から作るヒストグラム(`HistogramEntry.model_weights`)
+        でも、観測のカウントからの重みで計算する。重みの違う別の精密化の Rwp と比べるときに使う
+        (重みが違う Rwp どうしは、同じ計算パターンでも値が違う)。
 
         R_exp と χ² の自由度は、ヒストグラムごとの値でもプロジェクト全体の変数の数で引く
         (FullProf の多パターン精密化と同じ約束。複数ヒストグラムではヒストグラムごとの χ² が
@@ -2867,7 +2895,8 @@ class Project:
             m = h.mask()
             # 重みを計算値から作るヒストグラムでは、この計算パターンから作った重みで見る
             # (最小二乗が収束した所では、最小二乗の重みと同じになる)
-            w_h = h.report_weights(res)[m]
+            assert h.data.weight is not None
+            w_h = (h.data.weight if observed_weights else h.report_weights(res))[m]
             out[h.name] = powder_rfactors(
                 h.data.y[m], res.y_calc[m], w_h, n_par, res.y_background[m]
             )
@@ -4157,6 +4186,15 @@ class Project:
                     rfactors=rf[h.name],
                 )
             )
+            if h.model_weights:
+                # 観測のカウントからの重みの R 因子とは値が違うので、どちらの重みかを書く
+                lines.append(
+                    "  "
+                    + tr(
+                        "点ごとの重みは計算値から作っています(カウントの少ないデータ)。"
+                        "上の R 因子もこの重みで計算した値です"
+                    )
+                )
             for pname, pc in h.contributions.items():
                 rep = self.reflection_report(i, pname)
                 extra = ""

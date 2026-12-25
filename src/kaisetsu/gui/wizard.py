@@ -653,8 +653,17 @@ def le_bail_companion(
         )
         if not r.ok:
             return tr("Le Bail 並走: 失敗しました({message})", message=r.message)
-        rv = 100 * main.project.rfactors()["total"].rwp
-        return companion_message(100 * r.rwp, rv, r.chi2)
+        # Le Bail の Rwp は観測のカウントからの重みの値。カウントの少ないデータでは、Rietveld の
+        # 側は計算値からの重みに切り替わっていて、そのままでは比べられない(合っているモデルで
+        # Rietveld 23.96% 対 Le Bail 26.60% と、下限のはずの Le Bail のほうが大きく出た)
+        rv = 100 * main.project.rfactors(observed_weights=True)["total"].rwp
+        text = companion_message(100 * r.rwp, rv, r.chi2)
+        if any(h.model_weights for h in main.project.histograms):
+            text += tr(
+                "(この 2 つは、比べるために観測のカウントからの重みで計算した Rwp です。"
+                "カウントの少ないデータなので、画面の Rwp は計算値からの重みで出しています)"
+            )
+        return text
 
     return run
 

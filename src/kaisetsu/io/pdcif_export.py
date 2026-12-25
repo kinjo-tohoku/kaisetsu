@@ -148,10 +148,32 @@ def _special_details(project: Project) -> list[str]:
     return lines
 
 
+def _weighting(project: Project) -> tuple[str, str]:
+    """(_refine_ls_weighting_scheme, _refine_ls_weighting_details)。
+
+    重みを計算値から作るヒストグラム(カウントの少ないデータで標準の手順が入れる)があれば、
+    scheme は calc。以前はそのときも 'w = 1/sigma(Y_obs)^2' と書いていて、同じファイルの
+    _pd_proc_ls_weight(計算値からの重み)と合わなかった。
+    """
+    from kaisetsu.refine.project import MODEL_WEIGHT_OUTLIER
+
+    flags = [h.model_weights for h in project.histograms]
+    if not any(flags):
+        return "sigma", "w = 1/sigma(Y_obs)^2"
+    text = (
+        "w = 1/Y_calc (variance of the counts taken from the calculated pattern); "
+        f"w = 1/Y_obs where Y_obs > Y_calc + {MODEL_WEIGHT_OUTLIER:g} sqrt(max(Y_calc, 1))"
+    )
+    if not all(flags):
+        text += "; w = 1/sigma(Y_obs)^2 for the diffractograms with enough counts"
+    return "calc", text
+
+
 def _overall(project: Project, date: str, ids: dict[str, str]) -> list[str]:
     rf = project.rfactors()["total"]
     n_ties = sum(1 for p in project.params if p.tie is not None)
     q = gemmi.cif.quote
+    scheme, weighting = _weighting(project)
     lines = [
         "data_" + _block_name(project.name or "kaisetsu") + "_overall",
         f"_audit_creation_method {q('kaisetsu ' + __version__)}",
@@ -160,8 +182,8 @@ def _overall(project: Project, date: str, ids: dict[str, str]) -> list[str]:
         f"_pd_block_id {q(ids['overall'])}",
         "_pd_calc_method 'Rietveld Refinement'",
         "_refine_ls_matrix_type full",
-        "_refine_ls_weighting_scheme sigma",
-        "_refine_ls_weighting_details 'w = 1/sigma(Y_obs)^2'",
+        f"_refine_ls_weighting_scheme {scheme}",
+        f"_refine_ls_weighting_details {q(weighting)}",
         f"_refine_ls_number_parameters {rf.n_params}",
         f"_refine_ls_number_restraints {len(project.restraints)}",
         f"_refine_ls_number_constraints {n_ties}",
