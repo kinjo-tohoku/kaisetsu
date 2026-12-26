@@ -32,13 +32,6 @@ COLUMN_TIPS = (
     "説明。拘束や対称性による固定もここに出ます",
 )
 
-_GROUP_LABELS = {
-    "cell": "格子定数",
-    "inst": "装置",
-    "sample": "試料",
-    "bkg": "背景",
-}
-
 
 def parse_number(value: Any) -> float | None:
     """表に打ち込まれた値を数にする(数として読めなければ None)。

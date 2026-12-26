@@ -7,7 +7,6 @@ GUI はこれを見て装置設定の初期値を決める。
 
 from __future__ import annotations
 
-import io
 import math
 import re
 import zipfile
@@ -195,7 +194,7 @@ def _local(tag: str) -> str:
 
 
 def _xrdml_from_root(root: ElementTree.Element, name: str) -> PowderData:
-    """XRDML の木から最初の <scan> を読む(read_xrdml と parse_xrdml_text で共用)。
+    """XRDML の木から最初の <scan> を読む。
 
     `<usedWavelength intended="K-Alpha 1">` は Kα1 単色化(Ge(111) モノクロメータなど)の
     データなので、ファイルに kAlpha2 の波長が書かれていても Kα2 の情報は出さない
@@ -254,17 +253,3 @@ def read_xrdml(path: str | Path) -> PowderData:
     p = Path(path)
     root = ElementTree.parse(p).getroot()
     return _xrdml_from_root(root, p.stem)
-
-
-def read_rasx_or_ras(path: str | Path) -> PowderData:
-    p = Path(path)
-    if zipfile.is_zipfile(p):
-        return read_rasx(p)
-    return read_ras(p)
-
-
-def parse_xrdml_text(text: str, name: str = "") -> PowderData:
-    """文字列から .xrdml を読む(テスト用)。"""
-    tmp = io.BytesIO(text.encode("utf-8"))
-    root = ElementTree.parse(tmp).getroot()
-    return _xrdml_from_root(root, Path(name or "xrdml").stem)

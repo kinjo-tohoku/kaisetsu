@@ -30,7 +30,8 @@ from kaisetsu.profile.pseudo_voigt import pseudo_voigt_point, tch_fwhm_eta
 
 FloatArray = npt.NDArray[np.float64]
 
-#: GSAS と同じ求積点数の表(偶数)。[2φ_min, 2θ_B] を Γ_L の 1/3 以下の間隔で刻む。
+#: GSAS と同じ求積点数の表(偶数)。n = 3 × 区間 / Γ_L 以上の最小のものを使う。使う節点は正の半分の
+#: n/2 個なので、[2φ_min, 2θ_B] での間隔は平均で Γ_L の 2/3 ほどになる(1/3 ではない)
 _NTERMS = (
     2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 40, 50, 60, 70, 80, 90,
     100, 110, 120, 140, 160, 180, 200, 220, 240, 260, 280, 300, 400,
@@ -46,7 +47,8 @@ def _half_gauss_legendre(n: int) -> tuple[FloatArray, FloatArray]:
 
 
 def quadrature_order(two_theta: float, two_phi_min: float, fwhm: float) -> int:
-    """GSAS 流の求積点数: [2φ_min, 2θ] を幅 fwhm(GSAS では Γ_L)の 1/3 以下の間隔で刻む。"""
+    """GSAS 流の求積点数 n: [2φ_min, 2θ] の長さを幅 fwhm(GSAS では Γ_L)の 1/3 で割った数以上の、
+    表の中で最小のもの。使うのは正の半分の n/2 点(`_half_gauss_legendre`)。"""
     span = abs(two_theta - two_phi_min)
     if fwhm <= 0.0:
         k = int(span * 200.0)

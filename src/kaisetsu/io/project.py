@@ -2,7 +2,7 @@
 
 スキーマ(schema_version 2。1 との違いは pdf_datasets の追加):
     {
-      "schema_version": 1, "name": ..., "program": "kaisetsu", "version": ...,
+      "schema_version": 2, "name": ..., "program": "kaisetsu", "version": ...,
       "phases": [{name, le_bail, structure: {...}, f2_tables: {hist_index: {"h k l": F2}}}],
       "histograms": [{name, data: {x, y, weight, name, metadata}, instrument, sample, background,
                       contributions: {phase: {...}}, x_min, x_max, excluded, weight_factor,

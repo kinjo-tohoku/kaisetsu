@@ -89,7 +89,7 @@ def find_symmetry(
 
     Args:
         structure: 入力構造(たいてい P1 の全原子)
-        symprec: 座標の許容誤差 [Å 相当の分率]。精密化済みの構造なら 1e-3、粗い構造なら 1e-2
+        symprec: 位置の許容誤差 [Å](spglib に渡す)。精密化済みの構造なら 1e-3、粗い構造なら 1e-2
         angle_tolerance: 角度の許容誤差 [deg]。負なら spglib の既定
         name: 返す構造の名前(None なら元の名前)
     """

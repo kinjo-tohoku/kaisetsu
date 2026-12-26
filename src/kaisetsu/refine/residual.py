@@ -7,12 +7,14 @@ opXRD の公開データ 13 本の比較(docs/validation/opxrd_cases.md)で、�
 
 手順(2 段構え):
 
-1. 残差 (obs − calc) を 10 FWHM の移動平均で平滑化し、半値幅が 4 FWHM より広い山を「こぶ」とする。
+1. 残差 (obs − calc) を前後 10 FWHM ずつ(窓の全体で約 20 FWHM)の移動平均で平滑化し、半値幅が
+   4 FWHM より広い山を「こぶ」とする。
 2. こぶをガウスで引いた残差から、2 FWHM の窓で局所最大となる鋭いピークを拾う。近くに計算反射が
-   あって、そこで計算の正味強度が残差の半分以上なら「強度の不一致」(構造の問題、除外しない)、
-   それ以外を「未同定」(除外の候補)とする。
+   あって、そこで計算の正味強度が残差の 1 割(UNINDEXED_CALC_FRACTION)以上なら「強度の不一致」
+   (構造や選択配向の問題、除外しない)、それ以外を「未同定」(除外の候補)とする。
 
 しきい値は統計誤差の 8 倍、かつ正味の最大強度の 4%(雑音の多いデータで小さな山を拾わない)。
+こぶは平滑化した残差で見るので、最大強度の 1% から拾う。
 
 「近くの計算反射」には Kα1 だけでなく、計算に入っている Kα2・Kβ の線の位置も含める。さらに、
 強い反射の Kα2・Kβ の位置にちょうど残った山で、計算がその線を説明していないもの(線が装置の
@@ -534,7 +536,7 @@ def find_residual_features(
     lam1 = h.instrument.radiation.wavelength if isinstance(h.instrument, CWInstrument) else 0.0
     feats = ResidualFeatures(hist, fw, net_max, unit)
 
-    # 1) こぶ: 10 FWHM で平滑化した残差の、幅 4 FWHM を超える山
+    # 1) こぶ: 前後 10 FWHM ずつで平滑化した残差の、幅 4 FWHM を超える山
     k = max(round(10.0 * fw / step), 3)
     sm = _boxcar(resid, k)
     sig_sm = sig / math.sqrt(2 * k + 1)

@@ -1,20 +1,16 @@
 """中性子の束縛コヒーレント散乱長 b [fm]。
 
 出典: V. F. Sears, Neutron News 3(3), 26-37 (1992)。
-散乱長は角度に依存しない(点核)。磁気散乱は扱わない(将来)。
+散乱長は角度に依存しない(点核)。磁気散乱の形状因子は `kaisetsu.scattering.magnetic`。
 単位は fm (10^-15 m)。GSAS や FullProf の 10^-12 cm 単位とは 10 倍の関係。
 """
 
 from __future__ import annotations
 
-import logging
-
 from kaisetsu.crystal.atoms import normalize_species, split_species
 from kaisetsu.i18n import tr
 from kaisetsu.scattering.tables import SEARS1992
 from kaisetsu.scattering.tables.isotopes import SEARS1992_ISOTOPES
-
-log = logging.getLogger(__name__)
 
 #: 天然の組成のままでは中性子をよく吸収する元素(σ_abs が数十〜数万 barn)のうち、同位体の表に
 #: 吸収の小さい同位体があるもの。中性子の試料はふつう同位体で作る(Sm・Eu・Dy は表に同位体が

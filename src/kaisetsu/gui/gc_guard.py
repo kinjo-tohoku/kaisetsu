@@ -42,7 +42,8 @@ class MainThreadCollector(QObject):
         self._timer.start()
 
     def collect_if_needed(self) -> int:
-        """割り当ての数が閾値を超えていたら回収する。見つけた回収できないもの以外の数を返す。"""
+        """割り当ての数が閾値を超えていたら回収する。見つけた、どこからも使われていないものの数を返す
+        (`gc.collect` の返り値。回収しなかったときは 0)。"""
         threshold = gc.get_threshold()[0]
         if threshold <= 0 or gc.get_count()[0] <= threshold:
             return 0

@@ -27,7 +27,6 @@ from kaisetsu.profile.pseudo_voigt import tch_fwhm_eta
 
 FloatArray = npt.NDArray[np.float64]
 
-_SQ2 = math.sqrt(2.0)
 _STOFW = 2.0 * math.sqrt(2.0 * math.log(2.0))
 
 

@@ -2474,8 +2474,8 @@ class MainWindow(QMainWindow):
             return
         from kaisetsu.gui.sequence_dialog import SequenceDialog
 
-        # メインのプロジェクトは渡さない(ダイアログがコピーして走らせる)。「結果をメインに反映」で
-        # 最後のデータの状態を受け取る
+        # ダイアログは、渡したプロジェクトの写しの上で走らせる(メインは書き換えない)。「結果をメインに
+        # 反映」で、最後のデータの状態を受け取る
         dlg = SequenceDialog(self.project, self, apply=self._adopt_sequence_result)
         dlg.exec()
         self._refresh_all()

@@ -246,8 +246,9 @@ class CWInstrument:
     def from_zdiffractometer(cls, path: str | Path) -> CWInstrument:
         """Z-Rietveld の .zDiffractometer(定波長)を読む。
 
-        波長(Kα1, Kα2 とその比)、TypeA1 / TypeA1FCJ の U, V, W, P, X, Y, S/L, H/L(deg², deg と
-        見なす)、ゼロ点 Z を取り込む。偏光係数は無いので 0.5(X 線)。
+        波長(Kα1, Kα2 とその比)、TypeA1 / TypeA1FCJ の U, V, W, P(ガウスの分散 σ² [deg²] とみなし、
+        8 ln 2 を掛けて FWHM² にする)と X, Y [deg](役割はこちらと逆)、ゼロ点 Z を取り込む。S/L と
+        H/L は定義が合わないので取り込まず、0.02 ずつにする。偏光係数は無いので 0.5(X 線)。
         """
         from kaisetsu.io.readers.zrietveld import parse_zdiffractometer
 

@@ -15,8 +15,13 @@
 パラメータ名の規則:
     {相}:cell:{a|b|c|alpha|beta|gamma}      格子定数
     {相}:{サイト}:{x|y|z|occ|uiso|u11..u23}  原子
+    {相}:{サイト}:{mx|my|mz}                 磁気モーメント(格子ベクトルの向きの成分 [μB])
+    {相}:mod:{qx|qy|qz}                      変調ベクトル(変調構造)
+    {相}:{サイト}:{x|y|z}{c|s}{n}            位置の変調の第 n 高調波(c = cos、s = sin。xc1 など)
+    {相}:{サイト}:{mx|my|mz}{c|s}{n}         モーメントの変調の第 n 高調波(mxc1 など)
     h{i}:inst:{zero|u|v|w|x|y|sh_l|pol|kb_ratio}  装置(詳細: p, z。kb_ratio は Kβ の強度比)
     h{i}:inst:{difc|difa|difb|zero|alpha|beta0|beta1|betaq|sig0|sig1|sig2|sigq|x|y|z}  TOF 装置
+    h{i}:inst:zr_{alpha1|alpha2|beta1|beta0_0|beta0_1|r01|r02|r03}  TOF 装置(Z-Rietveld の Type0m)
     h{i}:sample:{displacement|transparency|rough_a|rough_b|disp_x|disp_y|mu_r}  試料
     h{i}:bkg:{k}                           バックグラウンド係数(Chebyshev または固定点の高さ)
     h{i}:hump{k}:{center|fwhm|height}      非晶質ハンプ(ガウス関数)

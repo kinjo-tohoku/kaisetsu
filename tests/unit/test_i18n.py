@@ -152,3 +152,13 @@ def test_cli_lang_option_and_restore(capsys: pytest.CaptureFixture[str], tmp_pat
 def test_catalogs_have_the_same_keys() -> None:
     en, zh = set(catalog("en")), set(catalog("zh"))
     assert not en ^ zh, "英語と中国語の辞書のキーが違う: " + " | ".join(sorted(en ^ zh)[:10])
+
+
+@pytest.mark.parametrize("lang", ["en", "zh"])
+def test_peak_list_headers_are_translated(lang: str) -> None:
+    """説明できないピークの一覧の列名と種類(表から tr に渡すので、上の点検では見つからない)。"""
+    from kaisetsu.refine.residual import UNEXPLAINED_LABELS_JA
+
+    japanese = [s for s in UNEXPLAINED_LABELS_JA if not s.isascii() and s != "d (Å)"]
+    for text in (*japanese, "未同定", "強度の不一致"):
+        assert text in catalog(lang), text

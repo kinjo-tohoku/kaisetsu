@@ -101,6 +101,8 @@ def read_powder_data(path: str | Path, **kwargs: object) -> PowderData:
         - RIETAN-FP の .int(GENERAL / IGOR / GSAS 形式と「点数 開始角 刻み」形式)
         - FullProf の自由形式(開始角 刻み 終了角 + 強度)、D1A/D2B の検出器数と強度の組
         - Z-Rietveld の .histogramIgor(IGOR テキスト。TOF は 4 列目の計数を無視)
+        - pdCIF(COD や Acta Cryst. E に付く、測定した粉末データ入りの .cif)
+        - opXRD の JSON(1 ファイル 1 パターン)
 
     対応していないバイナリ(古い装置の .raw、Excel の .xlsx など)は 2 点のゴミとして読まずに
     エラーにする。kwargs は形式ごとの選択肢(GSAS: bank=、Bruker: scan=)に渡す。

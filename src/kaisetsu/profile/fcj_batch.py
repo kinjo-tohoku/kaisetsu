@@ -8,7 +8,7 @@
 
 - ``"accurate"``(既定): 変数変換 δ = 2θ - S u²(S = 2θ - 2φ_min)で δ → 2θ の
   1/√(2θ-δ) 特異点を消し、変曲点 2φ_infl で区間を分けて Gauss-Legendre 則を当てる。
-  指数的に収束し、1 パネル 8〜48 節点で相対 1e-5 以下。
+  指数的に収束し、相対 1e-5 以下。節点は 1 パネル 8〜128(区間とピーク幅の比で選ぶ)。
 - ``"gsas"``: GSAS/GSAS-II の PSVFCJO と同じ(Gauss-Legendre 則の正の半分、節点数は
   3·S/Γ_L の表引き)。特異点のため収束は 1/n 程度で、低角では 1e-3 程度の誤差が残る。
   GSAS-II との数値比較用。
@@ -105,7 +105,7 @@ def quadrature_table_index(
 def substitution_table_index(
     pos: FloatArray, two_phi_min: FloatArray, fwhm: FloatArray
 ) -> IntArray:
-    """置換法のパネル節点数の表の添字。n ≈ 8 + 4·S/Γ(8〜48)。"""
+    """置換法のパネル節点数の表の添字。n ≈ 8 + 4·S/Γ(`_SUBST_SIZES` の 8〜128)。"""
     span = np.abs(pos - two_phi_min)
     n = 8.0 + 4.0 * span / np.maximum(fwhm, 1e-12)
     idx = np.searchsorted(_SUBST_SIZES_ARR, np.ceil(n).astype(np.int64), side="left")

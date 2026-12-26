@@ -4,7 +4,8 @@
     - 対称操作は CIF に明示されていればそれを優先する(設定・原点の取り違えを防ぐ)。
       無ければ H-M 記号、Hall 記号、国際番号の順に解釈する。原点選択が 2 つある群
       (Fd-3m、Pnnn、I41/amd など)で原点が書かれていなければ両方を試し、CIF の多重度
-      (`_atom_site_symmetry_multiplicity`)に合う方、無ければ最短原子間距離が妥当な方を選ぶ。
+      (`_atom_site_symmetry_multiplicity`)、組成式、電荷の釣り合い、最短原子間距離、単位胞の
+      原子数の順に見て、合う方を選ぶ(`_choose_origin`)。
     - ADP は U_iso / U_ij を使う。B_iso しか無い場合は gemmi が U に換算する。
     - 座標の '1/3' のような分数は小数に直して受け付け、'?' は誤りとして止める。
     - 読み込んだ後に CIF の多重度と計算した多重度を照合し、合わなければ警告する。
@@ -57,7 +58,8 @@ _ICSD_SETTING_SUFFIX = {"S": "1", "Z": "2", "H": "H", "R": "R"}
 SNAP_TOL = 0.1
 #: 対称等価な像どうしがこれより近ければ警告する [Å]
 OVERLAP_WARN_DISTANCE = 0.3
-#: 原点選択を最短原子間距離で決めるとき、この比より差が無ければ既定の設定にする
+#: 原点選択を最短原子間距離で決めるとき、差がこの比に届かなければ、次の決め方(単位胞の原子数が
+#: 少ない方、それも同じなら既定の設定)に進む
 _DISTANCE_DECISION_RATIO = 1.2
 
 _FRACTION_RE = re.compile(r"^\s*([+-]?\d+)\s*/\s*(\d+)\s*$")
@@ -1062,7 +1064,7 @@ _SUBSYSTEM_ROW_TAGS = (
     "_cell_subsystem_matrix_W_1_1",
     "_cell_subsystem.matrix_W_1_1",
 )
-#: サイトの変調の表のタグの頭(変位、モーメント)。{sep} は "_" か "."
+#: サイトの変調の表のタグの頭(変位、モーメント)。このあとに "_" か "." で項目の名前が続く
 _DISPLACE_FOURIER = "_atom_site_displace_Fourier"
 _MOMENT_FOURIER = "_atom_site_moment_Fourier"
 #: 読まない変調(あれば知らせる): 占有率、変位パラメータ、のこぎり波・矩形波

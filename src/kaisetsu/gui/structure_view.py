@@ -14,7 +14,6 @@ from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QBrush, QColor, QMouseEvent, QPainter, QPaintEvent, QPen, QWheelEvent
 from PySide6.QtWidgets import QWidget
 
-from kaisetsu.crystal.atoms import split_species
 from kaisetsu.crystal.structure import Structure
 from kaisetsu.gui.i18n import tr
 
@@ -233,9 +232,6 @@ class StructureView(QWidget):
         self._zoom *= 1.1 if event.angleDelta().y() > 0 else 1 / 1.1
         self._zoom = min(max(self._zoom, 0.2), 8.0)
         self.update()
-
-    def element_of(self, species: str) -> str:
-        return split_species(species)[0]
 
 
 __all__ = ["StructureView"]

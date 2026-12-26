@@ -5,7 +5,7 @@ IUCr の Acta Cryst. E や COD に付く GSAS2CIF / GSAS-II の出力には、�
 公開データで練習・検証するときにそのまま読めるようにする。
 
 - 強度: ``_pd_meas_counts_total`` / ``_pd_meas_intensity_total`` /
-  ``_pd_proc_intensity_total`` の順に探す
+  ``_pd_proc_intensity_total`` / ``_pd_proc_intensity_net`` の順に探す
 - 2θ: 同じ loop の ``_pd_meas_2theta_scan`` / ``_pd_proc_2theta_corrected`` /
   ``_pd_meas_2theta_corrected``。無ければ ``_pd_meas_2theta_range_min`` と
   ``_pd_meas_2theta_range_inc``(または ``_pd_proc_`` 版)から等間隔

@@ -11,11 +11,12 @@
 MPF(Takata, Nishibori & Sakata, Z. Kristallogr. 216, 71 (2001)):
     1. Rietveld 精密化 → F_obs(位相はモデル)
     2. MEM → 密度 ρ_MEM → F_MEM(h)
-    3. |F_MEM|² を固定した構造因子表としてパターンフィッティング(スケール・背景・格子・プロファイル)
+    3. |F_MEM|² を固定した構造因子表としてパターンフィッティング(既定で動かすのはスケール・背景・
+       格子定数。`run_mpf` の fit_patterns で変えられる)
        → 重なった反射を F_MEM の比で再分配した新しい F_obs(位相は F_MEM)。
        X 線では表に |F_calc(f0 + f′ + if″)|² / |F_calc(f0)|² を掛けて異常分散を戻す
        (F_MEM は f0 だけの電子密度の構造因子、観測強度には f′, f″ が入っている)
-    4. 2 に戻る。Rwp と密度の変化が小さくなるまで繰り返す。
+    4. 2 に戻る。Rwp の変化が小さくなるか、回数の上限(n_cycles)まで繰り返す。
 """
 
 from __future__ import annotations

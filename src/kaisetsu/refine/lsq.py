@@ -1,7 +1,9 @@
 """最小二乗精密化のドライバ(Levenberg-Marquardt / Trust Region Reflective)。
 
 目的関数は重み付き残差 r_i = sqrt(w_i) (y_obs,i - y_calc,i) の二乗和。
-ヤコビアンはパラメータごとの刻み(`Parameter.step`)による前進差分で求める。
+ヤコビアンは、呼び出し側が渡した関数(jacobian_fn。`Project` では、背景・スケール・構造の列を安く
+求める `kaisetsu.refine.jacobian`)で求める。渡されなければ、パラメータごとの刻み(`Parameter.step`)
+による差分(前進。上限に近ければ後退)で求める。
 収束後、共分散 (J^T J)^{-1} × χ²_red から esd と相関行列を得る。J^T J は列を正規化して
 固有値分解し、特異な方向を捨てた擬似逆行列にする(`covariance_from_jacobian`)。
 

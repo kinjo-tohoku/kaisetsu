@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import numpy.typing as npt
 
-from kaisetsu.crystal.atoms import normalize_species, split_species
+from kaisetsu.crystal.atoms import normalize_species
 from kaisetsu.i18n import tr
 from kaisetsu.pattern.histogram import PowderData
 from kaisetsu.pdf.calculator import lorch_window
@@ -336,7 +336,3 @@ def transform(
         qmax_eff=qmax_eff,
         qmin_eff=qmin_eff,
     )
-
-
-def element_symbols(composition: Mapping[str, float]) -> list[str]:
-    return [split_species(k)[0] for k in composition]

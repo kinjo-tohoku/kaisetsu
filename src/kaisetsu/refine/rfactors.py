@@ -186,13 +186,14 @@ def partition_intensities(
 ) -> FloatArray:
     """Rietveld 分配による "観測" 積分強度(Hill & Howard 1987 / Rietveld 1969)。
 
-        I_obs,k = I_calc,k Σ_i [ (y_obs,i - y_bkg,i) × c_k(i) / Σ_k' c_k'(i) ]
-                = I_calc,k Σ_i (y_obs,i - y_bkg,i) × c_k(i) / (y_calc,i - y_bkg,i)
+        I_obs,k = I_calc,k Σ_i [ (y_obs,i - y_bkg,i) × c_k(i) / Σ_k' c_k'(i) ] / Σ_i c_k(i)
+                = I_calc,k Σ_i [ (y_obs,i - y_bkg,i) × c_k(i) / (y_calc,i - y_bkg,i) ] / Σ_i c_k(i)
 
-    c_k(i) は反射 k の点 i への寄与(I_calc,k × プロファイル)。
+    c_k(i) は反射 k の点 i への寄与(I_calc,k × プロファイル)。点ごとの観測/計算の比を、自分の寄与
+    c_k で重み付けて平均し、計算強度に掛けている。
 
     和は反射自身の寄与が最大値の `core_fraction` 以上の点(擬 Voigt なら中心から
-    ±3.5 FWHM ほど)に限り、Σ c_k もその範囲で取る。ピークの計算窓(低角側 50 幅、
+    ±3.5 FWHM ほど)に限り、Σ_i c_k(i) もその範囲で取る。ピークの計算窓(低角側 50 幅、
     高角側 75 幅)の裾まで含めると、孤立した反射では c_k / Σ c_k' ≈ 1 なので窓の中の
     背景の誤差がそのまま強度に乗る。放射光データ(FWHM 0.025°、窓 4°)の Le Bail で
     弱い反射が数倍に膨らみ Rwp が Rietveld より悪くなった(opXRD 794: 12.6% → 6.8%)。
@@ -229,7 +230,8 @@ def partition_intensities(
         ok = _partition_mask(nc, c, floor, core_fraction, None if mask is None else mask[i0:i1])
         total = float(np.sum(c[ok]))
         if total <= 0:
-            # 使える点がない(窓がデータの外、または計算強度 0)なら計算値のまま
+            # 窓の点が全部、範囲外・除外領域などで使えなければ計算値のまま。窓がデータの外にあるか、
+            # 計算強度が 0 なら 0
             out[k] = i_calc[k] if len(c) and not ok.any() and np.sum(c) > 0 else 0.0
             continue
         if weights is not None:

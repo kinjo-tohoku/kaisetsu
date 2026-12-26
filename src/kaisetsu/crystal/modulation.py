@@ -186,7 +186,7 @@ class Modulation:
             )
 
     def allowed_q(self, spacegroup: SpaceGroup) -> FloatArray:
-        """対称性で許される q の射影行列 (3, 3)(q P = q。今の ε を保つ向き)。"""
+        """対称性で許される q への射影行列 P (3, 3)(許される q は P q = q。今の ε を保つ向き)。"""
         eps = self.epsilons(spacegroup)
         rots = spacegroup.rotations.astype(np.float64)
         # q R = ε q  ⇔  q (ε R) = q。行ベクトル q への作用の平均

@@ -27,8 +27,8 @@ F(hR) = F(h) exp(-2πi h·t)、Friedel 対 F(-h) = F(h)*。
 
 変数の取り方(run_mem の variables):
     - 'asymmetric': 対称操作で移り合う格子点(軌道)を 1 つの変数にまとめ、観測した独立反射の
-      F だけを、反射 × 軌道の表との積で出す(_OrbitModel)。格子点数が対称操作に合うこと
-      (symmetric_grid)と、表が記憶に収まることが要る。
+      F だけを、反射 × 軌道の表との積で出す(_OrbitModel)。格子点数(symmetric_grid)と事前分布が
+      対称操作に合うことが要る。表が大きくて遅くなるときは、'auto' なら 'cell' にする。
     - 'cell': 単位胞の全部の格子点を変数にし、FFT で全部のフーリエ係数を出して、反射の分だけ
       使う(_Model)。格子点数や事前分布が対称性に合わなくても解ける。
     解は同じ(対称な密度に限っても、最大エントロピーの解は変わらない)。既定の 'auto' は、
@@ -166,8 +166,9 @@ class MEMResult:
     elapsed: float = 0.0
     message: str = ""
     density_negative: FloatArray | None = None
-    #: history の各 (λ, C) について、内側の最小化が収束した(L-BFGS の収束か、C が落ち着いた)か。
-    #: 偽なら反復予算で打ち切った途中の値(lbfgs のみ)
+    #: history の各 (λ, C) について、使える C とみなしたか。目標から遠い λ では L-BFGS が収束したか
+    #: (偽なら反復予算で打ち切った途中の値)、目標の近くでは C が落ち着くか上限の反復まで解いた値
+    #: なので、いつも真。zspa では空
     history_converged: list[bool] = field(default_factory=list)
     #: 入力の σ(|F_obs|)。inf は観測していない反射(測定範囲の外)。None なら全部を観測として扱う
     sigma: FloatArray | None = None
@@ -930,7 +931,8 @@ def run_mem(
             1 つにまとめたもの)を変数にし、観測した独立反射の F だけを直接足す(_OrbitModel)。
             'cell' は単位胞の全部の格子点を変数にし、FFT で F を出す。解は同じ。'auto'(既定)は、
             格子点数が対称操作に合い(symmetric_grid)、反射 × 点の表が記憶と手間の上限に収まる
-            ときに 'asymmetric'、それ以外は 'cell'。'asymmetric' を指定して使えないときは例外
+            ときに 'asymmetric'、それ以外は 'cell'。'asymmetric' を指定すると、表が上限を超えても
+            そのまま解き、格子点数か事前分布が対称操作に合わないときは例外にする
         progress: (外側反復, λ, C) で呼ばれる
     """
     t0 = time.perf_counter()
@@ -972,7 +974,7 @@ def run_mem(
         m, chi2, n_iter, msg = _run_zspa(
             model, tau_pos, zspa_lambda, zspa_max_iter, target_chi2, history, progress
         )
-        lam = zspa_lambda
+        lam = history[-1][0]  # 行き過ぎるたびに半分にするので、最後に採った反復の値
         s_val, _ = _entropy(m, tau_pos)
         fc = model.f_calc_independent(m)
         return MEMResult(

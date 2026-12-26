@@ -96,7 +96,7 @@ class PowderData:
     """観測パターン。
 
     Attributes:
-        x: 2θ [deg](昇順)
+        x: 2θ [deg] か、TOF のデータでは飛行時間 [μs](昇順)
         y: 強度(カウント)
         weight: 最小二乗の重み 1/σ^2。σ 不明なら計数統計(`poisson_weights`)を仮定する。
         name: 表示名
@@ -148,7 +148,7 @@ class PowderData:
 
     @property
     def step(self) -> float:
-        """平均ステップ幅 [deg]。"""
+        """平均ステップ幅(x と同じ単位。2θ なら deg、TOF なら μs)。"""
         return float((self.x[-1] - self.x[0]) / (len(self.x) - 1))
 
     def mask_range(self, x_min: float | None = None, x_max: float | None = None) -> BoolArray:

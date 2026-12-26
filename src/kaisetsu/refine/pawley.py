@@ -92,7 +92,7 @@ def solve_pawley(
         mask: 使う点(None なら全点)
         nonnegative: 真なら a_k ≥ 0 の制約付き
         dense_limit: 点数 × 反射数がこれ以下なら密行列で解く(大きければ疎行列)
-        compute_sigma: σ と相関を計算するか(密行列のとき)
+        compute_sigma: σ と相関を計算するか(疎行列で解いたときも、反射数の 2 乗の行列を作る)
         split_weights: 完全に重なる反射の組に強度を分ける比(None なら等分)
         overlap_tol: プロファイルが同じと見なす相対許容差
     """

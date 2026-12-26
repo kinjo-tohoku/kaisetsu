@@ -154,6 +154,14 @@ def test_mem_zspa_agrees_with_lbfgs() -> None:
     assert b.r_factor() < 0.05
 
 
+def test_zspa_reports_the_step_it_ended_with() -> None:
+    """ZSPA は、行き過ぎるたびに λ(刻み)を半分にする。結果の lam は、最後に使った値。"""
+    inp, _rho = _synthetic_input(_nacl(), 1.2, 16, 0.01)
+    res = run_mem(inp, method="zspa", zspa_lambda=50.0, zspa_max_iter=60)
+    assert res.lam == res.history[-1][0] < 50.0
+    assert res.history_converged == []
+
+
 def _result_with(density: np.ndarray, lattice: Lattice) -> MEMResult:
     """密度だけを入れた結果(極大の探し方を調べるため)。"""
     none = np.zeros(0, dtype=np.complex128)

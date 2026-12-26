@@ -76,7 +76,8 @@ class _SearchWorker(QObject):
         progress(str): 経過の 1 行
         step(int, object): 表の行の番号と、試行の記録(`SearchStep` の写し)。採った試行は同じ番号で
             もう一度来る
-        finished(bool, str, object): 成否、メッセージ、`SearchResult`(失敗・中止なら None)
+        finished(bool, str, object): 成否、メッセージ、`SearchResult`。失敗と、初期精密化の途中での
+            中止なら None。探索に入ってからの中止は成功の扱いで、そこまでの最良の結果を渡す
     """
 
     progress = Signal(str)

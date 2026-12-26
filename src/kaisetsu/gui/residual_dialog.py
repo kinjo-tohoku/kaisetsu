@@ -77,25 +77,6 @@ def _kind_label(kind: str) -> str:
     return labels.get(kind, kind)
 
 
-def _peak_list_label(text: str) -> str:
-    """ピーク一覧(`format_unexplained_peaks` の日本語版)の列名と種類の表示名。"""
-    labels = {
-        "データ": tr("データ"),
-        "種類": tr("種類"),
-        "位置": tr("位置"),
-        "単位": tr("単位"),
-        "高さ": tr("高さ"),
-        "最大比 (%)": tr("最大比 (%)"),
-        "高さ/σ": tr("高さ/σ"),
-        "近い反射": tr("近い反射"),
-        "範囲(下)": tr("範囲(下)"),
-        "範囲(上)": tr("範囲(上)"),
-        "未同定": tr("未同定"),
-        "強度の不一致": tr("強度の不一致"),
-    }
-    return labels.get(text, text)
-
-
 class ResidualDialog(QDialog):
     """残差の点検ダイアログ。"""
 
@@ -393,18 +374,9 @@ class ResidualDialog(QDialog):
     def peak_list_text(self) -> str:
         """表と同じ未同定ピーク・強度の不一致の一覧(タブ区切り、先頭行は列名)。
 
-        列名と種類(2 列目)だけ表示の言語にする。列の順と数値の書式は変えない。
+        列名と種類は表示の言語で出る(`format_unexplained_peaks` が訳す)。
         """
-        lines = format_unexplained_peaks(self.features).splitlines()
-        out: list[str] = []
-        for i, line in enumerate(lines):
-            cells = line.split("\t")
-            if i == 0:
-                cells = [_peak_list_label(c) for c in cells]
-            elif len(cells) > 1:
-                cells[1] = _peak_list_label(cells[1])
-            out.append("\t".join(cells))
-        return "\n".join(out) + "\n"
+        return format_unexplained_peaks(self.features)
 
     def copy_peaks(self) -> int:
         """一覧をクリップボードに入れる。返り値は本数。"""
