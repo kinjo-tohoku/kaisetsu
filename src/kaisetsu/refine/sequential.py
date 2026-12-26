@@ -188,6 +188,7 @@ def refine_sequence(
     for path in paths:
         p = Path(path)
         t0 = time.perf_counter()
+        notes: list[str] = []  # 備考(失敗した行では、失敗の理由の後ろに付ける)
         try:
             if pending_restore is not None:
                 pending_restore.restore(project)
@@ -211,7 +212,6 @@ def refine_sequence(
                 project.reset_background(hist, None, True)
             project.build_parameters()
             start = UndoState.capture(project)  # 前のデータの結果(失敗したらここに戻す)
-            notes: list[str] = []
             try:
                 rwp = _refine_once()
                 failure: Exception | None = None
@@ -307,8 +307,9 @@ def refine_sequence(
             else:
                 prev_rwp = rf.rwp
         except Exception as exc:
+            message = "; ".join([str(exc) or type(exc).__name__, *notes])
             row = SequenceRow(p.stem, str(p), False, float("nan"), float("nan"), {}, {},
-                              time.perf_counter() - t0, str(exc))  # fmt: skip
+                              time.perf_counter() - t0, message)  # fmt: skip
         result.rows.append(row)
         if progress is not None:
             progress(

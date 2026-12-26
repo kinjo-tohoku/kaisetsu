@@ -127,6 +127,51 @@ def test_both_attempts_failing_restores_previous_values(
     assert res.rows[2].values["Ni:cell:a"] == pytest.approx(4.008, abs=5e-4)
 
 
+def test_both_errors_are_reported_when_the_retry_fails_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """1 回目と振り直しが別々の理由で失敗したら、両方の理由が備考に出る。
+
+    以前は、振り直しのエラーを備考に足したすぐあとで 1 回目のエラーを投げ直していたので、
+    振り直しの理由がどこにも出なかった。
+    """
+    proj, paths = _make(tmp_path)
+    calls = {"n": 0}
+    real_refine = proj.refine
+
+    def refine(*args: object, **kwargs: object) -> FitResult:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("first failure")
+        if calls["n"] == 3:
+            raise ValueError("retry failure")
+        return real_refine(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(proj, "refine", refine)
+    monkeypatch.setattr(sequential, "scan_all_cells", lambda project: [])
+    res = refine_sequence(proj, paths, params=["Ni:cell:a"], cell_scan=True)
+    assert [r.ok for r in res.rows] == [True, False]
+    message = res.rows[1].message
+    assert "first failure" in message
+    assert "振り直しの精密化でもエラー(retry failure)" in message
+    assert message in res.summary()
+
+
+def test_a_failure_without_a_message_shows_its_type(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """文の無い例外でも、備考が空にならない(例外の種類の名前を出す)。"""
+    proj, paths = _make(tmp_path)
+
+    def refine(*_args: object, **_kwargs: object) -> FitResult:
+        raise MemoryError
+
+    monkeypatch.setattr(proj, "refine", refine)
+    res = refine_sequence(proj, paths[:1], params=["Ni:cell:a"], cell_scan=False)
+    assert [r.ok for r in res.rows] == [False]
+    assert res.rows[0].message == "MemoryError"
+
+
 def test_persistently_bad_row_does_not_seed_next_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
