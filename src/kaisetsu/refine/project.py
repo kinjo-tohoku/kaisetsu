@@ -842,7 +842,8 @@ class Project:
 
         同じ stem のファイル(PBSO4.XRA と PBSO4.CWN、同じファイルを 2 回)は同じ名前になり、
         `rfactors()` の辞書で片方が上書きされていた。GSAS の複数 BANK(metadata["bank"])は
-        "{stem} bank{k}"、それ以外は "{stem} (2)" のように番号を足す。"total"(全体の R 因子)と
+        "{stem} bank{k}"(k は BANK 行の番号)、それ以外は "{stem} (2)" のように番号を足す。
+        "total"(全体の R 因子)と
         "g0" 形式(PDF データセット)は予約名として避ける。
         """
         taken = {h.name for h in self.histograms}
@@ -853,14 +854,15 @@ class Project:
 
         if not reserved(base):
             return base
-        bank = None if data is None else data.metadata.get("bank")
+        meta = {} if data is None else data.metadata
+        bank = meta.get("bank")
         if isinstance(bank, int) and not isinstance(bank, bool):
             # 同じファイルの別 BANK なら "bank{k}"(同じ BANK を 2 回読んだのなら番号にする)
             same_bank = any(
                 h.name.startswith(base) and h.data.metadata.get("bank") == bank
                 for h in self.histograms
             )
-            cand = f"{base} bank{bank}"
+            cand = f"{base} bank{meta.get('bank_number', bank)}"
             if not same_bank and not reserved(cand):
                 return cand
         k = 2

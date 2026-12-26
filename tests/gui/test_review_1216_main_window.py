@@ -327,27 +327,28 @@ def test_tof_dialog_keeps_values_outside_the_spin_range(qtbot) -> None:  # type:
 def test_instrument_dialog_gets_the_bank_of_the_histogram(
     tiny_window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """2 番目以降のバンクのヒストグラムでは、複数バンクの .instprm からそのバンクを読む。"""
+    """2 番目以降のバンクのヒストグラムでは、複数バンクの .instprm から同じ番号のバンクを読む。"""
     text = (
         "two banks\n"
-        "BANK 1 4 1 CONST 2400 5 0 0\n"
+        "BANK 3 4 1 CONST 2400 5 0 0\n"
         " 1   100 1   200 1   300 1   400\n"
-        "BANK 2 4 1 CONST 3000 5 0 0\n"
+        "BANK 4 4 1 CONST 3000 5 0 0\n"
         " 1   150 1   250 1   350 1   450\n"
     )
     path = tmp_path / "two.gsa"
     path.write_text(text, encoding="latin-1")
     data = read_powder_data(str(path), bank=2)
-    assert data.metadata["bank"] == 2
+    assert data.metadata["bank"] == 2 and data.metadata["bank_number"] == 4
     instprm = tmp_path / "two.instprm"
-    instprm.write_text(_tof_bank(1, 9000.0, 90.0) + _tof_bank(2, 5000.0, 150.0), encoding="utf-8")
+    banks = [(1, 9000.0), (2, 8000.0), (3, 7000.0), (4, 5000.0)]
+    instprm.write_text("".join(_tof_bank(n, c, 90.0) for n, c in banks), encoding="utf-8")
     win = tiny_window
     win.project.add_histogram(data, TOFInstrument(difc=20000.0), n_background=2, check_units=False)
     win.current_hist = 1
     monkeypatch.setattr(
         "kaisetsu.gui.tof_dialog.QFileDialog.getOpenFileName", lambda *a, **k: (str(instprm), "")
     )
-    seen: list[tuple[int, float]] = []
+    seen: list[tuple[int | None, float]] = []
 
     def read_file_then_cancel(self: TOFInstrumentDialog) -> QDialog.DialogCode:
         self.load_instprm()  # 「装置ファイルを読む」
@@ -356,7 +357,30 @@ def test_instrument_dialog_gets_the_bank_of_the_histogram(
 
     monkeypatch.setattr(TOFInstrumentDialog, "exec", read_file_then_cancel)
     win.edit_instrument()
-    assert seen == [(2, 5000.0)]  # 以前はバンク 1(9000)を読んだ
+    assert seen == [(4, 5000.0)]  # 以前は、上から 2 番目のバンク(8000)を読んだ
+
+
+def test_bank_choice_shows_the_numbers_in_the_file(
+    tiny_window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """バンクの選択と読み込みの記録には、ファイルの BANK 行に書いてある番号を出す。"""
+    head = "BANK {n} 60 60 CONST 2000 10 0 0 FXYE\n"
+    path = tmp_path / "cw.fxye"
+    centi = "".join(f"{2000 + 10 * k} {100 + k} 1.0\n" for k in range(60))
+    path.write_text("t\n" + head.format(n=2) + centi + head.format(n=5) + centi, encoding="latin-1")
+    offered: list[list[str]] = []
+
+    def choose_second(*args: object, **_kw: object) -> tuple[str, bool]:
+        items = list(args[3])  # type: ignore[call-overload]
+        offered.append(items)
+        return items[1], True
+
+    monkeypatch.setattr("PySide6.QtWidgets.QInputDialog.getItem", choose_second)
+    inst = CWInstrument(Radiation.xray(1.5406), w=0.01)
+    assert tiny_window.load_data_file(str(path), inst, SampleGeometry())
+    assert offered[0][:2] == ["バンク 2", "バンク 5"]
+    assert tiny_window.project.histograms[-1].data.metadata["bank_number"] == 5
+    assert "バンク 5" in tiny_window.log_view.toPlainText()
 
 
 # ---------------------------------------------------------------- GA-7

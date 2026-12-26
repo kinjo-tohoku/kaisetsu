@@ -14,6 +14,7 @@ T: dict[str, str] = {
     "--phase {phase} に合う相がありません(相: {names})": "No phase matches --phase {phase} (phases: {names})",
     "--cif で書き出す相がありません(プロジェクトに相がありません)": "There is no phase to write with --cif (the project has no phases)",
     "精密化にチェックの入ったパラメータがありません(--recipe standard を使ってください)": "No parameters are checked for refinement (use --recipe standard)",
+    "PDF の手順では使わない指定です(無視します): {options}": "These options are not used in the PDF procedure (ignored): {options}",
     "現在チェックの入っている {n} 変数で精密化します": "Refining the {n} currently checked parameters",
     "[{step}] 変数 {n}  Rwp = {rwp:.3f}%  χ² = {chi2:.3f}": "[{step}] {n} variables  Rwp = {rwp:.3f}%  χ² = {chi2:.3f}",
     "保存: {path}": "Saved: {path}",
@@ -222,7 +223,7 @@ T: dict[str, str] = {
     "{name}: バンク {bank} の ICONS 行がありません": "{name}: no ICONS line for bank {bank}",
     "{name}: TOF の装置ファイルです(TOF 装置の設定で読んでください)": "{name}: this is a TOF instrument file (load it in the TOF instrument settings)",
     "{name}: 波長 [Wave length] がありません": "{name}: no wavelength [Wave length]",
-    "{name}: バンク {bank} の装置パラメータがありません(このファイルは {n} バンク分)": "{name}: no instrument parameters for bank {bank} (this file has {n} banks)",
+    "{name}: バンク {bank} の装置パラメータがありません(このファイルにあるのはバンク {banks})": "{name}: no instrument parameters for bank {bank} (banks in this file: {banks})",
     # pattern/presets.py
     # (装置プリセットの名前(PRESETS のキー)は表示する側が tr(name) で訳す)
     "プリセット '{key}' はありません。番号 1〜{n}、短い名前({aliases})、または正式名で指定してください": "No preset '{key}'. Specify a number 1–{n}, a short name ({aliases}) or the full name",

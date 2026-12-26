@@ -8,7 +8,7 @@ from pathlib import Path
 from kaisetsu.i18n import tr
 from kaisetsu.io.readers.bruker import is_bruker_raw, read_bruker_raw
 from kaisetsu.io.readers.fullprof import detect_fullprof, read_fullprof
-from kaisetsu.io.readers.gsas import gsas_bank_count, is_gsas_file, read_gsas
+from kaisetsu.io.readers.gsas import gsas_bank_numbers, is_gsas_file, read_gsas
 from kaisetsu.io.readers.opxrd import is_opxrd, read_opxrd
 from kaisetsu.io.readers.pdcif import read_pdcif
 from kaisetsu.io.readers.rietan import is_rietan_block, read_rietan_block
@@ -29,31 +29,42 @@ MIN_POINTS = 50
 _AMBIGUOUS_FORMATS = ("xy", "rietan", "fullprof")
 
 
-def bank_count(path: str | Path) -> int:
-    """複数バンク(GSAS 形式)なら BANK の数、複数レンジの Bruker .raw ならレンジの数、それ以外は 1。
+def bank_numbers(path: str | Path) -> list[int]:
+    """読み込めるバンク(複数レンジの Bruker .raw ではレンジ)の、人に見せる番号。並んでいる順。
+
+    GSAS 形式なら BANK 行に書いてある番号(同じ番号が 2 つ以上あれば区別できないので、上から
+    何番目か)、Bruker のレンジは上から何番目か、ほかの形式は [1]。k 番目は
+    `read_powder_data(path, bank=k)` で読む(番号ではなく順番。1 始まり)。
 
     Bruker の複数レンジは、以前は GUI から 1 つ目しか読めなかった(レビュー 2026-12-12 IO-13)。
-    `read_powder_data(path, bank=k)` で k 番目のレンジを読む。
     """
     p = Path(path)
     if not p.is_file():
-        return 1
+        return [1]
     try:
         if is_gsas_file(p):
-            return max(gsas_bank_count(p), 1)
+            numbers = gsas_bank_numbers(p)
+            if not numbers or len(set(numbers)) < len(numbers):
+                return list(range(1, max(len(numbers), 1) + 1))
+            return numbers
         with p.open("rb") as f:
             head = f.read(4000)
     except OSError:
         # 読めないファイル(権限など)はここで止めず、読み込みの側でわかる言葉で断る
         # (Gemini のレビュー 2026-12-13)
-        return 1
+        return [1]
     if is_bruker_raw(head):
         try:
             n = read_bruker_raw(p).metadata.get("n_scans", 1)
         except (OSError, ValueError):
-            return 1
-        return max(int(n) if isinstance(n, int) else 1, 1)
-    return 1
+            return [1]
+        return list(range(1, max(int(n) if isinstance(n, int) else 1, 1) + 1))
+    return [1]
+
+
+def bank_count(path: str | Path) -> int:
+    """読み込めるバンク(Bruker ではレンジ)の数。`bank_numbers` の長さ。"""
+    return len(bank_numbers(path))
 
 
 def too_few_points_message(data: PowderData, name: str) -> str | None:

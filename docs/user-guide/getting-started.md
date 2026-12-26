@@ -406,7 +406,8 @@ GSAS type 3 で計算します。その場合、ピーク位置の定義の違�
   SLOG のようにビン幅が変わるデータで必要)。x はビン中心に移すので点が 1 つ減ります。
 - **複数バンク**: BANK が複数あるファイルは、読み込むバンクを選ぶか「すべてのバンク」で
   バンクごとにヒストグラムを追加できます(装置ダイアログはバンクごとに出ます。同時精密化は
-  パラメータ表で `h0:`, `h1:` … を一緒にチェックするだけ)。
+  パラメータ表で `h0:`, `h1:` … を一緒にチェックするだけ)。番号は、ファイルの BANK 行に書いてある
+  ものです。バンクがいくつも入った .instprm からは、同じ番号(`#Bank 2:` など)のバンクを読みます。
 - **吸収**: バナジウム缶の μR を λ = 1 Å での値で入れます(ダイアログの「吸収 μR」、または
   `h0:sample:mu_r`)。反射ごとに波長に比例させて補正します。吸収の強い試料(Cd, Gd, B など)で
   長い d の反射が弱く出るときに精密化してください。
@@ -502,7 +503,8 @@ kaisetsu-cli selftest                                     動作確認
 `--occupancy`、`--position auto|zero|displacement|both`(既定 auto。`--displacement` は
 `--position displacement` と同じ)、`--preferred-orientation`、`--roughness`、`--no-cell-scan`、
 `--no-kalpha2-trial`、`--kalpha2 auto|yes|no`(Kα2 があるか。yes / no ではそのとおりのモデルにして
-試しません)、`--no-humps`、`--cycles`)。精密化が評価回数の上限で止まって収束していなければ
+試しません)、`--no-humps`、`--cycles`)。PDF だけのプロジェクトでは PDF の手順を走らせ、
+`--no-coordinates`、`--no-adp`、`--occupancy`、`--cycles` だけを使います。精密化が評価回数の上限で止まって収束していなければ
 `-q` を付けていても「注意:」が出ます。入力のプロジェクトは上書きせず、`--out` か
 `<名前>_refined.kaisetsu.json` に保存します。結果のプロジェクトは GUI で開いて図を確認できます。
 `lattice` の装置は、GUI の装置設定で保存したテンプレート(.json)、GSAS-II の .instprm、GSAS の .prm、

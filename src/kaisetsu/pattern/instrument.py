@@ -16,6 +16,7 @@ GSAS-II からの換算(`from_gsas2`):
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -155,8 +156,11 @@ class CWInstrument:
         )
 
     @classmethod
-    def from_instprm(cls, path: str | Path, bank: int = 1) -> CWInstrument:
-        """GSAS-II の .instprm(``key:value`` 行、CW 用)を読む。複数バンクなら bank 番目。"""
+    def from_instprm(cls, path: str | Path, bank: int | None = None) -> CWInstrument:
+        """GSAS-II の .instprm(``key:value`` 行、CW 用)を読む。
+
+        bank は複数バンクのファイルで読むバンクの番号(`read_instprm_lines`)。
+        """
         p = Path(path)
         vals = read_instprm_lines(p, bank)
         if "C" not in vals.get("Type", ""):
@@ -282,8 +286,12 @@ class CWInstrument:
         )
 
     @classmethod
-    def from_instrument_file(cls, path: str | Path, bank: int = 1) -> CWInstrument:
-        """GSAS-II .instprm、GSAS .prm/.inst、Z-Rietveld .zDiffractometer を中身で判定して読む。"""
+    def from_instrument_file(cls, path: str | Path, bank: int | None = None) -> CWInstrument:
+        """GSAS-II .instprm、GSAS .prm/.inst、Z-Rietveld .zDiffractometer を中身で判定して読む。
+
+        bank は複数バンクのファイルで読むバンクの番号。None なら、.instprm はいちばん小さい番号、
+        .prm はバンク 1。
+        """
         from kaisetsu.io.readers.zrietveld import is_zdiffractometer
 
         p = Path(path)
@@ -292,7 +300,7 @@ class CWInstrument:
         if is_zdiffractometer(head):
             return cls.from_zdiffractometer(p)
         if "INS   HTYPE" in head or head.lstrip().startswith("INS"):
-            return cls.from_gsas_prm(p, bank)
+            return cls.from_gsas_prm(p, 1 if bank is None else bank)
         return cls.from_instprm(p, bank)
 
     def to_gsas2_widths(self) -> dict[str, float]:
@@ -308,51 +316,73 @@ class CWInstrument:
         }
 
 
-def read_instprm_banks(path: str | Path) -> list[dict[str, str]]:
-    """GSAS-II の .instprm を、バンクごとの辞書(値は文字列のまま)の並びにする。
+#: 複数バンクの .instprm の区切り(``#Bank 2: GSAS-II instrument parameter file; …``)
+_INSTPRM_BANK = re.compile(r"#\s*bank\s*(\d+)?", re.IGNORECASE)
+
+
+def read_instprm_banks(path: str | Path) -> list[tuple[int | None, dict[str, str]]]:
+    """GSAS-II の .instprm を、バンクごとの (番号, 辞書(値は文字列のまま)) の並びにする。
 
     1 行に ``key:value`` が 1 つか、``;`` で区切って複数(GSAS-II の ReadInstprm と同じ)。
-    複数バンクのファイルは ``#Bank n:`` で始まるコメント行で区切られる。以前は全部を 1 つの辞書に
-    入れて最後のバンクの値で上書きし、``;`` 区切りは読めずに TOF の difC が 0 になっていた
-    (レビュー 2026-12-12 PF-2)。
+    複数バンクのファイルは ``#Bank n:`` で始まるコメント行で区切られ、n がバンクの番号(書いていな
+    ければ None)。以前は全部を 1 つの辞書に入れて最後のバンクの値で上書きし、``;`` 区切りは読めずに
+    TOF の difC が 0 になっていた(レビュー 2026-12-12 PF-2)。
     """
-    banks: list[dict[str, str]] = [{}]
+    banks: list[tuple[int | None, dict[str, str]]] = [(None, {})]
     text = Path(path).read_text(encoding="utf-8-sig", errors="replace")
     for raw in text.splitlines():
         line = raw.strip()
         if not line:
             continue
         if line.startswith("#"):
-            if line[1:].lstrip().lower().startswith("bank") and banks[-1]:
-                banks.append({})
+            divider = _INSTPRM_BANK.match(line)
+            if divider:
+                number = int(divider.group(1)) if divider.group(1) else None
+                if banks[-1][1]:
+                    banks.append((number, {}))
+                else:
+                    banks[-1] = (number, {})  # 1 つ目のバンクの見出し
             continue
         for item in line.split(";"):
             if ":" not in item:
                 continue
             key, val = item.split(":", 1)
-            banks[-1][key.strip()] = val.strip()
-    return [b for b in banks if b]
+            banks[-1][1][key.strip()] = val.strip()
+    return [b for b in banks if b[1]]
 
 
-def read_instprm_lines(path: str | Path, bank: int = 1) -> dict[str, str]:
-    """GSAS-II の .instprm のバンク bank(1 始まり)の ``key:value`` を辞書にする(値は文字列)。"""
+def read_instprm_lines(path: str | Path, bank: int | None = None) -> dict[str, str]:
+    """GSAS-II の .instprm のバンク bank の ``key:value`` を辞書にする(値は文字列)。
+
+    bank は ``#Bank n:`` に書いてある番号 n(GSAS-II の ReadInstprm と同じ)。None なら、いちばん
+    小さい番号のバンク。番号の無い区切りや、同じ番号が 2 つ以上あるファイルでは区別できないので、
+    上から何番目か(1 始まり)とみなす。以前はいつも上から何番目かで選んでいたので、バンク 2 と 3
+    だけのファイルでバンク 2 を頼むと、バンク 3 の値が返っていた。
+    """
     banks = read_instprm_banks(path)
     if not banks:
         return {}
     if len(banks) == 1:
         # 1 バンク分のファイル(バンクごとに別のファイルで配られる形)は、データのバンク番号に
         # よらずそれを使う(バンク 3 のデータにバンク 3 用の 1 バンクのファイルを読むと断っていた)
-        return banks[0]
-    if not 1 <= bank <= len(banks):
+        return banks[0][1]
+    numbers = [number for number, _values in banks if number is not None]
+    if len(set(numbers)) < len(banks):
+        numbers = list(range(1, len(banks) + 1))
+    by_number = {number: values for number, (_n, values) in zip(numbers, banks, strict=True)}
+    if bank is None:
+        return by_number[min(by_number)]
+    if bank not in by_number:
         raise ValueError(
             tr(
-                "{name}: バンク {bank} の装置パラメータがありません(このファイルは {n} バンク分)",
+                "{name}: バンク {bank} の装置パラメータがありません"
+                "(このファイルにあるのはバンク {banks})",
                 name=Path(path).name,
                 bank=bank,
-                n=len(banks),
+                banks=", ".join(str(n) for n in sorted(by_number)),
             )
         )
-    return banks[bank - 1]
+    return by_number[bank]
 
 
 def _is_number(s: str) -> bool:

@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 from kaisetsu.io import read_powder_data
+from kaisetsu.io.readers import bank_count, bank_numbers
 from kaisetsu.io.readers.vendors import parse_ras_text
 from kaisetsu.io.readers.xy import parse_xy_text
 from kaisetsu.pattern.instrument import CWInstrument
@@ -177,6 +178,45 @@ def _tof_bank(n: int, difc: float, tth: float) -> str:
         "Zero:0.0\nalpha:0.1\nbeta-0:0.03\nbeta-1:0.002\nbeta-q:0.0\nsig-0:0.0\nsig-1:150.0\n"
         "sig-2:0.0\nsig-q:0.0\nX:0.0\nY:0.0\nZ:0.0\n"
     )
+
+
+def test_instprm_bank_is_chosen_by_its_number(tmp_path: Path) -> None:
+    """複数バンクの .instprm は、`#Bank n:` に書いてある番号で選ぶ(GSAS-II と同じ)。
+
+    以前は上から何番目かで選んでいたので、バンク 2 と 3 だけのファイルで、バンク 2 を頼むと
+    バンク 3 の値が返り、バンク 3 は「ありません」になった。
+    """
+    p = tmp_path / "two.instprm"
+    p.write_text(_tof_bank(3, 3000.0, 60.0) + _tof_bank(2, 2000.0, 90.0), encoding="utf-8")
+    assert TOFInstrument.from_instrument_file(p, bank=2).difc == 2000.0
+    assert TOFInstrument.from_instrument_file(p, bank=3).difc == 3000.0
+    # 番号を決めなければ、いちばん小さい番号(GSAS-II と同じ)
+    assert TOFInstrument.from_instrument_file(p).difc == 2000.0
+    with pytest.raises(ValueError, match=r"バンク 1 .*バンク 2, 3"):
+        TOFInstrument.from_instrument_file(p, bank=1)
+    # 番号の無い区切り、同じ番号が 2 つあるファイルは、上から何番目かで選ぶ
+    text = p.read_text(encoding="utf-8")
+    p.write_text(text.replace("#Bank 3:", "#Bank:").replace("Bank:3", ""), encoding="utf-8")
+    assert TOFInstrument.from_instrument_file(p, bank=1).difc == 3000.0
+    p.write_text(_tof_bank(1, 3000.0, 60.0) + _tof_bank(1, 2000.0, 90.0), encoding="utf-8")
+    assert TOFInstrument.from_instrument_file(p, bank=2).difc == 2000.0
+
+
+def test_gsas_data_carries_the_number_on_its_bank_line(tmp_path: Path) -> None:
+    """データの BANK 行の番号を残す(装置ファイルのバンクと照らすのは、並び順でなくこの番号)。"""
+    line = "BANK {n} 4 1 CONST 2400 5 0 0\n 1   100 1   200 1   300 1   400\n"
+    p = tmp_path / "banks.gsa"
+    p.write_text("title\n" + line.format(n=2) + line.format(n=5), encoding="latin-1")
+    assert bank_numbers(p) == [2, 5] and bank_count(p) == 2
+    second = read_powder_data(p, bank=2)  # 読むときは、上から何番目か
+    assert second.metadata["bank"] == 2 and second.metadata["bank_number"] == 5
+    # 同じ番号が並ぶファイルは、選ぶための番号としては使えないので、並び順にする
+    p.write_text("title\n" + line.format(n=1) + line.format(n=1), encoding="latin-1")
+    assert bank_numbers(p) == [1, 2]
+    assert read_powder_data(p, bank=2).metadata["bank_number"] == 1
+    p.write_text("title\n" + line.format(n="A"), encoding="latin-1")
+    assert bank_numbers(p) == [1] and read_powder_data(p).metadata["bank_number"] == 1
+    assert bank_numbers(tmp_path) == [1]
 
 
 def test_instprm_banks_and_semicolons(tmp_path: Path) -> None:

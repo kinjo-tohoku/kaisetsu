@@ -26,9 +26,13 @@ import time
 from collections.abc import Sequence
 from fnmatch import fnmatchcase
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from kaisetsu import __version__
 from kaisetsu.i18n import tr
+
+if TYPE_CHECKING:
+    from kaisetsu.refine.recipe import Recipe
 
 PROJECT_SUFFIX = ".kaisetsu.json"
 
@@ -206,6 +210,29 @@ def _check_args(project: object, args: argparse.Namespace) -> str | None:
     return _check_hist(project, args) or _check_phase(project, args)
 
 
+#: `refine` の --cycles の既定(各段階の最大反復回数)。PDF の手順は、指定が無ければ段階ごとの値のまま
+DEFAULT_CYCLES = 15
+#: `refine` の指定のうち、粉末の標準の手順だけで使うもの(名前 → 指定していないときの値)
+_POWDER_ONLY: dict[str, object] = {
+    "position": "auto",
+    "displacement": False,
+    "preferred_orientation": False,
+    "roughness": False,
+    "no_cell_scan": False,
+    "no_kalpha2_trial": False,
+    "kalpha2": None,
+    "no_humps": False,
+}
+
+
+def _set_cycles(recipe: Recipe, cycles: int) -> None:
+    """手順の各段階の最大反復回数を cycles に、最後の段階だけその 2 倍にする。"""
+    # 段階の名前が表示の言語に訳されていても見分けられるように、訳した名前とも比べる
+    final = {"最終(全パラメータ)", tr("最終(全パラメータ)")}
+    for s in recipe.steps:
+        s.max_cycles = cycles * 2 if s.name in final else cycles
+
+
 def cmd_refine(args: argparse.Namespace) -> int:
     from kaisetsu.io.project import load_project, save_project
     from kaisetsu.refine.recipe import pdf_recipe, standard_recipe
@@ -217,6 +244,7 @@ def cmd_refine(args: argparse.Namespace) -> int:
         print(err)
         return 2
     t0 = time.perf_counter()
+    cycles = DEFAULT_CYCLES if args.cycles is None else args.cycles
     if args.recipe == "current":
         if not project.params.free():
             print(
@@ -233,11 +261,30 @@ def cmd_refine(args: argparse.Namespace) -> int:
                 n=len(project.params.free()),
             ),
         )
-        project.refine(max_cycles=args.cycles)
+        project.refine(max_cycles=cycles)
     elif not project.histograms and project.pdf_datasets:
         # PDF だけのプロジェクトには PDF の手順(以前は粉末の手順を走らせ、スケールも動かずに
         # 終わっていた。レビュー 2026-12-12 RA-6)
-        pdf = pdf_recipe(args.phase or "*")
+        ignored = [
+            "--" + name.replace("_", "-")
+            for name, unset in _POWDER_ONLY.items()
+            if getattr(args, name) != unset
+        ]
+        if ignored:
+            print(
+                tr(
+                    "PDF の手順では使わない指定です(無視します): {options}",
+                    options=", ".join(ignored),
+                )
+            )
+        pdf = pdf_recipe(
+            args.phase or "*",
+            coordinates=not args.no_coordinates,
+            adp=not args.no_adp,
+            occupancy=args.occupancy,
+        )
+        if args.cycles is not None:
+            _set_cycles(pdf, args.cycles)
         n0 = len(project.log)
         pdf.run(project)
         if args.verbose:
@@ -260,10 +307,7 @@ def cmd_refine(args: argparse.Namespace) -> int:
         )
         # 「どこまで決まったか」は結果のところで出す(ログにも入れると -v で 2 回出る)
         recipe.report_reach = False
-        # 段階の名前が表示の言語に訳されていても見分けられるように、訳した名前とも比べる
-        final = {"最終(全パラメータ)", tr("最終(全パラメータ)")}
-        for s in recipe.steps:
-            s.max_cycles = args.cycles * 2 if s.name in final else args.cycles
+        _set_cycles(recipe, cycles)
 
         def _progress(step: object, res: object) -> None:
             rf = project.rfactors()["total"]
@@ -401,6 +445,16 @@ def cmd_calc(args: argparse.Namespace) -> int:
     return 0
 
 
+def _data_bank(args: argparse.Namespace) -> int | None:
+    """最初の測定データの BANK 行の番号(BANK の無い形式なら None)。複数バンクの .instprm から、同じ
+    番号のバンクを選ぶのに使う。"""
+    from kaisetsu.io.readers.gsas import gsas_bank_numbers
+
+    files = getattr(args, "data", None) or []
+    numbers = gsas_bank_numbers(files[0]) if files else []
+    return numbers[0] if numbers else None
+
+
 def _instrument_from_args(args: argparse.Namespace) -> tuple[object, object]:
     from kaisetsu.io.project import load_instrument_template
     from kaisetsu.pattern.instrument import CWInstrument, GeometryKind, SampleGeometry
@@ -417,7 +471,8 @@ def _instrument_from_args(args: argparse.Namespace) -> tuple[object, object]:
                 # TOF の .instprm(以前は「CW ではない」で断っていた。レビュー 2026-12-12 RA-10)
                 from kaisetsu.pattern.tof import TOFInstrument
 
-                return TOFInstrument.from_instrument_file(p), SampleGeometry()
+                inst_tof = TOFInstrument.from_instrument_file(p, _data_bank(args))
+                return inst_tof, SampleGeometry()
         inst = CWInstrument.from_instrument_file(p)
         # .instprm / .prm には試料の形が無い。放射光(λ < 1.2 Å)と中性子はキャピラリ(円筒)、
         # 実験室 X 線は平板とみなす(以前は常にキャピラリ。レビュー 2026-12-12 RA-10。中性子を
@@ -582,7 +637,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="standard",
         help=tr("standard: 標準手順(既定)、current: いまチェックの入っているパラメータだけ"),
     )
-    p.add_argument("--cycles", type=int, default=15, help=tr("各段階の最大反復回数(既定 15)"))
+    p.add_argument("--cycles", type=int, default=None, help=tr("各段階の最大反復回数(既定 15)"))
     p.add_argument("--no-coordinates", action="store_true", help=tr("原子座標を動かさない"))
     p.add_argument("--no-adp", action="store_true", help=tr("変位パラメータ U を動かさない"))
     p.add_argument(

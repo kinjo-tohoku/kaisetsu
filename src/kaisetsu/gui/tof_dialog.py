@@ -106,8 +106,9 @@ def _zr_fields() -> tuple[_Field, ...]:
 class TOFInstrumentDialog(QDialog):
     """TOF の装置パラメータを編集する。"""
 
-    #: データのバンク番号。複数バンクの .instprm を取り込むときはこのバンクを読む(PF-2)
-    bank: int = 1
+    #: データの BANK 行の番号。複数バンクの .instprm を取り込むときは、この番号のバンクを読む(PF-2)。
+    #: None(番号の無い形式のデータ)なら、いちばん小さい番号のバンク
+    bank: int | None = None
 
     def __init__(
         self,

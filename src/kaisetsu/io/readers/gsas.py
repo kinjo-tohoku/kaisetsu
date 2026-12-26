@@ -64,19 +64,30 @@ def _sint(s: str) -> int:
     return int(s) if s else 0
 
 
-def gsas_bank_count(path: str | Path) -> int:
-    """GSAS 形式ファイルの BANK の数(GSAS 形式でなければ 0)。"""
-    p = Path(path)
+def _bank_number(header: list[str], position: int) -> int:
+    """BANK 行(空白で区切ったもの)に書いてある番号。数でなければ、上から何番目か(position)。"""
     try:
-        return sum(
-            1 for line in p.read_text(encoding="latin-1").splitlines() if line.startswith("BANK")
-        )
+        return int(header[1])
+    except (IndexError, ValueError):
+        return position
+
+
+def gsas_bank_numbers(path: str | Path) -> list[int]:
+    """GSAS 形式ファイルの BANK 行に書いてある番号(並んでいる順。GSAS 形式でなければ空)。"""
+    try:
+        lines = Path(path).read_text(encoding="latin-1").splitlines()
     except OSError:
-        return 0
+        return []
+    headers = [line.split() for line in lines if line.startswith("BANK")]
+    return [_bank_number(header, k) for k, header in enumerate(headers, start=1)]
 
 
 def read_gsas(path: str | Path, bank: int = 1) -> PowderData:
-    """GSAS 形式を読む。複数 BANK があれば bank 番号(1 始まり)で選ぶ。"""
+    """GSAS 形式を読む。複数 BANK があれば、上から bank 番目(1 始まり)を読む。
+
+    metadata の "bank" は上から何番目か(同じ所を読み直すため)、"bank_number" は BANK 行に書いて
+    ある番号(装置ファイルのバンクと照らすため)。
+    """
     p = Path(path)
     # DOS の EOF(Ctrl-Z、0x1A)で終わる古いファイルがある。そこから先は読まない(そのまま数値に
     # しようとして ValueError になっていた。GSAS-II も 0x1A で読み終える。レビュー 2026-12-12 IO-6)
@@ -229,6 +240,7 @@ def read_gsas(path: str | Path, bank: int = 1) -> PowderData:
         "subformat": fmt,
         "title": title,
         "bank": bank,
+        "bank_number": _bank_number(header, bank),
         "path": str(p),
         "binning": binning,
         "xunit": "tof_us" if is_tof else "two_theta_deg",

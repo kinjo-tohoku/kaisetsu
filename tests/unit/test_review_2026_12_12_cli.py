@@ -28,7 +28,7 @@ from kaisetsu.api import (
 from kaisetsu.cli import main
 from kaisetsu.io import project as io_project
 from kaisetsu.io.project import clone_project, load_project, save_project
-from kaisetsu.refine.recipe import _phases_of_step, standard_recipe
+from kaisetsu.refine.recipe import Recipe, _phases_of_step, pdf_recipe, standard_recipe
 
 
 def _ni(a: float = 3.524) -> Structure:
@@ -152,6 +152,63 @@ def test_pdf_only_project_uses_pdf_recipe(
     assert main(["calc", str(path), "-q", "--reflections", str(refl), "--cif", str(cif)]) == 0
     assert "粉末パターンが無いので" in capsys.readouterr().out
     assert cif.exists() and not refl.exists()
+
+
+def test_pdf_only_project_follows_the_options(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """PDF だけのプロジェクトでも、動かさない指定と反復の回数が効く。使わない指定は知らせる。
+
+    以前は相の名前しか渡していなかったので、--no-adp などを付けても、何も言わずに動かしていた。
+    """
+    r = np.arange(0.01, 12.0, 0.02)
+    truth = calculate_pdf(r, [PDFPhase(_ni(3.53), delta2=2.0)], "xray", qmax=25.0, scale=0.8)
+    p = Project()
+    p.add_phase(_ni(), name="Ni")
+    p.add_pdf(PDFData(r, truth.g_calc, np.full_like(r, 0.05)), "xray", qmax=25.0, r_max=11.0)
+    path = tmp_path / "pdf.kaisetsu.json"
+    save_project(p, path)
+    u0 = p.params["Ni:Ni1:uiso"].value
+    assert main(["refine", str(path), "-q", "--no-adp", "--no-coordinates"]) == 0
+    assert "使わない指定" not in capsys.readouterr().out
+    out = load_project(tmp_path / "pdf_refined.kaisetsu.json")
+    assert out.params["Ni:cell:a"].value == pytest.approx(3.53, abs=2e-3)
+    assert not out.params["Ni:Ni1:uiso"].vary and out.params["Ni:Ni1:uiso"].value == u0
+    # 粉末だけで使う指定は、無視したことを知らせる
+    assert main(["refine", str(path), "-q", "--cycles", "1", "--position", "zero"]) == 0
+    assert "PDF の手順では使わない指定です(無視します): --position" in capsys.readouterr().out
+    short = load_project(tmp_path / "pdf_refined.kaisetsu.json")
+    assert short.params["Ni:Ni1:uiso"].vary
+
+
+def test_pdf_options_reach_the_recipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    r = np.arange(0.01, 12.0, 0.02)
+    p = Project()
+    p.add_phase(_ni(), name="Ni")
+    p.add_pdf(PDFData(r, np.sin(r), np.full_like(r, 0.05)), "xray", qmax=25.0, r_max=11.0)
+    path = tmp_path / "pdf.kaisetsu.json"
+    save_project(p, path)
+    seen: list[list[int]] = []
+    monkeypatch.setattr(
+        Recipe, "run", lambda self, project, **kw: seen.append([s.max_cycles for s in self.steps])
+    )
+    assert main(["refine", str(path), "-q"]) == 0
+    assert main(["refine", str(path), "-q", "--cycles", "4"]) == 0
+    assert seen[0] == [s.max_cycles for s in pdf_recipe().steps]  # 指定が無ければ段階ごとの値
+    assert seen[1] == [4] * (len(seen[1]) - 1) + [8]  # 最後の段階だけ 2 倍(粉末の手順と同じ)
+
+
+def test_lattice_takes_the_bank_with_the_number_of_the_data(tmp_path: Path) -> None:
+    """`lattice --inst` は、複数バンクの .instprm から、データと同じ番号のバンクを使う。"""
+    from kaisetsu.cli import _instrument_from_args, build_parser
+
+    data = tmp_path / "d.gsa"
+    data.write_text("t\nBANK 3 4 1 CONST 2400 5 0 0\n 1   100 1   200 1   300 1   400\n")
+    inst = tmp_path / "i.instprm"
+    bank = "#Bank {n}: GSAS-II instrument parameter file\nType:PNT\nBank:{n}\ndifC:{n}000.0\n"
+    inst.write_text(bank.format(n=2) + bank.format(n=3), encoding="utf-8")
+    args = build_parser().parse_args(["lattice", str(data), "--cif", "x.cif", "--inst", str(inst)])
+    assert _instrument_from_args(args)[0].difc == 3000.0  # type: ignore[attr-defined]
 
 
 def test_lattice_instrument_file_geometry() -> None:

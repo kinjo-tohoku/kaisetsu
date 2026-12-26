@@ -1290,7 +1290,8 @@ class MainWindow(QMainWindow):
     ) -> bool:
         """回折データを読み込んでヒストグラムを追加する。追加できたら True。
 
-        複数 BANK の GSAS ファイルは、bank で番号を指定するか、all_banks=True でバンクごとに
+        複数 BANK の GSAS ファイルは、bank で上から何番目か(1 始まり。BANK 行に書いてある番号では
+        ない)を指定するか、all_banks=True でバンクごとに
         ヒストグラムを追加する(装置・試料は複製する。TOF ならバンクごとに装置ダイアログを出す)。
         どちらも無いときは選択ダイアログを出す(ダイアログを出さずに読むなら bank=1 などを渡す)。
         装置を先に決めたウィザードからの呼び出しでも聞く
@@ -1300,14 +1301,15 @@ class MainWindow(QMainWindow):
         if self._running:
             return False
         if all_banks or bank is None:
-            from kaisetsu.io.readers import bank_count
+            from kaisetsu.io.readers import bank_numbers
 
-            n_banks = bank_count(path)
+            numbers = bank_numbers(path)
+            n_banks = len(numbers)
             if n_banks > 1:
                 if not all_banks:
                     from PySide6.QtWidgets import QInputDialog
 
-                    items = [tr("バンク {k}", k=k) for k in range(1, n_banks + 1)] + [
+                    items = [tr("バンク {k}", k=k) for k in numbers] + [
                         tr("すべてのバンク(バンクごとにヒストグラムを追加)")
                     ]
                     item, ok = QInputDialog.getItem(
@@ -1379,14 +1381,16 @@ class MainWindow(QMainWindow):
                 )
             )
         self._remember_dir(path)
+        # 画面に出すのと、装置ファイルのバンクと照らすのは、BANK 行に書いてある番号
+        number = _bank_number(data.metadata)
         if instrument is None and data.metadata.get("xunit") == "tof_us":
             from kaisetsu.gui.tof_dialog import TOFInstrumentDialog
 
             guess = _guess_tof_instrument(data.metadata)
             tdlg = TOFInstrumentDialog(guess, self, sample)
-            if bank is not None:
-                tdlg.setWindowTitle(tr("TOF 装置パラメータ(バンク {bank})", bank=bank))
-                tdlg.bank = bank
+            tdlg.bank = number
+            if bank is not None and number is not None:
+                tdlg.setWindowTitle(tr("TOF 装置パラメータ(バンク {bank})", bank=number))
             if tdlg.exec() != TOFInstrumentDialog.DialogCode.Accepted:
                 return False
             instrument = tdlg.result_instrument()
@@ -1418,7 +1422,7 @@ class MainWindow(QMainWindow):
             loaded_msg = tr(
                 "データを読み込みました: {path} バンク {bank} ({n} 点, {x0:.3f}–{x1:.3f}{unit})",
                 path=path,
-                bank=bank,
+                bank=bank if number is None else number,
                 n=n,
                 x0=x0,
                 x1=x1,
@@ -1832,12 +1836,9 @@ class MainWindow(QMainWindow):
             from kaisetsu.gui.tof_dialog import TOFInstrumentDialog
 
             tdlg = TOFInstrumentDialog(h.instrument, self, h.sample)
-            bank = h.data.metadata.get("bank")
-            if isinstance(bank, int):
-                # 複数バンクの .instprm を読むときは、このヒストグラムのバンクを読む(以前は
-                # 読み込みのときだけ渡していて、あとから開くと常にバンク 1 を読んだ。
-                # レビュー 2026-12-16 GB-3)
-                tdlg.bank = bank
+            # 複数バンクの .instprm を読むときは、このヒストグラムのバンクを読む(以前は読み込みの
+            # ときだけ渡していて、あとから開くと常にバンク 1 を読んだ。レビュー 2026-12-16 GB-3)
+            tdlg.bank = _bank_number(h.data.metadata)
             if tdlg.exec() != TOFInstrumentDialog.DialogCode.Accepted:
                 return
             tinst, tsmp = tdlg.result_instrument(), tdlg.result_sample()
@@ -2790,6 +2791,15 @@ def _status_line(message: str) -> str:
             note = note[:89] + "…"
         text += "  —  " + note
     return text
+
+
+def _bank_number(meta: dict[str, object]) -> int | None:
+    """データの BANK 行に書いてある番号(BANK の無い形式なら None)。
+
+    番号を残していなかった版(0.1.28 まで)で保存したプロジェクトでは、上から何番目か。
+    """
+    number = meta.get("bank_number", meta.get("bank"))
+    return number if isinstance(number, int) and not isinstance(number, bool) else None
 
 
 def _guess_tof_instrument(meta: dict[str, object]) -> TOFInstrument:

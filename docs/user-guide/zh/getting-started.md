@@ -199,7 +199,7 @@ Rietveld 精修之后，选择“精修 → MEM 电子密度 / 核密度…”�
 可以用 `data/public/nac/PG3_22048.gsa` 和 `POWGEN_1066.instprm`，物相用 `NAC.cif` 试一试。
 
 - **强度单位**：GSAS 格式的 TOF 数据会除以 bin 宽度，按 counts/μs 处理（与 GSAS-II 相同；对于 SLOG 等 bin 宽度会变化的数据是必需的）。x 会移到 bin 的中心，因此数据点会少一个。
-- **多个 bank**：对于含多个 BANK 的文件，可以选择一个 bank，或者选择“全部 Bank”为每个 bank 各添加一个数据集（仪器对话框会对每个 bank 分别弹出；要一起精修，只需在参数表中同时勾选 `h0:`、`h1:`……）。
+- **多个 bank**：对于含多个 BANK 的文件，可以选择一个 bank，或者选择“全部 Bank”为每个 bank 各添加一个数据集（仪器对话框会对每个 bank 分别弹出；要一起精修，只需在参数表中同时勾选 `h0:`、`h1:`……）。编号就是文件中 BANK 行上写的编号。如果 .instprm 中含有多个 bank，则读取编号相同的那个（`#Bank 2:` 等）。
 - **吸收**：输入钒样品罐在 λ = 1 Å 时的 μR（对话框中的“吸收 μR”（吸収 μR），或 `h0:sample:mu_r`）。校正会按各反射的波长换算。对于强吸收样品（Cd、Gd、B 等），当长 d 值的反射偏弱时，请精修此参数。
 - **消光**：晶粒较大（数 μm 以上）且强反射比计算值弱时，精修 `h0:<物相>:ext`（Sabine 系数，单位与 GSAS-II 的 Extinction 相同）。对于实验室 X 射线，通常保持为 0 即可。
 
@@ -254,7 +254,7 @@ kaisetsu-cli presets                                      仪器预设列表（-
 kaisetsu-cli selftest                                     自检
 ```
 
-`refine` 的选项与 GUI 的“标准流程”对话框相同（`--no-coordinates`、`--no-adp`、`--occupancy`、`--position auto|zero|displacement|both`（默认 auto；`--displacement` 与 `--position displacement` 相同）、`--preferred-orientation`、`--roughness`、`--no-cell-scan`、`--no-kalpha2-trial`、`--kalpha2 auto|yes|no`（是否有 Kα2；选 yes / no 时按所选模型，不做尝试）、`--no-humps`、`--cycles`）。如果精修在评估次数上限处停止而没有收敛，即使加了 `-q` 也会输出“注意”。输入的项目不会被覆盖，结果保存到 `--out` 指定的文件或 `<名称>_refined.kaisetsu.json`。可以在 GUI 中打开结果项目查看图。`lattice` 的仪器可以用 GUI 的仪器设置中保存的模板（.json）、GSAS-II 的 .instprm、GSAS 的 .prm 或预设（`--preset cu`、`co`、`synchrotron`、`neutron` 或编号）指定。同步辐射的波长不同时，可以用 `--wavelength 0.41378` 这样的方式覆盖（变为单一波长）。`sequence` 默认精修项目中已勾选的参数，对失败的数据会重新扫描晶胞参数后重试。各命令的 `--help` 会列出全部选项。退出码在成功时为 0，失败时为 1。
+`refine` 的选项与 GUI 的“标准流程”对话框相同（`--no-coordinates`、`--no-adp`、`--occupancy`、`--position auto|zero|displacement|both`（默认 auto；`--displacement` 与 `--position displacement` 相同）、`--preferred-orientation`、`--roughness`、`--no-cell-scan`、`--no-kalpha2-trial`、`--kalpha2 auto|yes|no`（是否有 Kα2；选 yes / no 时按所选模型，不做尝试）、`--no-humps`、`--cycles`）。对于只含 PDF 数据的项目，会运行 PDF 流程，只使用 `--no-coordinates`、`--no-adp`、`--occupancy` 和 `--cycles`。如果精修在评估次数上限处停止而没有收敛，即使加了 `-q` 也会输出“注意”。输入的项目不会被覆盖，结果保存到 `--out` 指定的文件或 `<名称>_refined.kaisetsu.json`。可以在 GUI 中打开结果项目查看图。`lattice` 的仪器可以用 GUI 的仪器设置中保存的模板（.json）、GSAS-II 的 .instprm、GSAS 的 .prm 或预设（`--preset cu`、`co`、`synchrotron`、`neutron` 或编号）指定。同步辐射的波长不同时，可以用 `--wavelength 0.41378` 这样的方式覆盖（变为单一波长）。`sequence` 默认精修项目中已勾选的参数，对失败的数据会重新扫描晶胞参数后重试。各命令的 `--help` 会列出全部选项。退出码在成功时为 0，失败时为 1。
 
 如果要在 Python 中直接使用 kaisetsu，请 `from kaisetsu.api import *`（见 README 中的脚本示例）。
 

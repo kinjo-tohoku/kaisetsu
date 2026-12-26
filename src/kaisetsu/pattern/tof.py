@@ -189,8 +189,8 @@ class TOFInstrument:
 
     # ------------------------------------------------------------------
     @classmethod
-    def from_instprm(cls, path: str | Path, bank: int = 1) -> TOFInstrument:
-        """GSAS-II の .instprm(``key:value`` 行)を読む。複数バンクなら bank 番目。"""
+    def from_instprm(cls, path: str | Path, bank: int | None = None) -> TOFInstrument:
+        """GSAS-II の .instprm(``key:value`` 行)を読む。bank は `read_instprm_lines` と同じ。"""
         from kaisetsu.pattern.instrument import read_instprm_lines
 
         p = Path(path)
@@ -275,10 +275,11 @@ class TOFInstrument:
         return inst
 
     @classmethod
-    def from_instrument_file(cls, path: str | Path, bank: int = 1) -> TOFInstrument:
+    def from_instrument_file(cls, path: str | Path, bank: int | None = None) -> TOFInstrument:
         """GSAS-II の .instprm か Z-Rietveld の .zDiffractometer かを中身で判定して読む。
 
-        bank は .instprm が複数バンクのときに読むバンク(データのバンク番号)。
+        bank は .instprm が複数バンクのときに読むバンクの番号(データの BANK 行の番号)。None なら
+        いちばん小さい番号。
         """
         from kaisetsu.io.readers.zrietveld import is_zdiffractometer
 

@@ -489,7 +489,8 @@ To try it, use `data/public/nac/PG3_22048.gsa` with `POWGEN_1066.instprm` and th
   fewer.
 - **Several banks**: for files with several BANKs, choose a bank or "all banks" to add a histogram per bank (the
   instrument dialog appears for each bank; to refine them together, just tick `h0:`, `h1:`, … together in the
-  parameter table).
+  parameter table). The numbers are those on the BANK lines of the file. From an .instprm that holds several
+  banks, the bank with the same number (`#Bank 2:` etc.) is read.
 - **Absorption**: enter μR of the vanadium can at λ = 1 Å ("Absorption μR" in the dialog, or
   `h0:sample:mu_r`). The correction is scaled with the wavelength of each reflection. Refine it for strongly
   absorbing samples (Cd, Gd, B, …) when long-d reflections come out too weak.
@@ -597,7 +598,8 @@ The options of `refine` are the same as in the "standard recipe" dialog of the G
 `--no-adp`, `--occupancy`, `--position auto|zero|displacement|both` (default auto; `--displacement` is the same as
 `--position displacement`), `--preferred-orientation`, `--roughness`, `--no-cell-scan`, `--no-kalpha2-trial`,
 `--kalpha2 auto|yes|no` (whether Kα2 is present; with yes / no that model is used and no trial is made),
-`--no-humps`, `--cycles`). If a refinement stopped at the evaluation limit without converging, a note ("Note:") is
+`--no-humps`, `--cycles`). For a project with PDF data only, the PDF procedure is run, which uses only
+`--no-coordinates`, `--no-adp`, `--occupancy` and `--cycles`. If a refinement stopped at the evaluation limit without converging, a note ("Note:") is
 printed even with `-q`. The input project is not overwritten; the result is saved to `--out` or
 `<name>_refined.kaisetsu.json`. You can open the resulting project in the GUI to look at the plot.
 The instrument for `lattice` is given as a template saved from the instrument settings of the GUI (.json), a
