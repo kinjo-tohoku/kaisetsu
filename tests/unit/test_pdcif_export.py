@@ -187,6 +187,34 @@ def test_non_ascii_names_and_orientation(tmp_path: Path) -> None:
     assert text.startswith("L: March-Dollase, axis (1 0 0), r = 0.7") and "(" in text
 
 
+@pytest.mark.parametrize(
+    "names",
+    [("石英", "長石"), ("α相", "β相"), ("Al2O3 粉", "Al2O3_粉"), ("CeO2", "ceo2"), ("石英", "1")],
+    ids=["japanese only", "same after cleaning", "space and underscore", "case only", "number"],
+)
+def test_phase_names_that_look_alike_get_their_own_blocks(
+    names: tuple[str, str], tmp_path: Path
+) -> None:
+    """ブロック名に使える文字だけにすると同じになる相の名前でも、相ごとに別のブロックになる。
+
+    以前は、日本語だけの名前の相がどれも data_..._phase_x になり、同じ名前のブロックが 2 つある
+    開けない pdCIF ができた(CIF のブロック名は大文字と小文字を区別しない)。
+    """
+    x = np.arange(20.0, 60.0, 0.05)
+    proj = _project({names[0]: _fluorite(A0), names[1]: _fluorite(A0 * 1.01, "Sr")}, x)
+    out = write_pdcif(proj, tmp_path / "names.cif")
+    assert out.read_text(encoding="utf-8").isascii()
+    phases = {n: b for n, b in _blocks(out).items() if "_phase_" in n}  # 同じ名前があると読めない
+    assert len(phases) == 2 and len({n.lower() for n in phases}) == 2
+    ids = [gemmi.cif.as_string(b.find_value("_pd_block_id")) for b in phases.values()]
+    assert len(set(ids)) == 2
+    lengths = [gemmi.cif.as_number(b.find_value("_cell_length_a")) for b in phases.values()]
+    assert lengths == pytest.approx([A0, A0 * 1.01])  # 相の順番どおり
+    pattern = next(b for n, b in _blocks(out).items() if n.endswith("_pattern_0"))
+    assert {gemmi.cif.as_string(v) for v in pattern.find_loop("_pd_phase_block_id")} == set(ids)
+    assert len(set(pattern.find_loop("_pd_refln_phase_id"))) == 2
+
+
 def test_needs_a_histogram_and_a_phase() -> None:
     with pytest.raises(ValueError, match="pdCIF"):
         write_pdcif(Project("empty"), "unused.cif")

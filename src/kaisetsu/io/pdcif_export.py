@@ -63,9 +63,30 @@ def _ascii(text: str) -> str:
     return "".join(ch if ch.isascii() and (ch.isprintable() or ch == "\n") else "_" for ch in out)
 
 
-def _block_name(text: str) -> str:
+def _block_name(text: str, empty: str = "x") -> str:
+    """ブロック名に使える文字だけにする。何も残らなければ empty。"""
     safe = "".join(ch if (ch.isascii() and ch.isalnum()) or ch in "-_" else "_" for ch in text)
-    return safe.strip("_") or "x"
+    return safe.strip("_") or empty
+
+
+def _phase_block_names(project: Project) -> dict[str, str]:
+    """相の名前 → ブロック名に使う名前。相ごとに必ず違うものにする。
+
+    ブロック名には ASCII の英数字と `-` `_` しか使えないので、日本語だけの名前はどれも空になり、
+    「Al2O3 粉」と「Al2O3_粉」のように、直すと同じになる名前もある。名前が残らない相は何番目の
+    相かの番号にし、ほかの相と重なったら後ろに番号を付ける。CIF のブロック名は大文字と小文字を
+    区別しない(CIF 1.1 の構文)ので、小文字にそろえて比べる。
+    """
+    names: dict[str, str] = {}
+    used: set[str] = set()
+    for i, phase in enumerate(project.phases, start=1):
+        base = _block_name(phase, str(i))
+        name, k = base, 2
+        while name.lower() in used:
+            name, k = f"{base}_{k}", k + 1
+        used.add(name.lower())
+        names[phase] = name
+    return names
 
 
 def _esd(p: Parameter | None) -> float | None:
@@ -203,7 +224,7 @@ def _overall(project: Project, date: str, ids: dict[str, str]) -> list[str]:
     return lines
 
 
-def _phase_block(project: Project, name: str, ids: dict[str, str]) -> list[str]:
+def _phase_block(project: Project, name: str, block: str, ids: dict[str, str]) -> list[str]:
     from kaisetsu.refine.lattice import _cell_result
 
     ph = project.phases[name]
@@ -220,7 +241,7 @@ def _phase_block(project: Project, name: str, ids: dict[str, str]) -> list[str]:
         except Exception:  # 体積の不確かさは付け足しなので、出せなくても書き出しは続ける
             pass
     lines = [
-        "data_" + _block_name(project.name or "kaisetsu") + "_phase_" + _block_name(name),
+        "data_" + _block_name(project.name or "kaisetsu") + "_phase_" + block,
         f"_pd_block_id {q(ids[f'phase:{name}'])}",
         f"_pd_phase_name {q(_ascii(name))}",
         f"_cell_length_a {_value(project, f'{name}:cell:a', lat.a, 6)}",
@@ -629,13 +650,14 @@ def write_pdcif(project: Project, path: str | Path) -> Path:
     date = datetime.date.today().isoformat()
     base = f"{date}|{_block_name(project.name or 'kaisetsu')}|kaisetsu"
     ids = {"overall": f"{base}|overall"}
-    for name in project.phases:
-        ids[f"phase:{name}"] = f"{base}|phase_{_block_name(name)}"
+    blocks = _phase_block_names(project)
+    for name, block in blocks.items():
+        ids[f"phase:{name}"] = f"{base}|phase_{block}"
     for i in range(len(project.histograms)):
         ids[f"hist:{i}"] = f"{base}|pattern_{i}"
     lines = _overall(project, date, ids)
-    for name in project.phases:
-        lines += ["", *_phase_block(project, name, ids)]
+    for name, block in blocks.items():
+        lines += ["", *_phase_block(project, name, block, ids)]
     for i in range(len(project.histograms)):
         lines += ["", *_pattern_block(project, i, ids)]
     out = Path(path)
