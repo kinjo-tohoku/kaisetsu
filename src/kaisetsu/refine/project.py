@@ -2206,8 +2206,10 @@ class Project:
                 if not ok and len(c):
                     outside_tails[i0:i1] += c
             split.extend(float(v) for v in tbl.intensity_total)
+        # 強度も最小二乗と同じ重みで解く(重みを計算値から作るデータで、ここだけ観測からの重みの
+        # ままだと、弱い反射の強度が小さく出る)
         sol = solve_pawley(
-            h.data.y, h.data.weight, y_fixed + outside_tails, windows, profiles, mask=mask,
+            h.data.y, h.fit_weights(), y_fixed + outside_tails, windows, profiles, mask=mask,
             compute_sigma=False, split_weights=np.asarray(split, dtype=np.float64),
         )  # fmt: skip
         y_calc = y_fixed
@@ -2270,8 +2272,8 @@ class Project:
             if not ok and len(c):
                 tails[i0:i1] += c
         sol = solve_pawley(
-            h.data.y, h.data.weight, res.y_calc - res.y_phases[k] + tails, tbl.windows(), profiles,
-            mask=mask, compute_sigma=True, split_weights=tbl.intensity_total,
+            h.data.y, h.fit_weights(), res.y_calc - res.y_phases[k] + tails, tbl.windows(),
+            profiles, mask=mask, compute_sigma=True, split_weights=tbl.intensity_total,
         )  # fmt: skip
         sol.intensity = np.where(inside, sol.intensity, tbl.intensity_total)
         sol.sigma = np.where(inside, sol.sigma, np.inf)
@@ -2788,15 +2790,16 @@ class Project:
         未満になるまで繰り返す。返り値は回した回数。
 
         分配にはフィット範囲(x_min, x_max、除外領域、重み 0 の点)の点だけを使う。weighted が
-        真なら点ごとの観測/計算比を最小二乗と同じ重み(w c²)で平均する(`partition_intensities`
-        の weights)。孤立した反射では重み付き最小二乗のスケールと同じになり、プロファイルや
-        背景の最小二乗と同じ解に落ち着く。Rietveld の分配(面積合わせ、weighted=False)はピーク
-        形が合わないデータで「強度が面積に合わせて下がる → 最小二乗が背景を上げて裾を埋める →
-        強度がさらに下がる」の循環で発散する(COD 1508532、放射光、幅 0.02°: 5 周で Rwp
-        6.6 → 12.6%)。一方、幅が大きく外れているとき(表を作った直後)は面積合わせの方が
-        強度の初期値として正しいので、`start_le_bail` と `refine` の最初の周期は weighted=False
-        で回す(PbSO4 20–60° で幅 W だけの初期値から全部動かすと、重み付きだけでは負の X, Y の
-        極小に落ちて Rwp 19%、面積合わせから始めると 8.7%)。
+        真なら点ごとの観測/計算比を最小二乗と同じ重み(w c²、w は `HistogramEntry.fit_weights`)で
+        平均する(`partition_intensities` の weights)。孤立した反射では重み付き最小二乗の
+        スケールと同じになり、プロファイルや背景の最小二乗と同じ解に落ち着く。Rietveld の分配
+        (面積合わせ、weighted=False)はピーク形が合わないデータで「強度が面積に合わせて下がる →
+        最小二乗が背景を上げて裾を埋める → 強度がさらに下がる」の循環で発散する(COD 1508532、
+        放射光、幅 0.02°: 5 周で Rwp 6.6 → 12.6%)。
+        一方、幅が大きく外れているとき(表を作った直後)は面積合わせの方が強度の初期値として
+        正しいので、`start_le_bail` と `refine` の最初の周期は weighted=False で回す(PbSO4 20–60° で
+        幅 W だけの初期値から全部動かすと、重み付きだけでは負の X, Y の極小に落ちて Rwp 19%、
+        面積合わせから始めると 8.7%)。
         中心が範囲の外にある反射(x_max + マージンまでの反射、除外領域の中の反射)は裾しか
         データに掛からず、分配で決めると意味の無い値に暴走するので、範囲内の反射の |F|² の
         中央値にする(`kaisetsu.refine.rfactors.reflections_inside`)。
@@ -2823,7 +2826,7 @@ class Project:
                         tbl.intensity_total,
                         mask=mask,
                         inside=inside,
-                        weights=h.data.weight if weighted else None,
+                        weights=h.fit_weights() if weighted else None,
                     )
                     table = ph.f2_tables.setdefault(i, {})
                     new: dict[tuple[int, int, int], float | None] = {}

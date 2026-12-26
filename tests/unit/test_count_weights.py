@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from kaisetsu.api import (
     CWInstrument,
@@ -21,6 +22,7 @@ from kaisetsu.api import (
     read_powder_data,
 )
 from kaisetsu.io.project import load_project, save_project
+from kaisetsu.pattern.calculator import PatternResult
 from kaisetsu.pattern.histogram import is_count_data, poisson_weights
 from kaisetsu.refine.recipe import standard_recipe
 from kaisetsu.refine.undo import UndoState
@@ -194,6 +196,39 @@ def test_model_weights_are_not_dragged_by_spikes(data_dir: Path) -> None:
     assert abs(background(p) - background(clean)) < 0.02
     scale = p.params["h0:Ni:scale"].value / clean.params["h0:Ni:scale"].value
     assert abs(scale - 1.0) < 0.02
+
+
+@pytest.mark.parametrize("mode", ["le_bail", "pawley"])
+def test_extracted_intensities_use_the_same_weights_as_the_fit(data_dir: Path, mode: str) -> None:
+    """Le Bail / Pawley の反射の強度も、最小二乗と同じ重み(計算値からの重み)で決める。
+
+    以前は、強度を決める所だけが観測のカウントからの重み(1/y)のままで、最大 60 カウント・背景
+    0.4 カウントのデータの強度の合計が、真の値の 0.87 倍になった。
+    """
+    truth = _nickel(data_dir)
+    truth.params["Ni:Ni1:uiso"].value = U_TRUE
+    truth.params.apply_all()
+    res = truth.calculate(0)
+    peaks = res.y_calc - res.y_calc.min()
+    total = 60.0 / float(peaks.max()) * float(np.sum(_inner_intensities(res)))
+    ratios = []
+    for seed in range(4):
+        p = _nickel(data_dir, _low_count_pattern(data_dir, seed, peak=60.0, background=BACKGROUND))
+        p.histograms[0].model_weights = True
+        getattr(p, f"start_{mode}")("Ni")
+        p.fix_all()
+        p.vary("h0:bkg:*")
+        for _ in range(3):
+            p.refine()
+        ratios.append(float(np.sum(_inner_intensities(p.calculate(0)))) / total)
+    assert abs(float(np.mean(ratios)) - 1.0) < 0.06
+
+
+def _inner_intensities(res: PatternResult) -> np.ndarray:
+    """範囲の端に掛からない反射の積分強度。"""
+    tbl = res.peaks[0]
+    inner = (tbl.two_theta > 36.0) & (tbl.two_theta < 149.0)
+    return np.asarray(tbl.intensity_total)[inner]
 
 
 def test_standard_recipe_switches_weights_only_for_low_counts(data_dir: Path) -> None:
