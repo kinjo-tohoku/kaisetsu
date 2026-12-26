@@ -79,6 +79,36 @@ def test_read_rasx(tmp_path: Path) -> None:
     assert d.metadata["target"] == "Co" and d.metadata["wavelength"] == pytest.approx(1.788965)
 
 
+@pytest.mark.parametrize("value", [" ", "-", "unknown", "nan"])
+def test_rasx_with_an_unreadable_wavelength_still_opens(tmp_path: Path, value: str) -> None:
+    """波長の欄が空白や「-」でも、測定値は読む(波長はあとで選んでもらう)。
+
+    以前は float() の失敗でファイル全体が読めなかった(.ras は 12-12 に直してあった)。
+    """
+    p = tmp_path / "blank.rasx"
+    with zipfile.ZipFile(p, "w") as zf:
+        zf.writestr("Data0/Profile0.txt", "10.00 50 1\n10.02 55 1\n10.04 60 1\n")
+        zf.writestr(
+            "Data0/MesurementConditions0.xml",
+            '<?xml version="1.0"?><MeasurementConditions><TargetName>Co</TargetName>'
+            f"<WavelengthKalpha1>{value}</WavelengthKalpha1>"
+            f"<WavelengthKalpha2>1.792850</WavelengthKalpha2></MeasurementConditions>",
+        )
+    d = read_powder_data(p)
+    assert len(d) == 3 and d.metadata["target"] == "Co"
+    assert "wavelength" not in d.metadata and "ratio2" not in d.metadata
+
+
+@pytest.mark.parametrize("value", [" ", "-", "nan"])
+def test_xrdml_with_an_unreadable_wavelength_still_opens(tmp_path: Path, value: str) -> None:
+    p = tmp_path / "blank.xrdml"
+    text = XRDML.replace(">1.5405980<", f">{value}<").replace(">0.5000<", f">{value}<")
+    p.write_text(text.replace('intended="K-Alpha 1"', 'intended="K-Alpha"'), encoding="utf-8")
+    d = read_powder_data(p)
+    assert len(d) == 5 and d.metadata["target"] == "Cu"
+    assert "wavelength" not in d.metadata and "ratio2" not in d.metadata
+
+
 def test_read_xrdml(tmp_path: Path) -> None:
     p = tmp_path / "c.xrdml"
     p.write_text(XRDML, encoding="utf-8")

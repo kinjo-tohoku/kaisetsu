@@ -8,6 +8,7 @@ GUI はこれを見て装置設定の初期値を決める。
 from __future__ import annotations
 
 import io
+import math
 import re
 import zipfile
 from pathlib import Path
@@ -103,12 +104,14 @@ def parse_ras_text(text: str, name: str = "") -> PowderData:
 
 
 def _set_float(meta: dict[str, object], key: str, val: str) -> None:
-    """ヘッダの値が数なら meta に入れる。空("")や文字なら入れない(以前は float("") でファイル全体が
-    読めなかった。レビュー 2026-12-12 IO-10)。"""
+    """ヘッダの値が数なら meta に入れる。空("")や文字、nan なら入れない(以前は float("") でファイル
+    全体が読めなかった。レビュー 2026-12-12 IO-10)。"""
     try:
-        meta[key] = float(val)
+        number = float(val)
     except ValueError:
-        pass
+        return
+    if math.isfinite(number):
+        meta[key] = number
 
 
 def read_ras(path: str | Path) -> PowderData:
@@ -153,9 +156,9 @@ def read_rasx(path: str | Path) -> PowderData:
                 for el in root.iter():
                     tag = el.tag.split("}")[-1]
                     if tag == "WavelengthKalpha1" and el.text:
-                        meta["wavelength"] = float(el.text)
+                        _set_float(meta, "wavelength", el.text)
                     elif tag == "WavelengthKalpha2" and el.text:
-                        meta["wavelength2"] = float(el.text)
+                        _set_float(meta, "wavelength2", el.text)
                     elif tag == "TargetName" and el.text:
                         meta["target"] = el.text.strip()
             except ElementTree.ParseError:
@@ -203,11 +206,11 @@ def _xrdml_from_root(root: ElementTree.Element, name: str) -> PowderData:
     for el in root.iter():
         t = _local(el.tag)
         if t == "kAlpha1" and el.text:
-            meta["wavelength"] = float(el.text)
+            _set_float(meta, "wavelength", el.text)
         elif t == "kAlpha2" and el.text:
-            meta["wavelength2"] = float(el.text)
+            _set_float(meta, "wavelength2", el.text)
         elif t == "ratioKAlpha2KAlpha1" and el.text:
-            meta["ratio2"] = float(el.text)
+            _set_float(meta, "ratio2", el.text)
         elif t == "anodeMaterial" and el.text:
             meta["target"] = el.text.strip()
         elif t == "usedWavelength":

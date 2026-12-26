@@ -74,8 +74,11 @@ def is_rietan_block(head: str, *, complete: bool = False) -> bool:
     if not 0.0 <= start <= 180.0:
         return False
     second = lines[1].replace(",", " ").split()
+    # 2 行目が列の名前などの文字なら強度ではない(数に直す前に確かめる)
+    if not second or not all(_is_num(t) for t in second):
+        return False
     # 2 行目が「2θ 強度」の 2 列なら GENERAL 類似(点数の行が無い)なので対象外。
-    if len(second) == 2 and abs(float(second[0]) - start) <= 1e-9:
+    if len(second) == 2 and abs(_to_float(second[0]) - start) <= 1e-9:
         return False
     counts: list[int] = []
     total = 0

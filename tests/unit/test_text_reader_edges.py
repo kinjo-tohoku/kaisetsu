@@ -64,6 +64,21 @@ def test_rietan_block_still_detected(tmp_path: Path) -> None:
     assert not is_rietan_block("12 10.0 0.01\n1 2 3\n4 5 6\n", complete=True)  # 6 点しかない
 
 
+def test_text_on_the_second_line_is_not_rietan(tmp_path: Path) -> None:
+    """2 行目が列の名前(文字 2 語)でも落ちずに、RIETAN の形式ではないと判定する。
+
+    以前は、数かどうかを確かめる前に 2 行目の 1 語目を数に直していて、英語の
+    「could not convert string to float」で読み込みが止まった。
+    """
+    assert not is_rietan_block("100 10.0 0.02\nangle intensity\n" + _xy())
+    assert not is_rietan_block("100 10.0 0.02\n1.0D1 100\n")
+    p = _write(tmp_path, "named.txt", "100 10.0 0.02\nangle intensity\n" + _xy())
+    try:
+        read_powder_data(p)
+    except ValueError as exc:
+        assert "could not convert" not in str(exc)
+
+
 def test_bom_keeps_first_point(tmp_path: Path) -> None:
     d = read_powder_data(_write(tmp_path, "e.xy", "﻿" + _xy()))
     assert len(d) == len(X) and d.x[0] == pytest.approx(10.0)
