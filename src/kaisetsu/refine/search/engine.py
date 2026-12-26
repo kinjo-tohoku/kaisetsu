@@ -610,7 +610,12 @@ def auto_search(
             pool.warm_up()  # 初期精密化の間に子プロセスを起こしておく
         except (ImportError, NotImplementedError, OSError) as exc:
             pool = None
-            say(tr("別のプロセスを起こせないので、候補を順に試します({error})", error=exc))
+            say(
+                tr(
+                    "別のプロセスを起こせないので、候補を順に試します({error})",
+                    error=str(exc) or type(exc).__name__,
+                )
+            )
     aborted = True
     try:
         try:
@@ -671,7 +676,7 @@ def auto_search(
                     say(
                         tr(
                             "別のプロセスでの試行に失敗したので、残りは順に試します({error})",
-                            error=exc or type(exc).__name__,
+                            error=str(exc) or type(exc).__name__,
                         )
                     )
             for mv in moves[len(done) :]:

@@ -415,6 +415,7 @@ T: dict[str, str] = {
     "残差に有意な差なし": "no significant difference in the residual",
     "有意に良い": "significantly better",
     "有意に悪い": "significantly worse",
+    "変数を足したのに残差が増えた。悪い所で止まっています": "the residual went up although a variable was added; the refinement stopped in a poor minimum",
     "あり得ない値が出た": "implausible values appeared",
     "同じ残差に戻った {n} 回": "{n} returned to the same residual",
     "残差が今のモデルと有意に変わらない(または良い)モデルは {n} 通りです": "{n} model(s) have a residual that is not significantly different from (or is better than) the current model",

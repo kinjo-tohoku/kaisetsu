@@ -9,12 +9,23 @@
 
 from __future__ import annotations
 
+import dataclasses
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+from kaisetsu.api import Project
 from kaisetsu.io.project import clone_project
-from kaisetsu.refine.search import CheckCancelled, Move, apply_move, assess, stability_check
+from kaisetsu.refine.search import (
+    CheckCancelled,
+    Move,
+    apply_move,
+    assess,
+    reliability,
+    stability_check,
+)
+from kaisetsu.refine.search.assess import Issue
 from kaisetsu.refine.search.moves import correction_variants
 from kaisetsu.refine.search.reliability import (
     ModelRun,
@@ -181,6 +192,66 @@ def test_dropping_a_needed_correction_is_reported_with_the_value_it_supports() -
     assert "この補正が正しいことを前提にしています" in res.summary()
     record = res.record()
     assert "補正モデルを変えた解き直し(全部):" in record and drop.title in record
+
+
+def _with_altered_models(
+    monkeypatch: pytest.MonkeyPatch, kind: str, change: Callable[[object], object]
+) -> None:
+    """補正モデルを変えた解き直しのうち、kind(drop か add)のものの結果を change で書き換える。"""
+    real = reliability._variant
+
+    def variant(clone: Project, move: Move, *args: object, **kwargs: object) -> object:
+        out = real(clone, move, *args, **kwargs)  # type: ignore[arg-type]
+        is_drop = move.kind in ("drop", "drop_po")
+        return change(out) if is_drop == (kind == "drop") else out
+
+    monkeypatch.setattr(reliability, "_variant", variant)
+
+
+def test_an_added_correction_that_ends_with_a_larger_residual_is_not_comparable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """補正を足したのに残差が増えた解き直しは、悪い所で止まったもの。「差なし」に入れない。
+
+    以前は、有意に良くならなければどれだけ悪くなっても「残差に有意な差なし」とし、その回の値を
+    「残差が有意に変わらないモデルのあいだの値の幅」に混ぜていた。
+    """
+
+    def worse(out: object) -> object:
+        after = dataclasses.replace(out.after, ssq=1.5 * out.after.ssq)  # type: ignore[attr-defined]
+        values = {k: 2.0 * v for k, v in out.values.items()}  # type: ignore[attr-defined]
+        return dataclasses.replace(out, ssq=after.ssq, after=after, values=values)  # type: ignore[type-var]
+
+    _with_altered_models(monkeypatch, "add", worse)
+    res = stability_check(_refined(_synthetic()), starts=0, models=True)
+    added = [m for m in res.models if m.kind == "add"]
+    assert {m.status for m in added} <= {"worse", "implausible"}
+    worst = next(m for m in added if m.status == "worse")
+    assert not any(m.comparable for m in added)
+    assert res.model_spread == []
+    assert "変数を足したのに残差が増えた" in worst.status_text()
+
+
+def test_dropping_a_correction_that_gives_impossible_values_is_not_comparable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """補正をやめても残差が変わらなくても、あり得ない値が新しく出たモデルの値は、幅に混ぜない。"""
+
+    def implausible(out: object) -> object:
+        issue = Issue("neg_adp", "L:B:uiso", True, "L:B:uiso が負")
+        issues = [*out.after.issues, issue]  # type: ignore[attr-defined]
+        after = dataclasses.replace(out.after, issues=issues)  # type: ignore[attr-defined]
+        return dataclasses.replace(out, after=after)  # type: ignore[type-var]
+
+    proj = _refined(_synthetic())  # 配向の無いデータ: 配向をやめても残差は変わらない
+    apply_move(proj, Move("po", (0, "L", (1, 0, 0), 0.99)))
+    proj.refine(max_cycles=20)
+    plain = next(m for m in stability_check(proj, starts=0, models=True).models if m.kind == "drop")
+    assert plain.status == "same" and plain.comparable
+    _with_altered_models(monkeypatch, "drop", implausible)
+    drop = next(m for m in stability_check(proj, starts=0, models=True).models if m.kind == "drop")
+    assert drop.status == "implausible" and not drop.comparable
+    assert "L:B:uiso が負" in drop.status_text()
 
 
 def test_errors_and_cancel() -> None:

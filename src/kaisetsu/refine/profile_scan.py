@@ -479,7 +479,12 @@ def profile_scan(
                 pool.warm_up()
             except (ImportError, NotImplementedError, OSError) as exc:
                 pool = None
-                say(tr("別のプロセスを起こせないので、順に精密化します({error})", error=exc))
+                say(
+                    tr(
+                        "別のプロセスを起こせないので、順に精密化します({error})",
+                        error=str(exc) or type(exc).__name__,
+                    )
+                )
         try:
             if base.params.free():
                 base.refine(max_cycles=max_cycles, progress=tick)
@@ -551,7 +556,7 @@ def profile_scan(
                     say(
                         tr(
                             "別のプロセスでの精密化に失敗したので、残りは順に進めます({error})",
-                            error=exc or type(exc).__name__,
+                            error=str(exc) or type(exc).__name__,
                         )
                     )
             for v in todo:

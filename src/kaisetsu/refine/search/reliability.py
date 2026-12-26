@@ -631,7 +631,12 @@ def stability_check(
                 pool.warm_up()
             except (ImportError, NotImplementedError, OSError) as exc:
                 pool = None
-                say(tr("別のプロセスを起こせないので、順に精密化します({error})", error=exc))
+                say(
+                    tr(
+                        "別のプロセスを起こせないので、順に精密化します({error})",
+                        error=str(exc) or type(exc).__name__,
+                    )
+                )
         base = clone_project(project)
         try:
             base.refine(max_cycles=max_cycles, progress=tick)
@@ -730,7 +735,7 @@ def stability_check(
                     say(
                         tr(
                             "別のプロセスでの精密化に失敗したので、残りは順に進めます({error})",
-                            error=exc or type(exc).__name__,
+                            error=str(exc) or type(exc).__name__,
                         )
                     )
             for k in range(done, len(jobs_list)):
@@ -775,16 +780,29 @@ def stability_check(
             inc = (out.ssq - a0.ssq) / a0.ssq
             delta = out.n_free - a0.n_free
             message = ""
+            verdict = judge(a0, out.after, alpha=alpha, drop=kind == "drop")
             if kind == "add":
-                verdict = judge(a0, out.after, alpha=alpha)
                 if verdict.new_problems:
                     status, message = "implausible", "; ".join(verdict.new_problems)
+                elif verdict.accepted:
+                    status = "better"
+                elif inc > need_same:
+                    # 変数を足したモデルの最小は、今の残差より大きくならない。増えたのは、悪い所で
+                    # 止まったから。その回の値は比べる材料にしない
+                    status = "worse"
+                    message = tr("変数を足したのに残差が増えた。悪い所で止まっています")
                 else:
-                    status = "better" if verdict.accepted else "same"
+                    status = "same"
             else:
                 # やめた変数を足し戻すなら要る改善に届かなければ、やめても有意に悪くならない
                 need = thresholds(out.after, a0, max(-delta, 1), alpha)[0]
-                status = "same" if inc < need else "worse"
+                if not inc < need:
+                    status = "worse"
+                elif verdict.new_problems:
+                    # 残差は変わらなくても、負の U_iso などが新しく出たモデルの値は比べない
+                    status, message = "implausible", "; ".join(verdict.new_problems)
+                else:
+                    status = "same"
             moved = _spreads(targets, base_values, esds, [(move.title, out.values)])
             result.models.append(
                 ModelRun(

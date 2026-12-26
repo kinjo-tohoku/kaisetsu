@@ -19,7 +19,9 @@ from typing import Any
 import numpy as np
 import pytest
 
-from kaisetsu.io.project import project_from_dict, project_to_dict
+from kaisetsu.io.project import clone_project, project_from_dict, project_to_dict
+from kaisetsu.refine import profile_scan as profile_scan_mod
+from kaisetsu.refine.profile_scan import profile_scan
 from kaisetsu.refine.search import (
     Assessment,
     SearchCancelled,
@@ -27,8 +29,10 @@ from kaisetsu.refine.search import (
     assess,
     default_jobs,
     propose,
+    stability_check,
 )
 from kaisetsu.refine.search import engine as engine_mod
+from kaisetsu.refine.search import reliability as reliability_mod
 from kaisetsu.refine.search.criteria import ALPHA
 from kaisetsu.refine.search.engine import (
     _correlation_caution,
@@ -165,6 +169,47 @@ def test_falls_back_to_trying_in_order_when_the_pool_breaks(
     assert pools and pools[0].aborted
     assert any("残りは順に試します" in line for line in lines), lines
     assert _signature(res.steps) == _signature(ref.steps)
+
+
+def test_a_broken_pool_without_a_message_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    """文の無い例外でも、「(…)」の中が空にならない(例外の種類の名前を出す)。"""
+
+    class Silent(_BrokenPool):
+        def submit(self, fn: Any, *args: Any) -> Future[Any]:
+            f: Future[Any] = Future()
+            f.set_exception(BrokenProcessPool())
+            return f
+
+    monkeypatch.setattr(engine_mod, "TrialPool", Silent)
+    monkeypatch.setattr(profile_scan_mod, "TrialPool", Silent)
+    monkeypatch.setattr(reliability_mod, "TrialPool", Silent)
+    proj = _refined(_synthetic(po_r=0.75))
+    lines: list[str] = []
+    auto_search(clone_project(proj), initial="current", max_rounds=1, jobs=2, progress=lines.append)
+    profile_scan(proj, "L:cell:a", n_points=3, extend=False, jobs=2, progress=lines.append)
+    stability_check(proj, starts=2, models=False, jobs=2, progress=lines.append)
+    told = [line for line in lines if "別のプロセスでの" in line]
+    assert len(told) == 3 and all("(BrokenProcessPool)" in line for line in told), told
+
+
+def test_pool_that_fails_to_start_is_cleaned_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """子プロセスを起こす途中で失敗したら、起きた分を片付けてから例外を通す。
+
+    以前は入れ物を捨てるだけだったので、先に起きた子プロセスが残ることがあった。
+    """
+    pool = TrialPool(2)
+    inner = pool._pool
+    assert inner is not None
+    ended: list[str] = []
+
+    def submit(*_args: Any) -> Future[Any]:
+        raise OSError("no more processes")
+
+    monkeypatch.setattr(inner, "submit", submit)
+    monkeypatch.setattr(inner, "terminate_workers", lambda: ended.append("done"), raising=False)
+    with pytest.raises(OSError, match="no more processes"):
+        pool.warm_up()
+    assert ended == ["done"] and pool._pool is None
 
 
 def test_pool_cannot_be_started_from_a_worker(monkeypatch: pytest.MonkeyPatch) -> None:

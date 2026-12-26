@@ -79,11 +79,19 @@ class TrialPool:
         )
 
     def warm_up(self) -> None:
-        """子プロセスを先に起こす(結果は待たない)。"""
+        """子プロセスを先に起こす(結果は待たない)。
+
+        途中で起こせなくなったら、起きた分を片付けてから例外を通す(呼び出し側は入れ物を捨てて順に
+        進めるので、そのままだと先に起きた子プロセスが残る)。
+        """
         if self._pool is None:
             return
-        for _ in range(self.jobs):
-            self._pool.submit(worker_ready)
+        try:
+            for _ in range(self.jobs):
+                self._pool.submit(worker_ready)
+        except BaseException:
+            self.abort()
+            raise
 
     def submit(self, fn: Callable[..., Any], *args: Any) -> Future[Any]:
         if self._pool is None:
