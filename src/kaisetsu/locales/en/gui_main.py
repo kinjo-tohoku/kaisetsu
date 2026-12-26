@@ -91,6 +91,7 @@ T: dict[str, str] = {
     "固定点補間": "fixed-point interpolation",
     "観測から推定し直し": "re-estimated from the observed pattern",
     "係数は引き継ぎ": "coefficients kept",
+    "いまの背景の形を引き継ぎ": "keeping the shape of the current background",
     "背景を {label} {n} 項にしました({how})": "Background set to {label} with {n} term(s) ({how})",
     "、ハンプ {n} 個": ", {n} hump(s)",
     "同位体": "Isotopes",

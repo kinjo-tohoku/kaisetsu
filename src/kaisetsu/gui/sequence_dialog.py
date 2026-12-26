@@ -104,6 +104,8 @@ class SequenceDialog(QDialog):
         self._thread: QThread | None = None
         self._worker: _SeqWorker | None = None
         self._close_when_done = False
+        #: 実行が終わった知らせ(`_done`)を受け取ったか
+        self._ended = False
         self.setWindowTitle(tr("連続データを順に精密化"))
         self.resize(900, 600)
         layout = QVBoxLayout(self)
@@ -193,8 +195,12 @@ class SequenceDialog(QDialog):
             return
         if self.is_running():
             return
+        # 実行のたびに、メインのプロジェクトの写しから始める。前の実行で使った写しは最後のデータの
+        # 値になっているので、そのまま使うと、最初のデータが系列の終わりの格子定数から始まる
+        self.project = clone_project(self.source_project)
         self._worker = _SeqWorker(self.project, paths, self.reset_bkg.isChecked())
         self._thread = QThread(self)
+        self._ended = False
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
         self._worker.progress.connect(self.log.appendPlainText)
@@ -220,6 +226,7 @@ class SequenceDialog(QDialog):
         self.cancel_btn.setEnabled(False)
 
     def _done(self, ok: bool, message: str, result: object) -> None:
+        self._ended = True
         self.run_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
         self.log.appendPlainText(message)
@@ -300,6 +307,10 @@ class SequenceDialog(QDialog):
                     self, self.windowTitle(), tr("逐次精密化の実行中です。中止して閉じますか?")
                 )
                 if ans != QMessageBox.StandardButton.Yes:
+                    return
+                if self._ended:
+                    # 確かめているあいだに終わった。終わりの知らせはもう来ないので、ここで閉じる
+                    self._finish_close()
                     return
                 self.cancel()
             self._close_when_done = True

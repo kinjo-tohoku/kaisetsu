@@ -158,9 +158,6 @@ class TransformDialog(QDialog):
         self.setWindowTitle(tr("I(Q) から G(r) を作る"))
         self.resize(980, 640)
         self.result: TransformResult | None = None
-        self._q: np.ndarray | None = None
-        self._i: np.ndarray | None = None
-        self._bg: np.ndarray | None = None
         root = QHBoxLayout(self)
         left = QVBoxLayout()
         root.addLayout(left, 0)
@@ -262,6 +259,7 @@ class TransformDialog(QDialog):
         root.addLayout(right, 1)
         self.plot_fq = pg.PlotWidget(title="F(Q) = Q[S(Q) − 1]")
         self.plot_fq.setLabel("bottom", "Q (Å⁻¹)")
+        self.plot_fq.addLegend(offset=(-10, 10))
         self.plot_gr = pg.PlotWidget(title="G(r)")
         self.plot_gr.setLabel("bottom", "r (Å)")
         right.addWidget(self.plot_fq)

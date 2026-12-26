@@ -85,7 +85,8 @@ class _MEMWorker(QObject):
             if self.mpf_cycles > 0:
                 res = run_mpf(
                     proj, self.hist, self.phase, grid=self.grid, n_cycles=self.mpf_cycles,
-                    progress=self._emit, group_overlaps=self.group_overlaps,
+                    progress=self._emit, two_channel=self.two_channel,
+                    group_overlaps=self.group_overlaps,
                 )  # fmt: skip
                 mem = res.final
                 done = tr("MPF 完了: Rwp {rwp:.3f}%", rwp=100 * res.rwp_history[-1])
@@ -170,6 +171,8 @@ class MEMDialog(QDialog):
         self._thread: QThread | None = None
         self._worker: _MEMWorker | None = None
         self._close_when_done = False
+        #: 実行が終わった知らせ(`_done`)を受け取ったか
+        self._ended = False
         self.setWindowTitle(tr("MEM 電子密度 / 核密度"))
         self.resize(1000, 700)
         root = QHBoxLayout(self)
@@ -223,6 +226,7 @@ class MEMDialog(QDialog):
         self.mpf.setRange(0, 20)
         self.mpf.setValue(0)
         self.mpf.setToolTip(tr("0 なら MEM のみ。1 以上で MEM ↔ パターンフィッティングを往復(MPF)"))
+        self.mpf.valueChanged.connect(self._update_source)
         cf.addRow(tr("MPF のサイクル数"), self.mpf)
         left.addWidget(cond)
         run_row = QHBoxLayout()
@@ -271,6 +275,19 @@ class MEMDialog(QDialog):
             )
         fit_dialog_to_screen(self, buttons)
 
+    def _update_source(self) -> None:
+        """MPF では「観測 |F| の作り方」を選べない(観測の分配をサイクルごとにやり直すため)。"""
+        plain = self.mpf.value() == 0
+        self.source.setEnabled(plain)
+        self.source.setToolTip(
+            ""
+            if plain
+            else tr(
+                "MPF では選べません。最初は Rietveld 分配、2 回目からは MEM の構造因子で、観測の強度を"
+                "分け直します"
+            )
+        )
+
     def _suggest_grid(self) -> None:
         name = self.phase.currentData()
         if not name:
@@ -307,6 +324,7 @@ class MEMDialog(QDialog):
             self.group_overlaps.isChecked(),
         )  # fmt: skip
         self._thread = QThread(self)
+        self._ended = False
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
         self._worker.progress.connect(self.log.appendPlainText)
@@ -328,6 +346,7 @@ class MEMDialog(QDialog):
         self.cancel_btn.setEnabled(False)
 
     def _done(self, ok: bool, message: str, result: object) -> None:
+        self._ended = True
         self.run_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
         self.log.appendPlainText(message)
@@ -395,6 +414,10 @@ class MEMDialog(QDialog):
                     self, self.windowTitle(), tr("MEM の実行中です。中止して閉じますか?")
                 )
                 if ans != QMessageBox.StandardButton.Yes:
+                    return
+                if self._ended:
+                    # 確かめているあいだに終わった。終わりの知らせはもう来ないので、ここで閉じる
+                    self._finish_close()
                     return
                 self.cancel()
             self._close_when_done = True

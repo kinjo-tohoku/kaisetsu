@@ -974,7 +974,8 @@ class Project:
     ) -> None:
         """背景の項数(固定点の数)を変える、種類を変える、または観測から推定し直す。
 
-        kind は 'chebyshev' か 'points'(None なら今のまま)。種類を変えるときは必ず推定し直す。
+        kind は 'chebyshev' か 'points'(None なら今のまま)。estimate が偽で種類を変えるときは、
+        いまの背景の曲線を、新しい種類で表し直す(固定点なら点の位置での値、Chebyshev なら最小二乗)。
         """
         h = self.histograms[hist]
         current = getattr(h.background, "kind", "chebyshev")
@@ -985,7 +986,9 @@ class Project:
         n = max(
             n_terms if n_terms is not None else h.background.order, 1 if kind == "chebyshev" else 2
         )
-        if estimate or kind != current:
+        if not estimate and kind != current:
+            h.background = _convert_background(h, kind, n)
+        elif estimate:
             if kind == "points":
                 # 固定点もフィット範囲の中に置く(以前はデータ全体に置いていて、範囲を狭めた
                 # あとに頼んだ点数のうち範囲に入る数点しか効かなかった。レビュー 2026-12-16 PT-8)
@@ -4246,6 +4249,26 @@ class Project:
         lines.append(tr("パラメータ(* 精密化中, = 拘束):"))
         lines.append(self.params.summary())
         return "\n".join(lines)
+
+
+def _convert_background(h: HistogramEntry, kind: str, n: int) -> BackgroundModel:
+    """いまの背景(ハンプは含まない)の曲線を、種類 kind、項数 n の背景で表し直す。
+
+    合わせるのはフィット範囲の中(点が 2 点に満たなければデータ全体)。固定点は範囲に等間隔に置き、
+    その位置での値を高さにする。Chebyshev は範囲の点での最小二乗(項数が足りなければ近似になる)。
+    """
+    m = (h.data.x >= h.x_min) & (h.data.x <= h.x_max)
+    enough = np.count_nonzero(m) >= 2
+    x = h.data.x[m] if enough else h.data.x
+    old = h.background
+    lo, hi = float(x[0]), float(x[-1])
+    if kind == "points":
+        px = np.linspace(lo, hi, n)
+        return InterpolatedBackground(px, old(px), lo, hi)
+    # 定義域は `_initial_background` と同じくフィット範囲
+    new = ChebyshevBackground(np.zeros(n), *((h.x_min, h.x_max) if enough else (lo, hi)))
+    new.coefficients = np.linalg.lstsq(new.basis(x), old(x), rcond=None)[0]
+    return new
 
 
 def _initial_background(

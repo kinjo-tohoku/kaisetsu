@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from PySide6.QtGui import QStandardItemModel
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -60,10 +61,31 @@ class PhaseDialog(QDialog):
             ]
         )
         mf.addRow(tr("モード"), self.mode)
+        #: 選べないモードがあるときの理由
+        self.mode_note = QLabel("")
+        self.mode_note.setWordWrap(True)
+        self.mode_note.setVisible(False)
+        if ph.structure.modulation is not None:
+            # 選べると、OK のあとでエラーになる
+            model = self.mode.model()
+            assert isinstance(model, QStandardItemModel)
+            for name in ("le_bail", "pawley"):
+                model.item(self.mode.findData(name)).setEnabled(False)
+            self.mode_note.setText(
+                tr(
+                    "変調構造の相 {phase} では Le Bail / Pawley を使えません"
+                    "(衛星反射の強度を主反射と別に持つ表がありません)",
+                    phase=phase,
+                )
+            )
+            self.mode_note.setVisible(True)
+        mf.addRow(self.mode_note)
         self.reset_table = QCheckBox(
             tr("抽出強度を初期化し直す(構造モデルから。構造が無ければ一様)")
         )
         mf.addRow(self.reset_table)
+        self.mode.currentIndexChanged.connect(self._update_reset)
+        self._update_reset()
         mf.addRow(QLabel(tr(
             "Le Bail / Pawley は格子定数とプロファイルを先に決めるときや、\n"
             "未知構造の強度抽出(MEM の入力)に使います。"
@@ -174,6 +196,10 @@ class PhaseDialog(QDialog):
         layout.addWidget(buttons)
         fit_dialog_to_screen(self, buttons)
 
+    def _update_reset(self) -> None:
+        """抽出した強度を使わないモードでは、「初期化し直す」を選べなくする(初期化するものが無い)。"""
+        self.reset_table.setEnabled(self.mode.currentData() != "structure")
+
     def apply(self) -> list[str]:
         """設定をプロジェクトに反映し、ログに出す行を返す。何か変えたら `changed` を真にする。"""
         proj = self.project
@@ -182,18 +208,19 @@ class PhaseDialog(QDialog):
         changed = False
         mode = str(self.mode.currentData())
         was = "pawley" if ph.pawley else ("le_bail" if ph.le_bail else "structure")
-        if mode != was or self.reset_table.isChecked():
+        reset = mode != "structure" and self.reset_table.isChecked()
+        if mode != was or reset:
             if mode == "structure":
                 proj.stop_extraction(self.phase)
             elif mode == "le_bail":
                 ph.f2_update = True
-                if self.reset_table.isChecked() or not ph.f2_tables:
+                if reset or not ph.f2_tables:
                     proj.start_le_bail(self.phase, from_structure=bool(ph.structure.sites))
                 else:
                     ph.le_bail, ph.pawley = True, False
                     proj._lock_extracted_scale(self.phase)
             else:
-                if self.reset_table.isChecked() or not ph.f2_tables:
+                if reset or not ph.f2_tables:
                     proj.start_pawley(self.phase, from_structure=bool(ph.structure.sites))
                 else:
                     ph.pawley, ph.le_bail = True, False

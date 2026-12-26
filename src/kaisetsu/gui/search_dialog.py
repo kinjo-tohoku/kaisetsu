@@ -153,6 +153,8 @@ class SearchDialog(QDialog):
         self._thread: QThread | None = None
         self._worker: _SearchWorker | None = None
         self._close_when_done = False
+        #: 実行が終わった知らせ(`_done`)を受け取ったか
+        self._ended = False
         self._started = 0.0
         self._limit = 0.0
         self.setWindowTitle(tr("じっくり自動探索"))
@@ -342,6 +344,7 @@ class SearchDialog(QDialog):
         self.log.clear()
         self._worker = _SearchWorker(self.project, o)
         self._thread = QThread(self)
+        self._ended = False
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
         self._worker.progress.connect(self._on_progress)
@@ -437,6 +440,7 @@ class SearchDialog(QDialog):
             self.table.scrollToBottom()
 
     def _done(self, ok: bool, message: str, result: object) -> None:
+        self._ended = True
         self._timer.stop()
         self._set_running(False)
         if self._close_when_done:
@@ -466,9 +470,11 @@ class SearchDialog(QDialog):
         if self.apply is None or self.result is None or self.project is None or self.is_running():
             return
         # 複製を渡す(そのまま渡すと、このダイアログの作業用コピーがメインのプロジェクトそのものになる)
-        if self.apply(clone_project(self.project), self.result) is False:
+        adopted = clone_project(self.project)
+        if self.apply(adopted, self.result) is False:
             self.log.appendPlainText(tr("メインウィンドウには反映しませんでした(精密化の実行中)"))
             return
+        self.source_project = adopted  # もう一度実行したら、反映した結果から始める
         self.log.appendPlainText(tr("メインウィンドウに反映しました"))
         self.apply_btn.setEnabled(False)
 
@@ -502,6 +508,10 @@ class SearchDialog(QDialog):
                     self, self.windowTitle(), tr("自動探索の実行中です。中止して閉じますか?")
                 )
                 if ans != QMessageBox.StandardButton.Yes:
+                    return
+                if self._ended:
+                    # 確かめているあいだに終わった。終わりの知らせはもう来ないので、ここで閉じる
+                    self._finish_close()
                     return
                 self.cancel()
             self._close_when_done = True

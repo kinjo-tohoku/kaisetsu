@@ -143,6 +143,7 @@ T: dict[str, str] = {
     "重なった反射は強度の和だけを拘束する(G 拘束)": "Constrain only the summed intensity of overlapping reflections (G constraint)",
     "位置の差が FWHM の半分以内で連なる反射を群にし、群の強度和だけを拘束します。分配の仮定(モデルの強度比)を MEM に持ち込まないための選択肢": "Reflections chained within half an FWHM of each other are grouped, and only the summed intensity of each group is constrained. Keeps the partitioning assumption (the model's intensity ratios) out of MEM",
     "0 なら MEM のみ。1 以上で MEM ↔ パターンフィッティングを往復(MPF)": "0 = MEM only. 1 or more alternates MEM ↔ pattern fitting (MPF)",
+    "MPF では選べません。最初は Rietveld 分配、2 回目からは MEM の構造因子で、観測の強度を分け直します": "Not selectable for MPF: the observed intensities are partitioned by the Rietveld model in the first cycle and by the MEM structure factors from the second cycle on",
     "MPF のサイクル数": "MPF cycles",
     "MEM を実行": "Run MEM",
     "外側反復(MPF ならサイクル)の区切りで止めます": "Stops at the end of the current outer iteration (cycle for MPF)",

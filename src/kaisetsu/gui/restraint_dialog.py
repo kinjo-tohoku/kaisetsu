@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -114,8 +114,10 @@ class RestraintDialog(QDialog):
         for r in project.restraints:
             self._chosen.setdefault(r.phase, []).append(r)
         self._current: str | None = None
+        #: いまの候補を出したときの、距離の上限
+        self._limit = float(self.max_distance.value())
         self.phase.currentIndexChanged.connect(self._on_phase_changed)
-        self.max_distance.valueChanged.connect(self._refill)
+        self.max_distance.valueChanged.connect(self._on_limit_changed)
         self._on_phase_changed()
 
     # ------------------------------------------------------------------
@@ -134,27 +136,43 @@ class RestraintDialog(QDialog):
         return str(data) if data else None
 
     def _on_phase_changed(self) -> None:
-        # 前の相の選択を覚えてから、新しい相の候補を出す
+        # 前の相の選択を覚えてから、新しい相の候補を出す。数でない欄があると選択を覚えられないので、
+        # 知らせて元の相に留まる(以前は、その相の選択が何も言わずに全部消えた)
         if self._current is not None:
             try:
                 self._chosen[self._current] = self._read_tables(self._current)
-            except ValueError:
-                pass
+            except ValueError as exc:
+                with QSignalBlocker(self.phase):
+                    self.phase.setCurrentIndex(self.phase.findData(self._current))
+                QMessageBox.warning(self, self.windowTitle(), str(exc))
+                return
         self._current = self.current_phase()
-        self._refill(remember=False)
+        self._refill()
 
-    def _refill(self, *_args: object, remember: bool = True) -> None:
+    def _on_limit_changed(self) -> None:
+        """距離の上限を変えた: いまの選択を覚えてから、候補を出し直す。"""
+        name = self.current_phase()
+        if name is not None:
+            try:
+                self._chosen[name] = self._read_tables(name)
+            except ValueError as exc:
+                # 数でない欄がある。上限も元に戻し、下の行で知らせる(スピンボックスの矢印を押している
+                # 途中なので、別の窓は出さない)
+                with QSignalBlocker(self.max_distance):
+                    self.max_distance.setValue(self._limit)
+                self.note.setText(str(exc))
+                return
+        self._refill()
+
+    def _refill(self) -> None:
+        """いまの相の候補を表に出す(選択は `_chosen` から)。"""
+        self._limit = float(self.max_distance.value())
         name = self.current_phase()
         if name is None:
             self.note.setText(tr("構造から強度を計算している相がありません"))
             return
-        if remember:
-            try:
-                self._chosen[name] = self._read_tables(name)
-            except ValueError:
-                pass
         st = self.project.phases[name].structure
-        cutoff = float(self.max_distance.value())
+        cutoff = self._limit
         chosen = self._chosen.get(name, [])
         distances: list[tuple[tuple[AtomRef, ...], float, int]] = []
         for a, b, d, count in find_distances(st, cutoff):

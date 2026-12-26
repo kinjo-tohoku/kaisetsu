@@ -452,7 +452,8 @@ After a Rietveld refinement, Refine → "MEM density…".
 4. Export to CCP4 / XPLOR / VESTA grd to draw isosurfaces and sections in VESTA (export the CIF of the phase as
    well).
 5. With one or more MPF cycles, overlapping reflections are re-partitioned with the MEM |F| and pattern fitting
-   and MEM are alternated (it has converged when Rwp drops slightly below the Rietveld value).
+   and MEM are alternated (it has converged when Rwp drops slightly below the Rietveld value). MPF always starts
+   from the Rietveld partition, so the source of the observed |F| cannot be chosen.
 
 To try it, use PbSO4 (as in `examples/mem_pbso4.py`): the largest maximum, about 700 e/Å³, is at Pb, followed by
 S and O.
@@ -502,7 +503,8 @@ To try it, use `data/public/nac/PG3_22048.gsa` with `POWGEN_1066.instprm` and th
 
 Finish the refinement of the first data set, tick the parameters to refine, and open Data →
 "Sequential refinement…". Choose several files and click "Run": they are refined in turn, each starting
-from the previous result, and a table of Rwp, χ², notes and every parameter (with esd) appears. "Save as CSV"
+from the previous result, and a table of Rwp, χ², notes and every parameter (with esd) appears (the first data
+set always starts from the values in the main window). "Save as CSV"
 passes it to a spreadsheet. The note column of the table and the CSV records unconverged fits (stopped
 at the evaluation limit), re-scans of the lattice parameters, much worse fits than the previous data set (the next
 data set then starts from the previous values) and reasons for failures.
@@ -901,7 +903,8 @@ g0:<phase>:scale|delta1|delta2|sratio|spdiameter   PDF parameters of the phase
   Data → "Background…" (default 8 on loading, 12 in the wizard, 8–16 as a guide; with 13 public data sets, going
   from 8 to 16 terms improved 8 of them). The background is estimated automatically avoiding the peaks when data
   are loaded; ticking "Re-estimate the background from the observed pattern" after changing the number of terms
-  recreates the initial values as well. If the background starts to absorb the tails of the peaks where they are dense at high angles, reduce the
+  recreates the initial values as well. If you change only the kind (Chebyshev or fixed points) without ticking it,
+  the shape of the current background is kept. If the background starts to absorb the tails of the peaks where they are dense at high angles, reduce the
   number of terms.
 - **Broad bumps from a glass capillary or an amorphous component**: the standard recipe (and the wizard) looks for
   broad bumps in the residual after the peak widths and tries Gaussian humps in the background (the log gives the

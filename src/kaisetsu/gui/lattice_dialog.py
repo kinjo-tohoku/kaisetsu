@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from kaisetsu.gui.dialog_utils import available_height, fit_dialog_to_screen
+from kaisetsu.gui.dialog_utils import DATA_FILTER, available_height, fit_dialog_to_screen
 from kaisetsu.gui.dialogs import WAVELENGTH_MAX, WAVELENGTH_MIN
 from kaisetsu.gui.i18n import tr
 from kaisetsu.gui.paths import last_dir, remember_dir
@@ -54,21 +54,11 @@ from kaisetsu.refine.lattice import (
 from kaisetsu.refine.project import Project
 from kaisetsu.scattering.radiation import Radiation
 
-#: 回折データのファイルダイアログに出す拡張子
-DATA_PATTERNS = (
-    "*.xy *.xye *.chi *.dat *.txt *.csv *.asc *.ras *.rasx *.xrdml "
-    "*.gsa *.gsas *.fxye *.raw *.xra *.cwn *.cif"
-)
 #: 装置のプリセットの既定(PRESETS のキー)
 DEFAULT_PRESET = "放射光 X 線 (キャピラリ, Debye-Scherrer)"
 #: 解析中に閉じるとき、中止を頼んでから処理中の 1 件が終わるのを待つ時間 [ms]。これを過ぎたら
 #: 閉じずに待ち、終わったところで閉じる
 STOP_WAIT_MS = 5000
-
-
-def _data_filter() -> str:
-    """回折データのファイルダイアログのフィルタ(表示の言語で、開くときに作る)。"""
-    return tr("回折データ ({patterns});;すべて (*)", patterns=DATA_PATTERNS)
 
 
 def _cif_filter() -> str:
@@ -351,7 +341,7 @@ class LatticeDialog(QDialog):
 
     def add_files(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
-            self, tr("回折データ(複数選択)"), last_dir(), _data_filter()
+            self, tr("回折データ(複数選択)"), last_dir(), DATA_FILTER
         )
         for p in paths:
             self.files.addItem(p)

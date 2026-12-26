@@ -54,6 +54,9 @@ class MagneticFormDialog(QDialog):
             grid.addWidget(QLabel(f"<b>{text}</b>"), 0, col)
         self.combos: dict[str, QComboBox] = {}
         self.g_spins: dict[str, QDoubleSpinBox] = {}
+        #: サイト → (欄に入れた g、そのとき表示された値)。欄は小数 4 桁なので、4/3 のような値は丸まって
+        #: 見える。触っていない欄は、丸める前の値を返す(開いて OK を押しただけで変わらないように)
+        self._g_exact: dict[str, tuple[float, float]] = {}
         for row, site in enumerate(sites, start=1):
             grid.addWidget(QLabel(f"{site.label} ({site.species})"), row, 0)
             parsed = parse_ion(site.species)
@@ -72,14 +75,12 @@ class MagneticFormDialog(QDialog):
             spin.setDecimals(4)
             spin.setRange(0.01, 10.0)
             spin.setSingleStep(0.05)
-            spin.setValue(float(site.lande_g))
-            cb.currentIndexChanged.connect(
-                lambda _i, c=cb, s=spin: s.setValue(default_lande_g(str(c.currentData())))
-            )
             grid.addWidget(cb, row, 1)
             grid.addWidget(spin, row, 2)
             self.combos[site.label] = cb
             self.g_spins[site.label] = spin
+            self._show_g(site.label, float(site.lande_g))
+            cb.currentIndexChanged.connect(lambda _i, name=site.label: self._use_default_g(name))
         layout.addLayout(grid)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -88,9 +89,21 @@ class MagneticFormDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+    def _show_g(self, label: str, value: float) -> None:
+        spin = self.g_spins[label]
+        spin.setValue(value)
+        self._g_exact[label] = (value, spin.value())
+
+    def _use_default_g(self, label: str) -> None:
+        self._show_g(label, default_lande_g(str(self.combos[label].currentData())))
+
+    def _g_of(self, label: str) -> float:
+        exact, shown = self._g_exact[label]
+        value = float(self.g_spins[label].value())
+        return exact if value == shown else value
+
     def selection(self) -> dict[str, tuple[str, float]]:
         """サイトのラベル → (イオンの名前, g 因子)。係数の無い元素のサイトは含めない。"""
         return {
-            label: (str(cb.currentData()), float(self.g_spins[label].value()))
-            for label, cb in self.combos.items()
+            label: (str(cb.currentData()), self._g_of(label)) for label, cb in self.combos.items()
         }

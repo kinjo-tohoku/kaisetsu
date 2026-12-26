@@ -358,6 +358,8 @@ class InstrumentDialog(QDialog):
         self.rough_a.setValue(smp.roughness_a)
         self.rough_b.setValue(smp.roughness_b)
         self.mu_r.setValue(smp.mu_r)
+        if smp.roughness_b != 1.0:
+            self.show_advanced.setChecked(True)  # 効いている値を、隠れた欄に入れたままにしない
 
     def apply_instrument(self, inst: CWInstrument) -> None:
         """CWInstrument の値をウィジェットに反映する(プリセットは触らない)。"""

@@ -1652,6 +1652,7 @@ class MainWindow(QMainWindow):
         kind = str(st["kind"])
         n_terms = int(st["n_terms"])
         estimate = bool(st["estimate"])
+        same_kind = kind == getattr(h.background, "kind", "chebyshev")
         self.project.reset_background(self.current_hist, n_terms, estimate, kind=kind)
         n_humps = int(st["n_humps"])
         old = len(h.humps)
@@ -1671,7 +1672,10 @@ class MainWindow(QMainWindow):
                 height = max(float(h.data.y[i] - h.background(h.data.x[i])), 0.0) * 0.5
                 self.project.add_hump(self.current_hist, c, fwhm, height)
         label = tr("固定点補間") if kind == "points" else "Chebyshev"
-        how = tr("観測から推定し直し") if estimate else tr("係数は引き継ぎ")
+        if estimate:
+            how = tr("観測から推定し直し")
+        else:
+            how = tr("係数は引き継ぎ") if same_kind else tr("いまの背景の形を引き継ぎ")
         # 項数は実際にできた数を出す(固定点補間は 2 点以上になる。以前は頼んだ数を出していて、
         # 1 を選ぶと「1 項」と出て表には 2 本あった。レビュー 2026-12-16 GB-15)
         text = tr(

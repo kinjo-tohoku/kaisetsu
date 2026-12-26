@@ -140,7 +140,8 @@ class StabilityDialog(QDialog):
     """結果の確かさの点検を走らせて、まとめと表を見る。
 
     Args:
-        project: メインのプロジェクト(実行のたびにコピーして使う。書き換えない)
+        project: メインのプロジェクト(実行のたびにコピーして使う。書き換えない)。より良い解を反映した
+            あとは、反映したものに替える
         apply: 今より良い解が見つかったときに「より良い解をメインに反映」で呼ぶ関数。None なら
             そのボタンは出さない
     """
@@ -412,9 +413,11 @@ class StabilityDialog(QDialog):
             return
         if self.is_running():
             return
-        if self.apply(clone_project(self.result.better)) is False:
+        adopted = clone_project(self.result.better)
+        if self.apply(adopted) is False:
             self._set_status(tr("メインウィンドウには反映しませんでした(精密化の実行中)"))
             return
+        self.source_project = adopted  # もう一度実行したら、反映した解を調べる
         self._set_status(tr("メインウィンドウに反映しました"))
         self.apply_btn.setEnabled(False)
 
