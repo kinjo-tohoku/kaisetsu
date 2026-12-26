@@ -784,6 +784,7 @@ class Recipe:
         rwp1 = float("inf")
         #: Kα2 なしの、幅の式が負にならない解の Rwp(採るかどうかはこれで決める)
         rwp_valid = float("inf")
+        failure: Exception | None = None
         released: list[str] = []
         try:
             for h in targets:
@@ -856,8 +857,7 @@ class Recipe:
                     fixed_rwp = self._guard_fixed_rwp if self._guard_declined else None
                     rwp_valid = float("inf") if fixed_rwp is None else fixed_rwp
             except (PatternSizeError, ValueError, np.linalg.LinAlgError) as exc:
-                res = None
-                self._log(project, step, tr("Kα2 なしの試行でエラー({error})", error=exc))
+                res, failure = None, exc
         except BaseException:
             # 中止など。Kα2 を外したままにしない
             state.restore(project)
@@ -886,7 +886,10 @@ class Recipe:
         # 採らなかった試行の中で番人が固定をやめていても、元のモデルには持ち越さない(持ち越すと、
         # このあとの途中の段階で幅の点検が飛ばされる)
         self._guard_declined = guard_declined
-        if res is None or rwp_valid == rwp1:
+        if failure is not None:
+            # 比べる Rwp が無いので、エラーになったことだけを伝える
+            text = tr("Kα2 なしの試行でエラー({error})。Kα2 ありのまま進めます", error=failure)
+        elif rwp_valid == rwp1:
             text = tr(
                 "Kα2 なしでは良くなりません(Rwp {before:.2f}% → {after:.2f}%)。"
                 "Kα2 ありのまま進めます",
@@ -1647,7 +1650,8 @@ class Recipe:
 
         足したハンプの幅には下限(代表のピーク幅の HUMP_MIN_WIDTH_FACTOR 倍)を付ける。下限まで
         縮んだハンプは、非晶質のこぶではなく Bragg ピークの合わなさ(プロファイル、強度)を
-        吸おうとしているので外してやり直す。下限が無いと、ピークの上に幅 0.1° のハンプが乗って
+        吸おうとしているので外して、残りの候補でやり直す(残りが無くなるか、縮むものが無くなる
+        まで)。下限が無いと、ピークの上に幅 0.1° のハンプが乗って
         Rwp だけ良くなり、次の段階でスケールや U_iso を壊す(Kα1 だけの合成 Ni を Kα1 + Kα2 の
         モデルで合わせた例: 中心 44.49°、幅 0.12°、高さ 19000 の「ハンプ」と U_iso = −0.006。
         レビュー 2026-12-12 GM)。
@@ -1674,12 +1678,13 @@ class Recipe:
         if not cands:
             self._log(project, step, tr("残差に広いこぶは無いので飛ばします"))
             return None
-        all_notes = [c[5] for c in cands]
         res: FitResult | None = None
         rwp1 = float("inf")
+        failure: Exception | None = None
         narrow: list[str] = []
         try:
-            for _attempt in range(2):
+            # やり直すたびに候補が 1 つ以上減るので、候補の数より多くは回らない
+            while cands:
                 fwhm_names: list[tuple[str, float]] = []
                 for i, center, fwhm, height, lower, _note in cands:
                     project.add_hump(i, center, max(fwhm, lower), height)
@@ -1692,8 +1697,6 @@ class Recipe:
                     q.name for q in project.params.select("h*:hump*:*", "h*:bkg:*", "h*:*:scale")
                 ]
                 project.vary(*names)
-                res = None
-                rwp1 = float("inf")
                 try:
                     res = project.refine(
                         max_cycles=step.max_cycles,
@@ -1702,9 +1705,7 @@ class Recipe:
                     )
                     rwp1 = project.rfactors()["total"].rwp
                 except (PatternSizeError, ValueError, np.linalg.LinAlgError) as exc:
-                    self._log(
-                        project, step, tr("こぶをハンプにする試行でエラー({error})", error=exc)
-                    )
+                    res, failure = None, exc
                     break
                 stuck = [
                     k
@@ -1719,9 +1720,6 @@ class Recipe:
                 cands = [c for k, c in enumerate(cands) if k not in stuck]
                 state.restore(project)
                 res = None
-                rwp1 = float("inf")
-                if not cands:
-                    break
         except BaseException:
             # 中止など。試しに足したハンプを残さない
             state.restore(project)
@@ -1738,7 +1736,7 @@ class Recipe:
                     factor=HUMP_MIN_WIDTH_FACTOR,
                 ),
             )
-        if res is not None and cands and rwp0 - rwp1 >= HUMP_GAIN:
+        if res is not None and rwp0 - rwp1 >= HUMP_GAIN:
             self._log(
                 project,
                 step,
@@ -1755,7 +1753,16 @@ class Recipe:
             self._hump_adopted = True
             return res
         state.restore(project)
-        if cands:
+        if failure is not None:
+            self._log(
+                project,
+                step,
+                tr(
+                    "こぶをハンプにする試行でエラー({error})。ハンプ無しのまま進めます",
+                    error=failure,
+                ),
+            )
+        elif cands:
             self._log(
                 project,
                 step,
@@ -1766,12 +1773,6 @@ class Recipe:
                     before=100 * rwp0,
                     after=100 * rwp1,
                 ),
-            )
-        elif not narrow:
-            self._log(
-                project,
-                step,
-                tr("残差のこぶ({humps})は試せませんでした", humps=sep.join(all_notes)),
             )
         return None
 
