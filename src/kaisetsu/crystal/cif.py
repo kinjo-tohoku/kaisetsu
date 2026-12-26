@@ -916,13 +916,14 @@ def _known_element(species: str) -> bool:
 
 
 def _element_from_label(label: str) -> str:
-    """ラベルの先頭の元素記号('OAl' → 'O'、'Si12' → 'Si')。読めなければ空文字。"""
+    """ラベルの先頭の元素記号('OAl' → 'O'、'Si12' と 'SI12' → 'Si')。読めなければ空文字。"""
     m = re.match(r"[A-Za-z]+", label.strip())
     if m is None:
         return ""
     word = m.group(0)
     two = word[:2].capitalize()
-    if len(word) >= 2 and word[1].islower() and _known_element(two):
+    # 全部大文字の 2 文字(SI1、CA1)は 2 文字の元素とみなす(元素記号の列が無いときの gemmi と同じ)
+    if len(word) >= 2 and (word[1].islower() or len(word) == 2) and _known_element(two):
         return two
     if _known_element(word[0].upper()):
         return word[0].upper()
@@ -2079,10 +2080,11 @@ def write_structure(structure: Structure, path: str | Path) -> None:
         return
     lat = structure.lattice
     sg = structure.spacegroup
+    # 引用符や空白を含む名前(相、サイト)も正しい CIF になるように gemmi で引用する(CR-10)
+    q = gemmi.cif.quote
     lines = [
         f"data_{_safe_name(structure.name).strip('_') or 'phase'}",
-        # 引用符や空白を含む名前も正しい CIF になるように gemmi で引用する(CR-10)
-        f"_pd_phase_name {gemmi.cif.quote(structure.name or 'phase')}",
+        f"_pd_phase_name {q(structure.name or 'phase')}",
         f"_cell_length_a {lat.a:.6f}",
         f"_cell_length_b {lat.b:.6f}",
         f"_cell_length_c {lat.c:.6f}",
@@ -2116,7 +2118,7 @@ def write_structure(structure: Structure, path: str | Path) -> None:
         adp = "Uani" if s.is_anisotropic else "Uiso"
         u = _u_equiv(s, structure.lattice) if s.is_anisotropic else s.u_iso
         lines.append(
-            f"{s.label} {s.species} {x:.6f} {y:.6f} {z:.6f} {s.occupancy:.4f} {adp} {u:.5f} {m}"
+            f"{q(s.label)} {s.species} {x:.6f} {y:.6f} {z:.6f} {s.occupancy:.4f} {adp} {u:.5f} {m}"
         )
     aniso_sites = [s for s in structure.sites if s.is_anisotropic]
     if aniso_sites:
@@ -2132,7 +2134,7 @@ def write_structure(structure: Structure, path: str | Path) -> None:
         ]
         for s in aniso_sites:
             assert s.u_aniso is not None
-            lines.append(s.label + " " + " ".join(f"{v:.5f}" for v in s.u_aniso))
+            lines.append(q(s.label) + " " + " ".join(f"{v:.5f}" for v in s.u_aniso))
     Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -2182,7 +2184,7 @@ def _write_magnetic_structure(structure: Structure, path: str | Path) -> None:
         adp = "Uani" if s.is_anisotropic else "Uiso"
         u = _u_equiv(s, lat) if s.is_anisotropic else s.u_iso
         lines.append(
-            f"{s.label} {s.species} {x:.6f} {y:.6f} {z:.6f} {s.occupancy:.4f} {adp} {u:.5f}"
+            f"{q(s.label)} {s.species} {x:.6f} {y:.6f} {z:.6f} {s.occupancy:.4f} {adp} {u:.5f}"
         )
     aniso_sites = [s for s in structure.sites if s.is_anisotropic]
     if aniso_sites:
@@ -2190,7 +2192,7 @@ def _write_magnetic_structure(structure: Structure, path: str | Path) -> None:
         lines += [f"_atom_site_aniso_U_{ij}" for ij in ("11", "22", "33", "12", "13", "23")]
         for s in aniso_sites:
             assert s.u_aniso is not None
-            lines.append(s.label + " " + " ".join(f"{v:.5f}" for v in s.u_aniso))
+            lines.append(q(s.label) + " " + " ".join(f"{v:.5f}" for v in s.u_aniso))
     magnetic = [s for s in structure.sites if s.moment is not None]
     if magnetic:
         lines += [
@@ -2202,7 +2204,7 @@ def _write_magnetic_structure(structure: Structure, path: str | Path) -> None:
         ]
         for s in magnetic:
             assert s.moment is not None
-            lines.append(s.label + " " + " ".join(f"{v:.5f}" for v in s.moment))
+            lines.append(q(s.label) + " " + " ".join(f"{v:.5f}" for v in s.moment))
     Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -2275,7 +2277,7 @@ def _write_modulated_structure(structure: Structure, path: str | Path) -> None:
         adp = "Uani" if s.is_anisotropic else "Uiso"
         u = _u_equiv(s, lat) if s.is_anisotropic else s.u_iso
         lines.append(
-            f"{s.label} {s.species} {x:.6f} {y:.6f} {z:.6f} {s.occupancy:.4f} {adp} {u:.5f}"
+            f"{quote(s.label)} {s.species} {x:.6f} {y:.6f} {z:.6f} {s.occupancy:.4f} {adp} {u:.5f}"
         )
     aniso_sites = [s for s in structure.sites if s.is_anisotropic]
     if aniso_sites:
@@ -2283,7 +2285,7 @@ def _write_modulated_structure(structure: Structure, path: str | Path) -> None:
         lines += [f"_atom_site_aniso_U_{ij}" for ij in ("11", "22", "33", "12", "13", "23")]
         for s in aniso_sites:
             assert s.u_aniso is not None
-            lines.append(s.label + " " + " ".join(f"{v:.5f}" for v in s.u_aniso))
+            lines.append(quote(s.label) + " " + " ".join(f"{v:.5f}" for v in s.u_aniso))
     n_harmonics = n_harmonics_of(structure)
     if n_harmonics:
         lines += [
@@ -2308,7 +2310,7 @@ def _write_modulated_structure(structure: Structure, path: str | Path) -> None:
         for n, (c_row, s_row) in enumerate(zip(cos, sin, strict=True), start=1):
             for k, axis in enumerate("xyz"):
                 rows.append(
-                    f"{start + len(rows)} {label} {axis} {n} "
+                    f"{start + len(rows)} {quote(label)} {axis} {n} "
                     f"{c_row[k]:.{digits}f} {s_row[k]:.{digits}f}"
                 )
         return rows
@@ -2335,7 +2337,7 @@ def _write_modulated_structure(structure: Structure, path: str | Path) -> None:
         ]
         for s in moments:
             assert s.moment is not None
-            lines.append(s.label + " " + " ".join(f"{v:.5f}" for v in s.moment))
+            lines.append(quote(s.label) + " " + " ".join(f"{v:.5f}" for v in s.moment))
     waves: list[str] = []
     for s in structure.sites:
         waves += wave_rows(s.moment_cos, s.moment_sin, s.label, len(waves) + 1, 5)

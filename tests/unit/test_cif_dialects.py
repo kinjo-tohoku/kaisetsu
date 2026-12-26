@@ -42,7 +42,17 @@ def _read(tmp_path: Path, text: str) -> tuple[list[tuple[str, str]], str, list[s
 
 @pytest.mark.parametrize(
     ("label", "symbol", "element"),
-    [("OAl", "Unknown", "O"), ("O1W", "Wat", "O"), ("Si12", "Dummy", "Si")],
+    [
+        ("OAl", "Unknown", "O"),
+        ("O1W", "Wat", "O"),
+        ("Si12", "Dummy", "Si"),
+        # 全部大文字の 2 文字は 2 文字の元素(元素記号の列が無いときの gemmi の読み方と同じ)。
+        # 以前は先頭の 1 文字で決めていて、SI1 が S、CA1 が C になった
+        ("SI1", "Unknown", "Si"),
+        ("CA1", "Unknown", "Ca"),
+        ("OW1", "Unknown", "O"),
+        ("HA", "Unknown", "H"),
+    ],
 )
 def test_type_symbol_that_is_a_word_uses_the_label(
     label: str, symbol: str, element: str, tmp_path: Path
