@@ -69,6 +69,8 @@ class _FilePage(QWizardPage):
         self.info.setWordWrap(True)
         layout.addWidget(self.info)
         layout.addStretch(1)
+        #: 調べて読めなかったファイルのパス(選び直すまで「次へ」を押せなくする)
+        self._unreadable = ""
         self.registerField(title + "*", self.edit)
 
     def _browse(self) -> None:
@@ -87,7 +89,9 @@ class _FilePage(QWizardPage):
         return path
 
     def isComplete(self) -> bool:
-        return bool(self.edit.text())
+        # 「読み込めません」と出したファイルのままでは先へ進ませない(以前は「次へ」も「完了」も
+        # 押せて、完了のあとで初めてエラーになった。レビュー 2026-12-16 GB-6)
+        return bool(self.edit.text()) and self.edit.text() != self._unreadable
 
 
 class DataPage(_FilePage):
@@ -106,6 +110,7 @@ class DataPage(_FilePage):
 
     def describe(self, path: str) -> str:
         self._meta_path, self._metadata = path, {}
+        self._unreadable = path  # 読めたと分かるまで
         try:
             d = read_powder_data(path)
         except Exception as exc:
@@ -113,6 +118,7 @@ class DataPage(_FilePage):
         few = too_few_points_message(d, Path(path).name)
         if few:
             return tr("読み込めません: {error}", error=few)
+        self._unreadable = ""
         self._metadata = dict(d.metadata)
         if d.metadata.get("xunit") == "tof_us":
             from kaisetsu.io.readers import bank_count
@@ -172,8 +178,6 @@ class PhasePage(_FilePage):
             "CIF (*.cif *.mcif);;" + tr("すべて") + " (*)",
             parent,
         )
-        #: 調べて読めなかった CIF のパス(選び直すまで「次へ」を押せなくする)
-        self._unreadable = ""
 
     def describe(self, path: str) -> str:
         notes: list[str] = []
@@ -193,11 +197,6 @@ class PhasePage(_FilePage):
         for note in notes:
             text += "\n" + tr("注意: {note}", note=note)
         return text
-
-    def isComplete(self) -> bool:
-        # 「読み込めません」と出した CIF のままでは先へ進ませない(以前は「次へ」も「完了」も
-        # 押せて、完了のあとで初めてエラーになった。レビュー 2026-12-16 GB-6)
-        return super().isComplete() and self.edit.text() != self._unreadable
 
 
 class InstrumentPage(QWizardPage):

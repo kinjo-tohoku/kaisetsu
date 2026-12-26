@@ -120,6 +120,35 @@ def test_wizard_blocks_next_while_the_chosen_cif_is_unreadable(
     assert "P n m a" in page.info.text() and page.isComplete()
 
 
+def test_wizard_blocks_next_while_the_chosen_data_is_unreadable(
+    qtbot, data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    """「読み込めません」と出た測定データのままでは「次へ」を押せない。選び直せば進める。
+
+    以前は CIF のページだけが止め、データのページは進めて、「完了」のあとで初めてエラーになった。
+    """
+    win = MainWindow()
+    qtbot.addWidget(win)
+    wiz = StartWizard(win)
+    qtbot.addWidget(wiz)
+    page = wiz.page_data
+    assert not page.isComplete()  # まだ選んでいない
+    broken = tmp_path / "broken.xy"
+    broken.write_text("これは測定データではありません\n", encoding="utf-8")
+    short = tmp_path / "short.xy"
+    short.write_text("10.0 100\n10.1 120\n", encoding="utf-8")
+    good = str(data_dir / "pbso4" / "PBSO4.XRA")
+    picks = [str(broken), str(short), good]
+    monkeypatch.setattr(
+        wizard_mod.QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: (picks.pop(0), ""))
+    )
+    for _ in range(2):  # 読めないファイル、点が少なすぎるファイル
+        page._browse()
+        assert "読み込めません" in page.info.text() and not page.isComplete()
+    page._browse()
+    assert "2θ" in page.info.text() and page.isComplete()
+
+
 # ---------------------------------------------------------------- GB-2
 def test_lattice_dialog_wavelength_range_matches_instrument_dialog(qtbot) -> None:  # type: ignore[no-untyped-def]
     """GB-2: 0.1 Å より短い放射光・10 Å より長い中性子のヘッダの波長が丸められない。"""
