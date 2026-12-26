@@ -10,7 +10,9 @@ import pytest
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QColor
 
+from kaisetsu.crystal import AtomSite, Lattice, SpaceGroup, Structure
 from kaisetsu.gui.main_window import MainWindow
 from kaisetsu.gui.mem_dialog import DensityView, MEMDialog
 from kaisetsu.gui.pdf_dialogs import PDFDataDialog, PDFRecipeDialog, TransformDialog
@@ -116,6 +118,34 @@ def test_transform_dialog_settings_and_run(qtbot, tmp_path: Path) -> None:
     data = dlg.pdf_data()
     assert data is not None and data.r[-1] == pytest.approx(15.0)
     assert data.metadata["qmax"] == 24.0
+
+
+def test_structure_view_sphere_size_does_not_depend_on_rotation(qtbot) -> None:
+    """構造の図の球の大きさは、どの向きに回しても同じ。
+
+    以前は 1 Å の画素数を「x 方向の 1 Å を回した長さ」で測っていて、横に回すと球と結合が縮み、
+    90° でほとんど消えた。
+    """
+    st = Structure(
+        Lattice.cubic(4.0), SpaceGroup.from_symbol("P 1"), [AtomSite("Fe1", "Fe", (0.5, 0.5, 0.5))]
+    )
+    view = StructureView()
+    qtbot.addWidget(view)
+    view.resize(400, 400)
+    view.set_structure(st)
+    color = QColor("#e06633").rgb()  # 原子が 1 個だけなので、奥行きの陰は付かない
+
+    def area(theta: float, phi: float) -> int:
+        view._theta, view._phi = theta, phi
+        img = view.grab().toImage()
+        return sum(
+            img.pixel(x, y) == color for x in range(img.width()) for y in range(img.height())
+        )
+
+    front = area(0.0, 0.0)
+    assert front > 500
+    for theta, phi in [(0.35, -0.6), (0.0, 1.0), (0.0, np.pi / 2), (np.pi / 2, 0.0), (1.0, 2.5)]:
+        assert area(theta, phi) == pytest.approx(front, rel=0.03)
 
 
 def test_structure_view_and_history(qtbot, data_dir: Path) -> None:

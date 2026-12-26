@@ -132,22 +132,25 @@ class StructureView(QWidget):
         self._theta, self._phi, self._zoom = 0.35, -0.6, 1.0
         self.update()
 
+    def _cell_center(self) -> np.ndarray:
+        """単位胞の中心(直交座標 [Å])。回転の中心にする。"""
+        return np.asarray(
+            np.mean([e[0] for e in self._cell_edges] + [e[1] for e in self._cell_edges], axis=0)
+        )
+
+    def _pixels_per_angstrom(self) -> float:
+        """1 Å が画面の何画素か。正射影なので、向き(回転)によらない。"""
+        starts = np.array([e[0] for e in self._cell_edges])
+        extent = max(float(np.max(np.linalg.norm(starts - self._cell_center(), axis=1))), 1.0)
+        return 0.42 * min(self.width(), self.height()) / extent * self._zoom
+
     def _project(self, pts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """回転して画面座標 (N, 2) と奥行き (N,) を返す。"""
         if self._structure is None or len(self._cell_edges) == 0:
             return np.zeros((0, 2)), np.zeros(0)
         rot = _rotation(self._theta, self._phi)
-        center = np.mean(
-            [e[0] for e in self._cell_edges] + [e[1] for e in self._cell_edges], axis=0
-        )
-        r = (pts - center) @ rot.T
-        extent = max(
-            float(
-                np.max(np.linalg.norm(np.array([e[0] for e in self._cell_edges]) - center, axis=1))
-            ),
-            1.0,
-        )
-        scale = 0.42 * min(self.width(), self.height()) / extent * self._zoom
+        r = (pts - self._cell_center()) @ rot.T
+        scale = self._pixels_per_angstrom()
         xy = r[:, :2] * np.array([1.0, -1.0]) * scale + np.array(
             [self.width() / 2, self.height() / 2]
         )
@@ -171,8 +174,8 @@ class StructureView(QWidget):
             xy, _ = self._project(np.array([a, b]))
             painter.drawLine(QPointF(*xy[0]), QPointF(*xy[1]))
         xy, depth = self._project(self._atoms)
-        scale = self._project(np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]))[0]
-        px_per_a = float(np.linalg.norm(scale[1] - scale[0]))
+        # 球と結合の太さに使う。x 方向の 1 Å を回した長さで測ると、横に回すほど縮む
+        px_per_a = self._pixels_per_angstrom()
         # 結合(奥から)
         if self.show_bonds:
             painter.setPen(QPen(QColor("#777"), max(1.0, 0.12 * px_per_a)))
