@@ -119,7 +119,10 @@ class SymOp:
         return bool(np.array_equal(self.rot, other.rot) and np.all(np.abs(dt) < 1e-9))
 
     def __hash__(self) -> int:
-        return hash((self.rot.tobytes(), tuple(np.round(self.trans % 1.0, 6))))
+        # 並進は入れない。等しいかどうかは差が 1e-9 未満かで決めるので、値を丸めて使うと、丸めの
+        # 境目や 0 と 1 をまたぐ所で、等しい操作のハッシュが食い違う。同じ回転の操作は格子中心化の
+        # 分(4 つまで)しか無いので、集合や辞書の速さには響かない
+        return hash(self.rot.tobytes())
 
     @classmethod
     def from_gemmi(cls, op: gemmi.Op) -> SymOp:

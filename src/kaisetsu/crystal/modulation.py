@@ -193,11 +193,13 @@ class Modulation:
         return np.asarray(np.mean(eps[:, None, None] * rots, axis=0).T, dtype=np.float64)
 
 
-_TERM = re.compile(r"([+-]?)(\d+(?:/\d+)?|\d*\.\d+)?\*?(x[1-4])?")
+#: 1 つの項: 符号、数、変数。数は分数、小数、整数の順に試す(整数を先に試すと、0.25 が「0」と
+#: 「.25」に分かれて、2 つ目に符号が付かない)
+_TERM = re.compile(r"([+-]?)(\d+/\d+|\d*\.\d+|\d+)?\*?(x[1-4])?")
 
 
 def _parse_linear(text: str) -> tuple[list[int], Fraction]:
-    """'x1+1/2'、'-x4'、'x3-1/4' を (x1〜x4 の係数, 定数) にする。"""
+    """'x1+1/2'、'-x4'、'x3-1/4'、'x1-0.25' を (x1〜x4 の係数, 定数) にする。"""
     coeff = [0, 0, 0, 0]
     const = Fraction(0)
     body = text.replace(" ", "").lower()
@@ -208,6 +210,8 @@ def _parse_linear(text: str) -> tuple[list[int], Fraction]:
         m = _TERM.match(body, pos)
         if m is None or m.end() == pos:
             raise ValueError(text)
+        if pos > 0 and not m.group(1):
+            raise ValueError(text)  # 2 つ目からの項には符号が要る('x1x2' は読み違い)
         sign = -1 if m.group(1) == "-" else 1
         number, var = m.group(2), m.group(3)
         if number is None and var is None:

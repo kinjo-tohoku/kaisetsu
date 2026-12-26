@@ -80,13 +80,27 @@ def test_parse_superspace_operation() -> None:
     assert (op.epsilon, op.tau, op.time_reversal, op.mixing) == (-1, 0.5, 1, (0, 0, 0))
     magnetic = parse_superspace_operation("x1,x2,x3,x4+1/2,-1")
     assert (magnetic.epsilon, magnetic.tau, magnetic.time_reversal) == (1, 0.5, -1)
+    # 小数の並進も、符号まで分数と同じに読む(以前は -0.25 を「-0」と「.25」に分けて +0.25 と読んだ)
+    for text in ("x1-0.25,x2,x3,-0.25+x4", "x1-1/4,x2,x3,x4-1/4", "x1-.25,x2,x3,x4 - .25"):
+        shifted = parse_superspace_operation(text)
+        np.testing.assert_allclose(shifted.op.trans, [0.75, 0.0, 0.0])
+        assert shifted.tau == 0.75
     # q に有理数の成分がある設定: x4 の式に x1〜x3 が整数の係数で混ざる
     mixed = parse_superspace_operation("-x1,-x2,x3,-x1+x4")
     assert (mixed.epsilon, mixed.mixing) == (1, (-1, 0, 0))
 
 
 @pytest.mark.parametrize(
-    "text", ["x1,x2,x3", "x1,x2,x3,2x4", "x1,x2,x3+x4,x4", "x1,x2,x3,x4,2", "x1,x2,,x4"]
+    "text",
+    [
+        "x1,x2,x3",
+        "x1,x2,x3,2x4",
+        "x1,x2,x3+x4,x4",
+        "x1,x2,x3,x4,2",
+        "x1,x2,,x4",
+        "x1x2,x2,x3,x4",  # 項のあいだに符号が無い
+        "x1,x2,x3,x4 1/2",
+    ],
 )
 def test_parse_superspace_operation_rejects_bad_text(text: str) -> None:
     with pytest.raises(ValueError):

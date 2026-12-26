@@ -44,6 +44,25 @@ def test_symop_roundtrip() -> None:
     assert np.allclose(op.apply(x), [0.4, 0.2, 0.8])
 
 
+def test_equal_operations_have_the_same_hash() -> None:
+    """等しい操作は、集合や辞書でも 1 つに数える。
+
+    以前は並進を小数 6 桁に丸めて使っていたので、丸め誤差でごくわずかに負になった並進(1 を法とすると
+    1.0)と 0 とで、等しいのにハッシュが違った。
+    """
+    rot = np.eye(3, dtype=np.int64)
+    base = SymOp(rot, np.zeros(3))
+    for shift in (-1e-17, 1e-12, 1.0 - 1e-12, -1.0, 2.0):
+        other = SymOp(rot, np.array([shift, 0.0, 0.0]))
+        assert other == base and hash(other) == hash(base)
+        assert len({base, other}) == 1
+    third = SymOp(rot, np.array([0.3333335 - 1e-10, 0.0, 0.0]))
+    assert third == SymOp(rot, np.array([0.3333335 + 1e-10, 0.0, 0.0]))
+    assert hash(third) == hash(SymOp(rot, np.array([0.3333335 + 1e-10, 0.0, 0.0])))
+    fcc = SpaceGroup.from_symbol("F m -3 m").operations
+    assert len(set(fcc)) == len(fcc) == 192
+
+
 def test_from_symops_matches_table() -> None:
     sg = SpaceGroup.from_symbol("Pnma")
     rebuilt = SpaceGroup.from_symops([op.triplet for op in sg.operations])
