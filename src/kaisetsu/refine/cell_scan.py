@@ -5,7 +5,7 @@
 標準手順の「格子定数とピーク位置」の段階は a を逆方向に動かし(Rwp 71% のまま)、あとの
 「ピーク幅 W」の段階で幅が広がった拍子にたまたま戻っていた。±3% では a = 7.1 Å や 2.1 Å に
 発散する。相見(電気化学 94, 264 (2026))の AutoRietveld は初期値を大量に振って 1 回ずつ
-精密化し最良を採る。ここでは格子定数を等方的に ±span の範囲で振り、スケール因子だけを
+精密化し最良を採る。ここでは格子定数を等方的に ±span の範囲で振り、相ごとのスケール因子だけを
 解析的に最適化した Rwp が最小の点から始める(1 点 = パターン計算 1 回。合成 LaB6 1 万点で
 81 点 0.4 秒)。刻みは高角端のピーク幅(Δd/d)の 0.4 倍で、どの刻みでも谷を踏むようにする。
 格子定数が独立に 2 つ以上ある系(正方・六方・斜方…)では、等方のあとで各軸を ±span/2 で
@@ -16,7 +16,13 @@
 ±span の断面に谷(端でない最小で、断面の中央値より CELL_SCAN_VALLEY_DEPTH 以上低い)が無ければ、
 初期値が span より外れているとみて ±CELL_SCAN_WIDE_SPAN に広げる(文献と組成が違う、相転移で
 1% を超えて跳んだ、など)。相が 2 つ以上あるときは、広げた範囲でも谷が無ければ(平ら、または端の
-浅い最小だけ)初期値のままにする(散乱の弱い相では、主相の残差に重なっただけの最小が出る)。
+浅い最小だけ)等方には動かさない(散乱の弱い相では、主相の残差に重なっただけの最小が出る)。
+各軸の走査は、そのときも行う(軸ごとに逆向きにずれた相は、等方の断面には谷が出ない)。
+
+スケール因子は相ごとに合わせる。走査が走る時点では相の比が分からない。全部の相に共通の 1 つの
+スケールで測ると、少ない相も主な相と同じくらいの強さで計算に入り、その相のピークが主な相の
+強いピークに重なる格子定数で Rwp が最小になる(PbSO4 に ZnO が 1%(ピーク高さ)混じった合成で、
+正しい初期値の ZnO が −2.7% 動いた)。docs/validation/cell_scan.md 8 節。
 谷の有無で決めるのは、走査が背景を合わせる前に走るので Rwp の大きさが
 当てにならないため(実データでの確認 2026-12-13、docs/validation/cell_scan.md 6 節)。
 広げたときは各軸の走査も広げた範囲の半分(±1.5%)で振る。
@@ -33,6 +39,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from scipy.optimize import nnls
 
 from kaisetsu.i18n import tr
 from kaisetsu.pattern.instrument import CWInstrument
@@ -147,9 +154,10 @@ def scan_step(project: Project, span: float = CELL_SCAN_SPAN) -> tuple[float, in
 
 @dataclass
 class _Frozen:
-    """走査中に動かない寄与(走査する相以外の Bragg 強度の和と背景、ヒストグラムごと)。"""
+    """走査中に動かない寄与(走査する相以外の相ごとの Bragg 強度と背景、ヒストグラムごと)。"""
 
     phase: str
+    #: 相ごとの寄与を並べたもの(相の数, 点の数)。スケールを相ごとに合わせるので、足し合わせない
     rest: dict[int, np.ndarray]
     background: dict[int, np.ndarray]
 
@@ -174,24 +182,44 @@ def _freeze_others(project: Project, phase: str) -> _Frozen | None:
         if any(project.phases[n].pawley for n in h.contributions):
             return None
         res = project.calculate(i)
-        # 他の相の寄与を直接足す(y_bragg = y_calc − 背景 から走査する相を引くと、背景が大きく
-        # Bragg 強度が小さいときに桁落ちする。Gemini のレビュー 2026-12-13)
         others = [
             np.asarray(res.y_phases[j], dtype=np.float64)
             for j, name in enumerate(h.contributions)
             if name != phase
         ]
-        rest[i] = np.sum(others, axis=0) if others else np.zeros(len(h.data.x))
+        rest[i] = np.array(others).reshape(len(others), len(h.data.x))
         background[i] = np.asarray(res.y_background, dtype=np.float64)
     return _Frozen(phase, rest, background)
 
 
-def analytic_rwp(project: Project, frozen: _Frozen | None = None) -> float:
-    """各ヒストグラムのスケール因子だけを解析的に最適化した Rwp(全ヒストグラム合計)。
+def _best_scales(columns: np.ndarray, target: np.ndarray, weight: np.ndarray) -> np.ndarray:
+    """Σ w (target − Σ_j s_j columns[j])² を最小にする、0 以上の s_j(非負の線形最小二乗)。
 
-    背景と相の相対スケールは今の値のまま。Bragg 強度全体に掛ける 1 つの係数 s を
-    s = Σw(y_obs − bkg)·y_B / Σw·y_B² で決める(負なら 0)。frozen があれば、その相だけを
-    計算し直し、他の相と背景は frozen の値を使う(結果は全相を計算したときと同じ)。
+    強度の無い相(範囲に反射が無いなど)は 0。ピークが全部重なる相どうしは比が決まらないので、
+    正規方程式の対角をごくわずかに(1e-10)増やして、1 通りの答えにする。
+
+    出典: C. L. Lawson, R. J. Hanson, Solving Least Squares Problems (1974), 23 章(NNLS)
+    """
+    root = np.sqrt(weight)
+    a = columns * root
+    norm = np.sqrt(np.einsum("ij,ij->i", a, a))
+    scales = np.zeros(len(columns))
+    used = np.flatnonzero(norm > 0.0)
+    if used.size == 0:
+        return scales
+    a = a[used] / norm[used, None]
+    lower = np.linalg.cholesky(a @ a.T + 1e-10 * np.eye(used.size))
+    solution, _ = nnls(lower.T, np.linalg.solve(lower, a @ (root * target)))
+    scales[used] = solution / norm[used]
+    return scales
+
+
+def analytic_rwp(project: Project, frozen: _Frozen | None = None) -> float:
+    """各ヒストグラムの、相ごとのスケール因子だけを解析的に最適化した Rwp(全ヒストグラム合計)。
+
+    背景は今の値のまま。相ごとの Bragg 強度に掛ける係数(0 以上)を重み付きの線形最小二乗で
+    決める。相が 1 つなら s = Σw(y_obs − bkg)·y_B / Σw·y_B²(負なら 0)。frozen があれば、その相
+    だけを計算し直し、他の相と背景は frozen の値を使う(結果は全相を計算したときと同じ)。
     """
     num = 0.0
     den = 0.0
@@ -201,17 +229,15 @@ def analytic_rwp(project: Project, frozen: _Frozen | None = None) -> float:
         yo = h.data.y[m]
         if frozen is not None:
             bk = frozen.background[i][m]
-            yb_full = frozen.rest[i]
+            columns = frozen.rest[i][:, m]
             if frozen.phase in h.contributions:
-                yb_full = yb_full + project.phase_pattern(i, frozen.phase)
-            yb = yb_full[m]
+                columns = np.vstack([columns, project.phase_pattern(i, frozen.phase)[m]])
         else:
             res = project.calculate(i)
             bk = res.y_background[m]
-            yb = res.y_bragg[m]
-        s = float(np.sum(w * (yo - bk) * yb)) / max(float(np.sum(w * yb * yb)), 1e-300)
-        s = max(s, 0.0)
-        num += float(np.sum(w * (yo - bk - s * yb) ** 2))
+            columns = np.array(res.y_phases).reshape(len(res.y_phases), len(h.data.x))[:, m]
+        net = yo - bk
+        num += float(np.sum(w * (net - _best_scales(columns, net, w) @ columns) ** 2))
         den += float(np.sum(w * yo * yo))
     return math.sqrt(num / den) if den > 0.0 else float("nan")
 

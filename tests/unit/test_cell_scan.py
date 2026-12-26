@@ -6,7 +6,8 @@
 (2) 走査付きの標準手順は ±3% のずれからでも真値に戻ること(走査無しでは発散する)、
 (3) 初期値が正しければ何も変えないこと、
 (4) 逐次精密化で格子定数が 1.5% 跳んだデータも、振り直しで成功すること、
-(5) ±3% に広げるかを Rwp の大きさではなく断面の谷の有無で決めること(2026-12-13)
+(5) ±3% に広げるかを Rwp の大きさではなく断面の谷の有無で決めること(2026-12-13)、
+(6) 混合物で、少ない相を主な相のピークに重なる位置へ動かさないこと
 を確かめる。
 """
 
@@ -18,6 +19,7 @@ import numpy as np
 import pytest
 
 from kaisetsu.api import CWInstrument, Project, Radiation, SampleGeometry, Structure
+from kaisetsu.crystal import AtomSite, Lattice, SpaceGroup
 from kaisetsu.pattern.histogram import PowderData
 from kaisetsu.refine.cell_scan import scan_all_cells, scan_cell, scan_step
 from kaisetsu.refine.recipe import standard_recipe
@@ -271,3 +273,88 @@ def test_shallow_minimum_at_the_edge_of_the_wide_scan(
     assert r.adopted is adopted
     after = proj.params[f"{phase}:cell:a"].value
     assert (abs(after / before - 1.0) > 0.02) is adopted
+
+
+def _mixture(minor_height: float, factors: dict[str, float], *, broad: bool = False) -> Project:
+    """PbSO4 に ZnO が混じったデータと、格子定数を factors 倍から始めるプロジェクト。
+
+    broad なら、試料のピークを装置の設定から計算した幅より広くする(実験室の普通のデータと同じ)。
+    """
+    x = np.arange(20.0, 100.0, 0.02)
+    radiation = Radiation.xray(1.54056, 1.5444, 0.5)
+    phases = {
+        "P": Structure.from_cif(str(ROOT / "data" / "public" / "pbso4" / "PbSO4-Wyckoff.cif")),
+        "Z": Structure(
+            Lattice.hexagonal(*ZNO_CELL),
+            SpaceGroup.from_symbol("P 63 m c"),
+            [
+                AtomSite("Zn1", "Zn", (1 / 3, 2 / 3, 0.0)),
+                AtomSite("O1", "O", (1 / 3, 2 / 3, 0.382)),
+            ],
+        ),
+    }
+    y = 150.0 * (1.0 + 0.004 * x)
+    for name, height in (("P", 1.0), ("Z", minor_height)):
+        sim = Project("sim")
+        sim.add_phase(phases[name].copy(), name=name)
+        widths = {**LAB, "w": 0.006, "x": 0.07, "y": 0.09} if broad else LAB
+        inst = CWInstrument(radiation, **widths)
+        sim.add_histogram(PowderData(x, np.ones_like(x)), inst, SampleGeometry(), n_background=2)
+        sim.build_parameters()
+        bragg = sim.calculate(0).y_bragg
+        y += 8000.0 * height * bragg / bragg.max()
+    proj = Project("fit")
+    for name, st in phases.items():
+        proj.add_phase(st.copy(), name=name)
+    data = PowderData(x, np.random.default_rng(11).poisson(y).astype(np.float64))
+    proj.add_histogram(data, CWInstrument(radiation, **LAB), SampleGeometry(), n_background=6)
+    proj.build_parameters()
+    for name, factor in factors.items():
+        proj.params[name].value *= factor
+    proj.params.evaluate_ties()
+    proj.params.apply_all()
+    return proj
+
+
+ZNO_CELL = (3.2498, 5.2066)
+
+
+@pytest.mark.parametrize("minor_height", [0.0, 0.01, 0.2])
+def test_scan_does_not_move_a_correct_minor_phase(minor_height: float) -> None:
+    """混合物の少ない相の格子定数を、主な相のピークに重なる位置へ動かさない。
+
+    以前は全部の相に共通の 1 つのスケールで測っていたので、少ない相も主な相と同じくらい強い
+    つもりで計算し、ピーク高さが主な相の 0% と 1% のとき、正しい初期値の ZnO を −2.7% 動かした。
+    """
+    proj = _mixture(minor_height, {})
+    scan_all_cells(proj)
+    assert proj.params["Z:cell:a"].value == pytest.approx(ZNO_CELL[0], rel=1e-3)
+    assert proj.params["Z:cell:c"].value == pytest.approx(ZNO_CELL[1], rel=1e-3)
+
+
+def test_scan_finds_both_phases_of_a_mixture() -> None:
+    """相ごとにスケールを合わせるので、混合物でも、ずれた相を 1 つずつ正しい位置に戻せる。"""
+    off = {"P:cell:a": 1.004, "P:cell:b": 1.004, "P:cell:c": 1.004, "Z:cell:a": 1.007}
+    proj = _mixture(0.2, off, broad=True)
+    true = Structure.from_cif(str(ROOT / "data" / "public" / "pbso4" / "PbSO4-Wyckoff.cif")).lattice
+    scan_all_cells(proj)
+    for axis in "abc":
+        assert proj.params[f"P:cell:{axis}"].value == pytest.approx(getattr(true, axis), rel=1e-3)
+    assert proj.params["Z:cell:a"].value == pytest.approx(ZNO_CELL[0], rel=1e-3)
+    assert proj.params["Z:cell:c"].value == pytest.approx(ZNO_CELL[1], rel=1e-3)
+
+
+def test_best_scales_are_not_negative_and_survive_identical_phases() -> None:
+    """スケールは 0 以上。同じ形の相が 2 つあっても、強度の無い相があっても、答えを返す。"""
+    from kaisetsu.refine.cell_scan import _best_scales
+
+    x = np.linspace(0.0, 10.0, 200)
+    a, b = np.exp(-((x - 3.0) ** 2)), np.exp(-((x - 7.0) ** 2))
+    w = np.ones_like(x)
+    assert _best_scales(np.array([a, b]), 2.0 * a + 0.5 * b, w) == pytest.approx(
+        [2.0, 0.5], rel=1e-6
+    )
+    assert _best_scales(np.array([a, b]), 2.0 * a - 0.5 * b, w)[1] == 0.0
+    twin = _best_scales(np.array([a, a, np.zeros_like(x)]), 2.0 * a, w)
+    assert np.all(twin >= 0.0) and twin[2] == 0.0 and twin[0] + twin[1] == pytest.approx(2.0)
+    assert _best_scales(np.zeros((0, len(x))), a, w).shape == (0,)

@@ -120,7 +120,9 @@ value where the calculated peaks overlap the observed ones. When the start is ou
 squares cannot move the lattice parameters in the right direction (with synchrotron-sharp peaks it gets stuck
 at 0.6% off and diverges at 3%). If there is no valley inside ±1% (the peaks overlap nowhere, or the profile
 only slopes towards the edge of the range), the range is widened to ±3%. For tetragonal, hexagonal and
-orthorhombic cells each axis is scanned after the isotropic scan. This takes a few seconds and changes nothing
+orthorhombic cells each axis is scanned after the isotropic scan. With two or more phases, the phases are
+scanned one at a time and the scale of every phase is refitted at each step, so that a minor phase is not
+pulled onto the peaks of the main phase. This takes a few seconds and changes nothing
 if the start is already right (the log then says that the initial values are best).
 "Try without Kα2", after the peak widths, adopts the model without Kα2 if it improves Rwp by 0.3 points or
 more (monochromatized data; nothing happens for synchrotron or neutron data). When it is adopted, peak widths
