@@ -123,6 +123,33 @@ def test_restraint_rows_match_numerical_derivatives() -> None:
     assert depends == {"L:cell:a", "L:B:z"}
 
 
+def test_restraint_on_a_coordinate_that_follows_another_phase() -> None:
+    """別の相の座標に従わせた座標に付けた拘束も、主の座標についての微分が入る。
+
+    以前は、拘束のある相の変数だけを動かして微分していたので、主が別の相にあると、その列が 0 に
+    なった(拘束が無いのと同じになり、最小二乗が目標の方へ動かなかった)。
+    """
+    proj = _lab6()
+    proj.add_phase(proj.phases["L"].structure.copy(), name="M")
+    proj.params.tie("M:cell:a", "L:cell:a")  # 従属の連鎖: M の b, c ← M の a ← L の a
+    proj.params.tie("M:B:z", "L:B:z")
+    proj.add_distance_restraint("M", "B", "B", target=1.70, sigma=0.02)
+    free = proj.params.free()
+    assert {"L:cell:a", "L:B:z"} <= {p.name for p in free}
+    jac = restraint_jacobian(proj)
+    for col, p in enumerate(free):
+        v0 = p.value
+        _set_value(proj, p, v0 + p.step)
+        plus = restraint_residuals(proj)
+        _set_value(proj, p, v0 - p.step)
+        minus = restraint_residuals(proj)
+        _set_value(proj, p, v0)
+        np.testing.assert_allclose(jac[:, col], (plus - minus) / (2 * p.step), rtol=1e-6, atol=1e-9)
+    names = [p.name for p in free]
+    depends = {names[c] for c in range(len(names)) if np.any(jac[:, c] != 0.0)}
+    assert depends == {"L:cell:a", "L:B:z"}
+
+
 def test_weak_restraint_yields_to_the_data_and_a_strong_one_wins() -> None:
     proj = _lab6()
     z0 = proj.params["L:B:z"].value

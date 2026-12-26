@@ -250,11 +250,28 @@ def restraint_residuals(project: Project) -> FloatArray:
     return np.asarray(weight * (values - target) / sigma, dtype=np.float64)
 
 
+def _variables_of_phases(project: Project, phases: set[str]) -> set[str]:
+    """相 phases のパラメータと、それらが従属している主(連鎖の先、別の相のものも)の名前。"""
+    params = project.params
+    found: set[str] = set()
+    todo = [q.name for q in params if q.name.split(":", 1)[0] in phases]
+    while todo:
+        name = todo.pop()
+        if name in found or name not in params:
+            continue
+        found.add(name)
+        tie = params[name].tie
+        if tie is not None:
+            todo.extend(tie.masters)
+    return found
+
+
 def restraint_jacobian(project: Project) -> FloatArray:
     """拘束の残差の、自由な変数についての微分 (拘束の数, 自由な変数の数)。
 
-    拘束は構造だけの関数なので、拘束のある相の変数(格子定数、座標)だけを中心差分で動かす。
-    従属するパラメータ(拘束された座標など)は `evaluate_ties` で一緒に動く。
+    拘束は構造だけの関数なので、拘束のある相の値を動かす変数(その相の格子定数と座標、それらが
+    従っている別の相の変数)だけを中心差分で動かす。従属するパラメータ(拘束された座標など)は
+    `evaluate_ties` で一緒に動く。
     """
     from kaisetsu.refine.jacobian import _set_value
 
@@ -263,10 +280,11 @@ def restraint_jacobian(project: Project) -> FloatArray:
     jac = np.zeros((n, len(free)), dtype=np.float64)
     if n == 0:
         return jac
-    phases = {r.phase for r in project.restraints}
+    # 拘束のある相の座標が別の相の座標に従っていると、動かすのは別の相の変数。相の名前だけで
+    # 選ぶと、その列が 0 になる
+    names = _variables_of_phases(project, {r.phase for r in project.restraints})
     for col, p in enumerate(free):
-        head = p.name.split(":", 1)[0]
-        if head not in phases:
+        if p.name not in names:
             continue
         v0 = float(p.value)
         step = float(p.step) if p.step > 0.0 else 1.0e-4
