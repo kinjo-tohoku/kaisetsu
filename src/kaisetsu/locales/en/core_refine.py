@@ -169,6 +169,7 @@ T: dict[str, str] = {
     "円筒試料の μR(λ = 1 Å での値。λ に比例)": "μR of a cylindrical sample (value at λ = 1 Å; proportional to λ)",
     "円筒試料の μR (DS)": "μR of a cylindrical sample (DS)",
     "背景 固定点 {k} の高さ(2θ = {x:.2f}°)": "Background: height of fixed point {k} (2θ = {x:.2f}°)",
+    "背景 固定点 {k} の高さ(TOF = {x:.0f} μs)": "Background: height of fixed point {k} (TOF = {x:.0f} μs)",
     "背景 Chebyshev 係数 {k}": "Background: Chebyshev coefficient {k}",
     "非晶質ハンプ {k} の中心": "Center of amorphous hump {k}",
     "非晶質ハンプ {k} の半値全幅": "FWHM of amorphous hump {k}",

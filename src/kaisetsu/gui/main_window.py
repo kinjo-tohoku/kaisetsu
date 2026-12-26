@@ -2030,14 +2030,19 @@ class MainWindow(QMainWindow):
         self._refresh_tree()
         self._refresh_plot()
         self._refresh_structure()  # 表で直した座標を 3D 表示にも反映する
-        if self.project.phases and (self.project.histograms or self.project.pdf_datasets):
-            try:
-                rf = self.project.rfactors()["total"]
-            except Exception:
-                # 計算できない理由は、図を描き直すところ(_refresh_plot)がログに出している
-                # (磁気形状因子の係数が無いイオンなど)。ここで例外を外に漏らさない
-                return
-            self.log(tr("計算: {rf}", rf=rf))
+        self._log_rfactors()
+
+    def _log_rfactors(self) -> None:
+        """いまのモデルの R 因子をログに出す(相かデータが無ければ何もしない)。"""
+        if not (self.project.phases and (self.project.histograms or self.project.pdf_datasets)):
+            return
+        try:
+            rf = self.project.rfactors()["total"]
+        except Exception:
+            # 計算できない理由は、図を描き直すところ(_refresh_plot)がログに出している
+            # (磁気形状因子の係数が無いイオンなど)。ここで例外を外に漏らさない
+            return
+        self.log(tr("計算: {rf}", rf=rf))
 
     def fix_all(self) -> None:
         if self._running:
@@ -2166,9 +2171,7 @@ class MainWindow(QMainWindow):
         self._refresh_tree()  # 戻した Kα2 の比を木の表示にも(GA-10)
         self._refresh_plot()
         self._refresh_structure()
-        if self.project.phases and (self.project.histograms or self.project.pdf_datasets):
-            rf = self.project.rfactors()["total"]
-            self.log(tr("計算: {rf}", rf=rf))
+        self._log_rfactors()
 
     def refine(self) -> None:
         if not self.project.params.free():
@@ -2538,8 +2541,7 @@ class MainWindow(QMainWindow):
         self._last_curves = None
         self.mark_dirty()
         self._refresh_all()
-        if project.phases and (project.histograms or project.pdf_datasets):
-            self.log(tr("計算: {rf}", rf=project.rfactors()["total"]))
+        self._log_rfactors()
 
     def _adopt_sequence_result(self, project: Project) -> bool:
         """逐次精密化の「結果をメインに反映」。未保存の確認でやめたら False(ダイアログが知らせる)。"""

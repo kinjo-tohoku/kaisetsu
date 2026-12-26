@@ -106,6 +106,18 @@ def test_project_with_tof_histogram(data_dir: Path, tmp_path: Path) -> None:
     assert p2.params["h0:NAC:scale"].value == pytest.approx(proj.params["h0:NAC:scale"].value)
 
 
+def test_fixed_background_points_are_described_in_microseconds(data_dir: Path) -> None:
+    """TOF のデータの背景の固定点は、飛行時間で場所を示す(以前は「2θ = 12000.00°」と出た)。"""
+    proj = Project("NAC TOF")
+    proj.add_phase(read_structure(data_dir / "nac" / "NAC.cif"), name="NAC")
+    data = read_powder_data(data_dir / "nac" / "PG3_22048.gsa")
+    inst = TOFInstrument.from_instprm(data_dir / "nac" / "POWGEN_1066.instprm")
+    proj.add_histogram(data, inst, n_background=3, x_min=10000.0, x_max=60000.0)
+    proj.reset_background(0, 5, True, kind="points")
+    text = proj.params["h0:bkg:0"].description
+    assert "μs" in text and "°" not in text and "TOF = 100" in text
+
+
 def test_zrietveld_profile_in_project_round_trip(data_dir: Path, tmp_path: Path) -> None:
     """Type0m の装置でパターン計算・パラメータ・保存と読み込みが通る。"""
     proj = Project("NAC TOF zr")

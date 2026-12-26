@@ -25,6 +25,7 @@ from kaisetsu.crystal.cif import write_structure
 from kaisetsu.gui import magnetic_dialog as magnetic_mod
 from kaisetsu.gui.magnetic_dialog import MagneticFormDialog
 from kaisetsu.gui.main_window import MainWindow
+from kaisetsu.io.project import clone_project
 from kaisetsu.pattern.instrument import GeometryKind
 from kaisetsu.scattering import magnetic as magff
 
@@ -219,3 +220,12 @@ def test_ion_without_coefficients_does_not_raise(qtbot, tmp_path: Path) -> None:
     assert "計算に失敗しました: 磁気形状因子の係数がありません: Ir4+" in win.log_view.toPlainText()
     win.show_summary()
     assert "計算に失敗しました" in told[-1]
+    # 値を戻す操作でも、例外を外に漏らさない(以前は「初期値に戻す」と Ctrl+Z がエラーの窓になった)
+    win.project.params["h0:bkg:0"].value += 10.0
+    win.reset_to_initial(confirm=False)
+    win._reset_shown()
+    win.undo_refine()
+    # 別の状態との入れ替え(結果の反映と、その取り消し)も同じ
+    assert win._adopt_refined(clone_project(win.project), "入れ替え")
+    win.undo_refine()
+    assert "計算: " not in win.log_view.toPlainText()

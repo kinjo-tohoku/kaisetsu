@@ -1636,7 +1636,11 @@ class Project:
         for k in range(bk.order):
             if is_points:
                 px = bk.points_x[k]  # type: ignore[attr-defined]
-                desc = tr("背景 固定点 {k} の高さ(2θ = {x:.2f}°)", k=k, x=px)
+                desc = (
+                    tr("背景 固定点 {k} の高さ(TOF = {x:.0f} μs)", k=k, x=px)
+                    if h.is_tof
+                    else tr("背景 固定点 {k} の高さ(2θ = {x:.2f}°)", k=k, x=px)
+                )
             else:
                 desc = tr("背景 Chebyshev 係数 {k}", k=k)
             ps.add(
