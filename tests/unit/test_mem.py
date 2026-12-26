@@ -14,6 +14,7 @@ import pytest
 from kaisetsu.crystal import AtomSite, Lattice, SpaceGroup, Structure
 from kaisetsu.mem import (
     MEMInput,
+    MEMResult,
     density_slice,
     expand_reflections,
     line_profile,
@@ -151,6 +152,57 @@ def test_mem_zspa_agrees_with_lbfgs() -> None:
     pb = {tuple(np.round(p % 1.0, 3)) for p, _ in b.maxima(8, 1.5)}
     assert pa == pb
     assert b.r_factor() < 0.05
+
+
+def _result_with(density: np.ndarray, lattice: Lattice) -> MEMResult:
+    """密度だけを入れた結果(極大の探し方を調べるため)。"""
+    none = np.zeros(0, dtype=np.complex128)
+    return MEMResult(
+        density=density,
+        lattice=lattice,
+        spacegroup=SpaceGroup.from_symbol("P 1"),
+        chi2=1.0,
+        entropy=0.0,
+        lam=1.0,
+        n_iter=1,
+        hkl=np.zeros((0, 3), dtype=np.int64),
+        f_obs=none,
+        f_calc=none,
+    )
+
+
+def test_maxima_are_peaks_and_not_points_on_a_slope() -> None:
+    """極大は、まわりのどの格子点よりも低くない点だけ。広い山の斜面の点は並べない。
+
+    以前は値の大きい順に、先に選んだ点から min_separation 離れた点を採っていた。広い山では、その
+    距離だけ離れた斜面の点が、低い原子より先に「極大」として並んだ。
+    """
+    n, a = 40, 8.0
+    x = np.arange(n) / n
+    grid = np.stack(np.meshgrid(x, x, x, indexing="ij"), axis=-1)
+
+    def atom(center: tuple[float, float, float], height: float, width: float) -> np.ndarray:
+        d = grid - np.array(center)
+        d -= np.round(d)
+        return np.asarray(height * np.exp(-0.5 * np.sum((a * d / width) ** 2, axis=-1)))
+
+    # 高くて広い山(単位胞の角をまたぐ)、低い山、格子点の間に頂上がある山
+    rho = atom((0.0, 0.0, 0.0), 100.0, 0.8) + atom((0.5, 0.5, 0.5), 5.0, 0.5)
+    rho += atom((0.5, 0.0, 0.5 / n), 20.0, 0.5)
+    res = _result_with(rho, Lattice.cubic(a))
+    peaks = res.maxima(10, 0.7)
+    assert [tuple(np.round(p, 3)) for p, _v in peaks] == [
+        (0.0, 0.0, 0.0),
+        (0.5, 0.0, 0.0),  # 同じ高さの 2 点(z = 0 と 1/40)は、近いので 1 つにまとまる
+        (0.5, 0.5, 0.5),
+    ]
+    assert [v for _p, v in peaks] == pytest.approx([100.0, 19.8, 5.0], rel=0.02)
+    # 負の側も同じ
+    low = _result_with(-rho, Lattice.cubic(a)).maxima(10, 0.7, negative=True)
+    assert [tuple(np.round(p, 3)) for p, _v in low] == [tuple(np.round(p, 3)) for p, _v in peaks]
+    assert all(v < 0.0 for _p, v in low)
+    # まっ平らな密度には極大が無い
+    assert _result_with(np.ones((8, 8, 8)), Lattice.cubic(a)).maxima() == []
 
 
 def test_two_channel_neutron() -> None:

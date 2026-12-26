@@ -70,6 +70,7 @@ from typing import Any
 
 import numpy as np
 import numpy.typing as npt
+from scipy.ndimage import maximum_filter, minimum_filter
 from scipy.optimize import minimize
 
 from kaisetsu.crystal.lattice import Lattice
@@ -202,12 +203,19 @@ class MEMResult:
     ) -> list[tuple[FloatArray, float]]:
         """密度の極大(分率座標, 値)を大きい順に返す。min_separation [Å] より近いものはまとめる。
 
+        極大は、隣の 26 点(単位胞の端は反対側につながる)のどれよりも低くなく、少なくとも 1 点より
+        高い格子点。値の大きさと距離だけで選ぶと、広い山の斜面の点が、低い原子より先に並ぶ。頂上が
+        格子点の間にあって同じ高さの点が隣り合うときは、min_separation で 1 つにまとまる。
+
         negative=True なら負の極小(2 チャンネル MEM の負の散乱長の原子: Ti、Mn、Li、H など)を
         深い順に返す(値は負。レビュー 2026-12-12 PM-8)。
         """
         rho = -self.density if negative else self.density
         n1, n2, n3 = self.grid
-        order = np.argsort(rho.ravel())[::-1]
+        peak = rho >= maximum_filter(rho, size=3, mode="wrap")
+        peak &= rho > np.maximum(minimum_filter(rho, size=3, mode="wrap"), 0.0)
+        candidates = np.flatnonzero(peak)
+        order = candidates[np.argsort(-rho.ravel()[candidates], kind="stable")]
         out: list[tuple[FloatArray, float]] = []
         sign = -1.0 if negative else 1.0
         for flat in order:
@@ -215,8 +223,6 @@ class MEMResult:
                 break
             i, j, k = np.unravel_index(int(flat), rho.shape)
             x = np.array([i / n1, j / n2, k / n3])
-            if rho[i, j, k] <= 0:
-                break
             close = False
             for xo, _ in out:
                 d = x - xo
