@@ -327,6 +327,11 @@ class StabilityResult:
     seconds: float = 0.0
     better: Project | None = None
     """基準より有意に良い残差になった解き直しがあれば、そのプロジェクト(いちばん良いもの)"""
+    chi2: float | None = None
+    """基準の精密化の χ²"""
+    base_parameters: dict[str, tuple[float, float | None, bool]] = field(default_factory=dict)
+    """基準の精密化のあとの全パラメータ(名前 → 値、esd、精密化変数か)。esd は、固定したものと
+    データに感度の無いものでは None"""
 
     # -- 初期値 --
     def count(self, status: str) -> int:
@@ -348,6 +353,92 @@ class StabilityResult:
     @property
     def comparable(self) -> list[ModelRun]:
         return [m for m in self.models if m.comparable]
+
+    # -- 知らせる文(まとめと warnings で同じものを使う) --
+    def _start_cautions(self) -> list[str]:
+        """別の最小で止まった回、今の解より良くなった回があることの注意。"""
+        out: list[str] = []
+        worse = [s for s in self.starts if s.status == "worse"]
+        if worse:
+            out.append(
+                tr(
+                    "近くに別の最小があります(Rwp {rwp:.3f}% で止まった回がある)。"
+                    "初期値によって結果が変わるので、値を読むときは注意してください",
+                    rwp=100 * max(worse, key=lambda s: s.increase).rwp,
+                )
+            )
+        better = [s for s in self.starts if s.status == "better"]
+        if better:
+            out.append(
+                tr(
+                    "今の解より良い解が見つかりました(Rwp {before:.3f}% → {after:.3f}%)。"
+                    "今の解は最良ではありません",
+                    before=100 * self.rwp,
+                    after=100 * min(better, key=lambda s: s.increase).rwp,
+                )
+            )
+        return out
+
+    def _start_flag_text(self) -> str:
+        return tr(
+            "同じ残差に戻っても、値が esd より大きくばらつく変数が {n} 個あります"
+            "(データで決まっていません):",
+            n=len(self.start_flagged),
+        )
+
+    def _model_cautions(self) -> list[str]:
+        """足すと有意に良くなる補正と、やめると値が大きく動く補正の注意。"""
+        gains = [m for m in self.comparable if m.kind == "add" and m.status == "better"]
+        out = [
+            tr(
+                "「{title}」を足すと有意に良くなります(Rwp {rwp:.3f}%)。"
+                "じっくり自動探索で採るかを確かめてください",
+                title=m.title,
+                rwp=100 * m.rwp,
+            )
+            for m in gains[:3]
+        ]
+        # やめると有意に悪くなる補正が、どの値を支えているか
+        for m in self.models:
+            if m.kind != "drop" or m.status != "worse" or m.moved is None:
+                continue
+            if (m.moved.ratio or 0.0) <= self.model_flag:
+                continue
+            out.append(
+                tr(
+                    "「{title}」は残差が有意に悪くなります(Rwp {rwp:.3f}%)。そのとき {moved}。"
+                    "この値は、この補正が正しいことを前提にしています",
+                    title=m.title,
+                    rwp=100 * m.rwp,
+                    moved=m.moved.change_text(),
+                )
+            )
+        return out
+
+    def _model_flag_text(self) -> str:
+        return tr(
+            "そのあいだで esd の {flag:.1f} 倍より大きく動く値が {n} 個あります"
+            "(補正の選び方に依存しています):",
+            flag=self.model_flag,
+            n=len(self.model_flagged),
+        )
+
+    def warnings(self) -> list[str]:
+        """まとめのうち、注意が要ることだけを 1 件ずつ(問題が無ければ空)。CLI の --json で使う。"""
+
+        def with_values(text: str, flagged: list[Spread]) -> str:
+            return text + " " + "; ".join(s.text() for s in flagged[:MAX_LISTED])
+
+        out = self._start_cautions()
+        failed = self.count("failed")
+        if failed:
+            out.append(tr("精密化に失敗 {n} 回", n=failed))
+        if self.start_flagged:
+            out.append(with_values(self._start_flag_text(), self.start_flagged))
+        out += self._model_cautions()
+        if self.model_flagged:
+            out.append(with_values(self._model_flag_text(), self.model_flagged))
+        return out
 
     def start_lines(self) -> list[str]:
         n = len(self.starts)
@@ -373,27 +464,7 @@ class StabilityResult:
             if failed:
                 parts.append(tr("精密化に失敗 {n} 回", n=failed))
             lines.append("  " + tr("、").join(parts))
-        if worse:
-            worst = max((s for s in self.starts if s.status == "worse"), key=lambda s: s.increase)
-            lines.append(
-                "  "
-                + tr(
-                    "近くに別の最小があります(Rwp {rwp:.3f}% で止まった回がある)。"
-                    "初期値によって結果が変わるので、値を読むときは注意してください",
-                    rwp=100 * worst.rwp,
-                )
-            )
-        if better:
-            best = min((s for s in self.starts if s.status == "better"), key=lambda s: s.increase)
-            lines.append(
-                "  "
-                + tr(
-                    "今の解より良い解が見つかりました(Rwp {before:.3f}% → {after:.3f}%)。"
-                    "今の解は最良ではありません",
-                    before=100 * self.rwp,
-                    after=100 * best.rwp,
-                )
-            )
+        lines.extend("  " + text for text in self._start_cautions())
         flagged = self.start_flagged
         if same >= 2 and not flagged:
             top = max((s.ratio or 0.0) for s in self.start_spread) if self.start_spread else 0.0
@@ -402,14 +473,7 @@ class StabilityResult:
                 + tr("戻った値は、どの変数も esd の {ratio:.2f} 倍以内でそろっています", ratio=top)
             )
         elif flagged:
-            lines.append(
-                "  "
-                + tr(
-                    "同じ残差に戻っても、値が esd より大きくばらつく変数が {n} 個あります"
-                    "(データで決まっていません):",
-                    n=len(flagged),
-                )
-            )
+            lines.append("  " + self._start_flag_text())
             lines.extend("    " + s.text() for s in flagged[:MAX_LISTED])
         return lines
 
@@ -429,33 +493,7 @@ class StabilityResult:
                 n=len(comparable),
             ),
         ]
-        gains = [m for m in comparable if m.kind == "add" and m.status == "better"]
-        for m in gains[:3]:
-            lines.append(
-                "  "
-                + tr(
-                    "「{title}」を足すと有意に良くなります(Rwp {rwp:.3f}%)。"
-                    "じっくり自動探索で採るかを確かめてください",
-                    title=m.title,
-                    rwp=100 * m.rwp,
-                )
-            )
-        # やめると有意に悪くなる補正が、どの値を支えているか
-        for m in self.models:
-            if m.kind != "drop" or m.status != "worse" or m.moved is None:
-                continue
-            if (m.moved.ratio or 0.0) <= self.model_flag:
-                continue
-            lines.append(
-                "  "
-                + tr(
-                    "「{title}」は残差が有意に悪くなります(Rwp {rwp:.3f}%)。そのとき {moved}。"
-                    "この値は、この補正が正しいことを前提にしています",
-                    title=m.title,
-                    rwp=100 * m.rwp,
-                    moved=m.moved.change_text(),
-                )
-            )
+        lines.extend("  " + text for text in self._model_cautions())
         if not comparable:
             return lines
         flagged = self.model_flagged
@@ -472,15 +510,7 @@ class StabilityResult:
                 )
             )
         else:
-            lines.append(
-                "  "
-                + tr(
-                    "そのあいだで esd の {flag:.1f} 倍より大きく動く値が {n} 個あります"
-                    "(補正の選び方に依存しています):",
-                    flag=self.model_flag,
-                    n=len(flagged),
-                )
-            )
+            lines.append("  " + self._model_flag_text())
             lines.extend("    " + s.text() for s in flagged[:MAX_LISTED])
         return lines
 
@@ -643,6 +673,8 @@ def stability_check(
         except _Interrupted:
             raise CheckCancelled(tr("中止しました")) from None
         a0 = assess(base)
+        total = base.rfactors().get("total")
+        insensitive = set(base.last_fit.insensitive) if base.last_fit is not None else set()
         free = [p.name for p in base.params.free()]
         struct = structural_names(base)
         names = list(dict.fromkeys(free + struct))
@@ -665,6 +697,19 @@ def stability_check(
             need_same=need_same,
             scale=float(scale),
             correlation_factor=factor,
+            chi2=total.chi2 if total is not None else None,
+            base_parameters={
+                p.name: (
+                    float(p.value),
+                    float(p.esd)
+                    if (p.is_free or p.tie is not None)
+                    and p.name not in insensitive
+                    and p.esd is not None
+                    else None,
+                    bool(p.is_free),
+                )
+                for p in base.params
+            },
         )
         say(
             tr(

@@ -47,6 +47,7 @@ T: dict[str, str] = {
     "実験室 X 線に Kα2 があるか(auto: Kα2 なしも試して良い方を採る、yes: ある、no: ない。yes / no ではそのとおりのモデルにして試さない)": "Whether laboratory X-ray data contain Kα2 (auto: also try without Kα2 and keep the better fit; yes: present; no: absent. With yes / no that model is used and no trial is made)",
     "残差のこぶを背景のハンプにして試さない": "Do not try residual bumps as background humps",
     "精密化のログを全部出す": "Print the full refinement log",
+    "結果を JSON で標準出力に出す(経過とメッセージは標準エラーに出す)": "Print the result as JSON to standard output (progress and messages go to standard error)",
     "じっくり自動探索: 状態を評価して手(選択配向・非対称など)を試し、有意に良くなった手だけを採る": "Thorough automatic search: assess the state, try moves (preferred orientation, asymmetry, ...) and keep only the moves that improve the fit significantly",
     "初期精密化: standard(標準手順、既定)、current(今のチェックのまま。精密化済みのプロジェクトから探索を続けるとき)": "Initial refinement: standard (standard recipe, default), current (keep the current checks; for continuing the search from an already refined project)",
     "時間の上限 [秒](既定 600)": "Time limit [s] (default 600)",

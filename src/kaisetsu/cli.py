@@ -4,12 +4,12 @@ GUI で作ったプロジェクトファイル(*.kaisetsu.json)を端末から�
 順に処理したりする。GUI(Qt)には依存しない。
 
     kaisetsu refine   PROJECT [--out OUT] [--csv ...] [--reflections ...] [--unexplained ...]
-                      [--cif ...] [--pdcif ...]
+                      [--cif ...] [--pdcif ...] [--json]
     kaisetsu search   PROJECT [--budget 秒] [--jobs 数] [--initial standard|current] [--record ...]
                                                       じっくり自動探索
     kaisetsu scan     PROJECT NAME [--span 幅] [--points 数] [--jobs 数] [--csv ...]
                                                       値を固定して残りを精密化し直す(決まり具合)
-    kaisetsu check    PROJECT [--starts 回数] [--no-models] [--jobs 数] [--record ...]
+    kaisetsu check    PROJECT [--starts 回数] [--no-models] [--jobs 数] [--record ...] [--json]
                                                       初期値・補正モデルを変えて解き直す(結果の確かさ)
     kaisetsu calc     PROJECT [--csv ...]            精密化せずに計算と R 因子だけ
     kaisetsu lattice  DATA... --cif CIF [--inst TEMPLATE | --preset NAME] [--csv ...]
@@ -21,20 +21,29 @@ GUI で作ったプロジェクトファイル(*.kaisetsu.json)を端末から�
 from __future__ import annotations
 
 import argparse
+import json
+import re
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from contextlib import redirect_stdout
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kaisetsu import __version__
 from kaisetsu.i18n import tr
 
 if TYPE_CHECKING:
+    from kaisetsu.refine.project import Project
     from kaisetsu.refine.recipe import Recipe
+    from kaisetsu.refine.search.reliability import Spread, StabilityResult
 
 PROJECT_SUFFIX = ".kaisetsu.json"
+#: --json で出す JSON の形の版。キーの意味を変えるか、キーを消すときに上げる
+CLI_JSON_SCHEMA_VERSION = 1
+#: --json の "outputs" のキー(書き出さなかったものは null)
+_JSON_OUTPUTS = ("project", "csv", "reflections", "unexplained", "cif", "pdcif", "record")
 
 
 def _out_path(project_path: Path, out: str | None) -> Path:
@@ -92,7 +101,8 @@ def _report(project: object, quiet: bool) -> None:
             print(tr("注意: {note}", note=note))
 
 
-def _save_outputs(project: object, args: argparse.Namespace) -> None:
+def _save_outputs(project: object, args: argparse.Namespace) -> tuple[dict[str, str], list[str]]:
+    """指定されたファイルを書き出す。書き出したもの(指定の名前 → パス)と、飛ばした注意を返す。"""
     from kaisetsu.crystal.cif import write_structure
     from kaisetsu.io.export import (
         write_pattern_csv,
@@ -102,6 +112,8 @@ def _save_outputs(project: object, args: argparse.Namespace) -> None:
     from kaisetsu.refine.project import Project
 
     assert isinstance(project, Project)
+    written: dict[str, str] = {}
+    notes: list[str] = []
     if args.csv:
         if project.histograms:
             p = write_pattern_csv(project, args.hist, args.csv)
@@ -112,22 +124,21 @@ def _save_outputs(project: object, args: argparse.Namespace) -> None:
 
             p = write_pdf_csv(project, args.hist, args.csv)
             print(tr("計算 G(r): {path}", path=p))
+        written["csv"] = str(p)
     has_pattern = bool(project.histograms)
     if (args.reflections or args.unexplained) and not has_pattern:
         # この 2 つだけを飛ばす(以前はここで戻り、後ろの --cif も黙って書き出さなかった)
-        print(
-            tr(
-                "注意: {note}",
-                note=tr("粉末パターンが無いので、反射リストと説明できないピークは書き出しません"),
-            )
-        )
+        notes.append(tr("粉末パターンが無いので、反射リストと説明できないピークは書き出しません"))
+        print(tr("注意: {note}", note=notes[-1]))
     if args.reflections and has_pattern:
         p = write_reflections_csv(project, args.hist, args.reflections)
         print(tr("反射リスト: {path}", path=p))
+        written["reflections"] = str(p)
     if args.unexplained and has_pattern:
         p = write_unexplained_peaks_csv(project, args.unexplained, args.hist)
         n = max(len(p.read_text(encoding="utf-8").splitlines()) - 1, 0)
         print(tr("説明できないピークの一覧({n} 本): {path}", n=n, path=p))
+        written["unexplained"] = str(p)
     if args.cif:
         names = _matching_phases(project, args.phase)
         if not names:
@@ -137,13 +148,184 @@ def _save_outputs(project: object, args: argparse.Namespace) -> None:
         ph.sync()
         write_structure(ph.structure, args.cif)
         print(tr("CIF({name}): {path}", name=name, path=args.cif))
+        written["cif"] = str(Path(args.cif))
     if getattr(args, "pdcif", None):
         if has_pattern:
             from kaisetsu.io.pdcif_export import write_pdcif
 
-            print(tr("pdCIF: {path}", path=write_pdcif(project, args.pdcif)))
+            p = write_pdcif(project, args.pdcif)
+            print(tr("pdCIF: {path}", path=p))
+            written["pdcif"] = str(p)
         else:
-            print(tr("注意: {note}", note=tr("粉末パターンが無いので、pdCIF は書き出しません")))
+            notes.append(tr("粉末パターンが無いので、pdCIF は書き出しません"))
+            print(tr("注意: {note}", note=notes[-1]))
+    return written, notes
+
+
+# ---------------------------------------------------------------- --json
+def _sanitize_json(value: Any) -> Any:
+    """JSON にできる組み込みの型にそろえる。NaN と無限大は JSON に無いので None にする。"""
+    import numpy as np
+
+    if value is None or isinstance(value, str):
+        return value
+    if isinstance(value, bool | np.bool_):  # bool は int の一種なので先に見る
+        return bool(value)
+    if isinstance(value, int | np.integer):
+        return int(value)
+    if isinstance(value, float | np.floating):
+        return float(value) if np.isfinite(value) else None
+    if isinstance(value, dict):
+        return {str(k): _sanitize_json(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_sanitize_json(v) for v in value]
+    raise TypeError(f"JSON にできない型です: {type(value).__name__}")
+
+
+def _run_with_json(
+    args: argparse.Namespace,
+    run: Callable[[argparse.Namespace], tuple[int, dict[str, Any] | None]],
+) -> int:
+    """run を動かして終了コードを返す。--json なら、標準出力には結果の JSON だけを出す。
+
+    run の中で標準出力に出す文(経過、結果の表示、保存の通知、引数の誤り)は、そのまま標準エラーに
+    回す。結果の無い終わり方(引数の誤りなど)では、標準出力には何も出さない。
+    """
+    if not args.json:
+        return run(args)[0]
+    with redirect_stdout(sys.stderr):
+        code, payload = run(args)
+    if payload is None:
+        return code
+    text = json.dumps(_sanitize_json(payload), ensure_ascii=False, allow_nan=False, indent=2)
+    _print_utf8(_escape_surrogates(text))
+    return code
+
+
+def _escape_surrogates(text: str) -> str:
+    r"""JSON の文のうち、UTF-8 で書けない単独サロゲートだけを \uXXXX にする。
+
+    Linux などでは、UTF-8 として読めないバイトを含むファイル名がサロゲートの入った文字列になる。
+    そのまま書くと「?」に化けて、受け取った側がファイルを見つけられない。
+    """
+    return re.sub(r"[\ud800-\udfff]", lambda m: f"\\u{ord(m.group()):04x}", text)
+
+
+def _print_utf8(text: str) -> None:
+    """標準出力に UTF-8 で書く。標準出力の文字コードは、書いたあと元に戻す。
+
+    Windows でパイプにつなぐと標準出力は cp932 などになるが、JSON の文字コードは UTF-8。戻すのは、
+    他の Python のプログラムから main を呼んだときに、そのあとの出力まで UTF-8 にしないため。
+    """
+    stream: Any = sys.stdout
+    before: dict[str, Any] | None = None
+    try:
+        settings = {"encoding": stream.encoding, "errors": stream.errors}
+        stream.reconfigure(encoding="utf-8", errors="replace")
+        before = settings
+    except (AttributeError, ValueError):  # 文字コードを持たない出力先(StringIO など)
+        pass
+    try:
+        print(text, flush=True)
+    finally:
+        if before is not None:
+            stream.reconfigure(**before)
+
+
+def _json_payload(
+    command: str,
+    *,
+    rwp: float | None,
+    chi2: float | None,
+    converged: bool | None,
+    parameters: dict[str, Any],
+    warnings: list[str],
+    outputs: dict[str, str],
+    check: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """refine と check に共通の JSON の形。キーは表示の言語によらない。"""
+    return {
+        "schema_version": CLI_JSON_SCHEMA_VERSION,
+        "command": command,
+        "rwp": rwp,
+        "chi2": chi2,
+        "converged": converged,
+        "parameters": parameters,
+        "warnings": warnings,
+        "outputs": {k: outputs.get(k) for k in _JSON_OUTPUTS},
+        "check": check,
+    }
+
+
+def _json_parameter(value: float, esd: float | None, vary: bool) -> dict[str, Any]:
+    return {"value": value, "esd": esd, "vary": vary}
+
+
+def _json_parameters(project: Project) -> dict[str, Any]:
+    """全パラメータの値と esd。拘束で従属するものは vary が偽でも、伝播した esd を持つ。
+
+    データに感度の無い変数の esd は、求まっていないのに 0 で入っている(`FitResult.insensitive`)。
+    「誤差なし」と読まれないように None にする。残差が 0 のデータで求まった 0 はそのまま出す。
+    """
+    fit = project.last_fit
+    insensitive = set(fit.insensitive) if fit is not None else set()
+    out: dict[str, Any] = {}
+    for p in project.params:
+        refined = (p.is_free or p.tie is not None) and p.name not in insensitive
+        out[p.name] = _json_parameter(p.value, p.esd if refined else None, p.is_free)
+    return out
+
+
+def _json_spread(s: Spread) -> dict[str, Any]:
+    return {
+        "name": s.name,
+        "value": s.value,
+        "esd": s.esd,
+        "low": s.low,
+        "high": s.high,
+        "shift": s.shift,
+        "ratio": s.ratio,
+        "where": s.where,
+    }
+
+
+def _json_check(res: StabilityResult) -> dict[str, Any]:
+    """点検の詳しい結果。重量分率の名前は表示の言語で変わるので、キーにせず name の値に入れる。"""
+    return {
+        "n_free": res.n_free,
+        "scale": res.scale,
+        "need_same": res.need_same,
+        "correlation_factor": res.correlation_factor,
+        "model_flag": res.model_flag,
+        "seconds": res.seconds,
+        "has_better": res.better is not None,
+        "starts": [
+            {
+                "index": s.index,
+                "status": s.status,
+                "rwp": s.rwp,
+                "increase": s.increase,
+                "message": s.message,
+            }
+            for s in res.starts
+        ],
+        "start_spread": [_json_spread(s) for s in res.start_spread],
+        "models": [
+            {
+                "title": m.title,
+                "kind": m.kind,
+                "delta_free": m.delta_free,
+                "status": m.status,
+                "rwp": m.rwp,
+                "increase": m.increase,
+                "message": m.message,
+                "comparable": m.comparable,
+                "moved": _json_spread(m.moved) if m.moved is not None else None,
+            }
+            for m in res.models
+        ],
+        "model_spread": [_json_spread(s) for s in res.model_spread],
+    }
 
 
 # ---------------------------------------------------------------- サブコマンド
@@ -234,15 +416,20 @@ def _set_cycles(recipe: Recipe, cycles: int) -> None:
 
 
 def cmd_refine(args: argparse.Namespace) -> int:
-    from kaisetsu.io.project import load_project, save_project
+    return _run_with_json(args, _refine)
+
+
+def _refine(args: argparse.Namespace) -> tuple[int, dict[str, Any] | None]:
+    from kaisetsu.io.project import load_project_with_notes, save_project
     from kaisetsu.refine.recipe import pdf_recipe, standard_recipe
 
     path = Path(args.project)
-    project = load_project(path)
+    project, load_notes = load_project_with_notes(path)
     err = _check_args(project, args)
     if err:
         print(err)
-        return 2
+        return 2, None
+    notes: list[str] = []
     t0 = time.perf_counter()
     cycles = DEFAULT_CYCLES if args.cycles is None else args.cycles
     if args.recipe == "current":
@@ -253,7 +440,7 @@ def cmd_refine(args: argparse.Namespace) -> int:
                     "(--recipe standard を使ってください)"
                 )
             )
-            return 1
+            return 1, None
         _say(
             args.quiet,
             tr(
@@ -271,12 +458,13 @@ def cmd_refine(args: argparse.Namespace) -> int:
             if getattr(args, name) != unset
         ]
         if ignored:
-            print(
+            notes.append(
                 tr(
                     "PDF の手順では使わない指定です(無視します): {options}",
                     options=", ".join(ignored),
                 )
             )
+            print(notes[-1])
         pdf = pdf_recipe(
             args.phase or "*",
             coordinates=not args.no_coordinates,
@@ -333,8 +521,19 @@ def cmd_refine(args: argparse.Namespace) -> int:
     out = _out_path(path, args.out)
     save_project(project, out)
     print(tr("保存: {path}", path=out))
-    _save_outputs(project, args)
-    return 0
+    written, skipped = _save_outputs(project, args)
+    if not args.json:
+        return 0, None
+    total = project.rfactors().get("total")
+    return 0, _json_payload(
+        "refine",
+        rwp=total.rwp if total is not None else None,
+        chi2=total.chi2 if total is not None else None,
+        converged=project.last_fit.success if project.last_fit is not None else None,
+        parameters=_json_parameters(project),
+        warnings=[*load_notes, *project.diagnostics(), *notes, *skipped],
+        outputs={"project": str(out), **written},
+    )
 
 
 def cmd_search(args: argparse.Namespace) -> int:
@@ -405,10 +604,14 @@ def cmd_scan(args: argparse.Namespace) -> int:
 
 
 def cmd_check(args: argparse.Namespace) -> int:
-    from kaisetsu.io.project import load_project
+    return _run_with_json(args, _check)
+
+
+def _check(args: argparse.Namespace) -> tuple[int, dict[str, Any] | None]:
+    from kaisetsu.io.project import load_project_with_notes
     from kaisetsu.refine.search import default_jobs, stability_check
 
-    project = load_project(Path(args.project))
+    project, load_notes = load_project_with_notes(Path(args.project))
     try:
         res = stability_check(
             project,
@@ -421,12 +624,26 @@ def cmd_check(args: argparse.Namespace) -> int:
         )
     except ValueError as exc:
         print(exc)
-        return 2
+        return 2, None
     print(res.summary())
     if args.record:
         Path(args.record).write_text(res.record(), encoding="utf-8")
         print(tr("点検の記録: {path}", path=args.record))
-    return 0
+    if not args.json:
+        return 0, None
+    return 0, _json_payload(
+        "check",
+        rwp=res.rwp,
+        chi2=res.chi2,
+        converged=None,  # 何回も解き直す点検なので、1 つの収束の可否は無い
+        parameters=(
+            {name: _json_parameter(*v) for name, v in res.base_parameters.items()}
+            or _json_parameters(project)
+        ),
+        warnings=[*load_notes, *res.warnings()],
+        outputs={"record": str(Path(args.record))} if args.record else {},
+        check=_json_check(res),
+    )
 
 
 def cmd_calc(args: argparse.Namespace) -> int:
@@ -606,6 +823,14 @@ def _add_output_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("-q", "--quiet", action="store_true", help=tr("経過を出さない"))
 
 
+def _add_json_option(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--json",
+        action="store_true",
+        help=tr("結果を JSON で標準出力に出す(経過とメッセージは標準エラーに出す)"),
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="kaisetsu",
@@ -678,6 +903,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("-v", "--verbose", action="store_true", help=tr("精密化のログを全部出す"))
     _add_output_options(p)
+    _add_json_option(p)
     p.set_defaults(func=cmd_refine)
 
     p = sub.add_parser(
@@ -772,6 +998,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--record", help=tr("点検の記録(解き直しの全部と値の動き)を書き出すテキストファイル")
     )
     p.add_argument("-q", "--quiet", action="store_true", help=tr("経過を出さない"))
+    _add_json_option(p)
     p.set_defaults(func=cmd_check)
 
     p = sub.add_parser("calc", help=tr("精密化せずにパターンを計算して R 因子と診断を出す"))
@@ -856,13 +1083,20 @@ def _pop_language(argv: list[str]) -> str | None:
 
     説明文を作る前に言語を決めるため先に読む。サブコマンドの前でも後ろでも書けるよう、
     argparse に渡す前に取り除く(トップの --lang は --help に出すためだけのもの)。
+
+    値の無い --lang(後ろに何も無いか、- で始まるオプションが続く)と、-- より後ろは、そのまま残す。
+    前者は argparse が引数の誤りとして断る(--lang --json で --json を値として飲み込まないように)。
+    値は en_US や 中文 のような書き方もそのまま返す(`normalize_language` がそろえる)。
     """
     lang: str | None = None
     out: list[str] = []
     i = 0
     while i < len(argv):
         a = argv[i]
-        if a == "--lang" and i + 1 < len(argv):
+        if a == "--":
+            out.extend(argv[i:])
+            break
+        if a == "--lang" and i + 1 < len(argv) and not argv[i + 1].startswith("-"):
             lang = argv[i + 1]
             i += 2
             continue

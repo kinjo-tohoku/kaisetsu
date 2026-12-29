@@ -55,6 +55,55 @@ kaisetsu --help
 `--lang en` / `--lang zh`(または環境変数 `KAISETSU_LANG`)で、ログ・注意・要約が英語・中国語になる
 (書き出す CSV の列名は言語によらず同じ)。
 
+### 結果を JSON で受け取る(`--json`)
+
+`refine` と `check` は、`--json` を付けると結果を 1 つの JSON オブジェクトとして標準出力に出す。
+他のプログラムから呼ぶときに使う。
+
+```
+kaisetsu refine sample.kaisetsu.json --json > result.json
+kaisetsu check sample.kaisetsu.json --json -q > check.json
+```
+
+- 標準出力は JSON だけ(UTF-8)。経過、`-v` のログ、結果の表示、保存の通知、エラーは標準エラーに出す。
+  `-q` は、`--json` が無いときと同じく経過を出さない。
+- 計算結果、保存するファイル、終了コードは `--json` の有無で変わらない。0 以外で終わったときは、
+  標準出力は空。
+  - 0: 正常に終わった(収束しなかったときも 0。`converged` で見分ける)
+  - 1: 実行時のエラー(ファイルが無い、書き出せないなど)。`refine --recipe current` で、動かす
+    パラメータが無いときも 1
+  - 2: 引数や前提の誤り。`check` で、動かすパラメータが無いときも 2
+  - 130: 中断した
+- キーの名前は `--lang` によらず同じ。`warnings` や `message` などの文は表示の言語になる。
+- 該当しない項目と、`NaN`・無限大になった値は `null`。
+
+| キー | 中身 |
+|---|---|
+| `schema_version` | JSON の形の版(いまは 1) |
+| `command` | `"refine"` か `"check"` |
+| `rwp` | Rwp。% ではなく比率(8.5% なら 0.085)。複数のデータがあれば全体の値 |
+| `chi2` | χ²(`rwp` と同じく全体の値) |
+| `converged` | 最後の最小二乗が収束したか。`check` では `null` |
+| `parameters` | パラメータ名 → `{"value", "esd", "vary"}`(全パラメータ)。`vary` は精密化変数か |
+| `warnings` | 注意の文の配列(無ければ空)。`-q` でも省かない。古い版で保存したプロジェクトの注意も入る |
+| `outputs` | 書き出したファイルのパス。`project` `csv` `reflections` `unexplained` `cif` `pdcif` `record` |
+| `check` | `check` の詳しい結果(下)。`refine` では `null` |
+
+`esd` は、固定したパラメータと、データに感度が無くて求まらなかったものが `null`(残差が 0 の計算
+データなどで、求まった `esd` が 0 になったときは `0.0`)。ほかのパラメータに拘束で従うもの(立方晶の
+b、c など)は、`vary` が `false` でも `esd` を持つ。
+
+`check` では、`rwp`・`chi2`・`parameters` は、解き直しと比べる基準の精密化の値になる。`check` の中身:
+
+- `n_free`(変数の数)、`scale`(初期値をずらした幅)、`need_same`(同じ残差とみなす増減の割合)、
+  `correlation_factor`、`model_flag`(esd の何倍を超えたら知らせるか)、`seconds`、`has_better`
+  (今より良い解が見つかったか)
+- `starts`: 初期値を変えた解き直し 1 回ずつ(`index`、`status`、`rwp`、`increase`、`message`)
+- `models`: 補正モデルを変えた解き直し 1 つずつ(`title`、`kind`、`delta_free`、`status`、`rwp`、
+  `increase`、`message`、`comparable`、`moved`)
+- `start_spread`、`model_spread`: 解き直しのあいだでの値の動き(`name`、`value`、`esd`、`low`、`high`、
+  `shift`、`ratio`、`where`)。2 相以上のときの重量分率もここに入り、その `name` は表示の言語になる
+
 ## スクリプト例(Rietveld 精密化)
 
 ```python
