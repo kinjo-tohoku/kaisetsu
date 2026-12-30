@@ -37,9 +37,14 @@ def _instrument(sh_l: float, rad: Radiation | None = None) -> CWInstrument:
 
 
 def _synthetic(
-    sh_l: float, *, rad: Radiation | None = None, hump: bool = False, seed: int = 5
+    sh_l: float,
+    *,
+    rad: Radiation | None = None,
+    hump: bool = False,
+    seed: int = 5,
+    top: float = 20000.0,
 ) -> PowderData:
-    """合成 LaB6(18〜80°、最大 2 万カウント、背景 30)。hump なら 40° に幅 10° のこぶを乗せる。"""
+    """合成 LaB6(18〜80°、最大 top カウント、背景 30)。hump なら 40° に幅 10° のこぶを乗せる。"""
     x = np.arange(18.0, 80.0, 0.02)
     sim = Project("sim")
     sim.add_phase(Structure.from_cif(str(LAB6_CIF)).copy(), name="L")
@@ -48,7 +53,7 @@ def _synthetic(
     )
     sim.build_parameters()
     y_peaks = sim.calculate(0).y_bragg
-    y_true = 20000.0 * y_peaks / y_peaks.max() + 30.0
+    y_true = top * y_peaks / y_peaks.max() + 30.0
     if hump:
         sigma = 10.0 / (2.0 * np.sqrt(2.0 * np.log(2.0)))
         y_true = y_true + 3000.0 * np.exp(-0.5 * ((x - 40.0) / sigma) ** 2)
@@ -99,6 +104,92 @@ def test_asymmetry_trial_keeps_the_setting_when_it_already_fits() -> None:
     assert not p.vary and p.value == pytest.approx(SH_L_SETTING)
     assert any("良くなりません" in line for line in _log_of(proj, "非対称を試す"))
     assert abs(proj.params["L:cell:a"].value - A_TRUE) < 2e-4
+
+
+@pytest.mark.parametrize("truth", [0.0, 0.004])
+def test_asymmetry_trial_sets_zero_when_the_peaks_have_no_asymmetry(truth: float) -> None:
+    """ピークに非対称がほとんど無いデータでは、SH/L は 0 と区別できない。0 に固定して採る。
+
+    「SH/L が決まらない」「下限の 0 に張り付いた」を理由に、合わない装置の設定の値(実験室 X 線の
+    プリセットは 0.04)に戻していた(Rowles の試料 1a: Rwp 6.3%、0 にすれば 5.5%)。
+    """
+    setting = 0.05
+    data = _synthetic(truth, top=8000.0, seed=6)
+    proj = _project(data, sh_l=setting)
+    standard_recipe("*", "h0", humps=False, cell_scan=False).run(proj)
+    p = proj.params["h0:inst:sh_l"]
+    lines = _log_of(proj, "非対称を試す")
+    assert len(lines) == 1 and "0(非対称なし)にしました" in lines[0], lines
+    assert not p.vary and p.value == 0.0
+    inst = proj.histograms[0].instrument
+    assert isinstance(inst, CWInstrument) and inst.s_l == inst.h_l == 0.0
+    assert abs(proj.params["L:cell:a"].value - A_TRUE) < 2e-4
+
+    fixed = _project(data, sh_l=setting)
+    standard_recipe("*", "h0", humps=False, cell_scan=False, asymmetry=False).run(fixed)
+    assert proj.rfactors()["total"].rwp < 0.9 * fixed.rfactors()["total"].rwp
+    # 0 にしたあとでも、自分で動かし直せる(0 のところで微分が消えて止まらない)
+    proj.vary("h0:inst:sh_l")
+    column = [q.name for q in proj.params.free()].index("h0:inst:sh_l")
+    assert np.linalg.norm(proj.jacobian(proj.residuals())[:, column]) > 0.0
+    assert proj.refine().success
+
+
+def test_zero_asymmetry_is_adopted_with_an_impossible_value_that_appears_without_it_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SH/L が 0 と区別できず、SH/L を動かさなくても出るあり得ない値もあるときも、0 にして採る。"""
+    assess_module = importlib.import_module("kaisetsu.refine.search.assess")
+
+    real = assess_module.assess
+    calls = {"n": 0}
+
+    def fake(project: Project) -> object:
+        calls["n"] += 1
+        result = real(project)
+        if calls["n"] > 1:  # 試行、対照、SH/L = 0 のどれでも同じ問題が出る
+            result.issues.append(
+                assess_module.Issue("occ_range", "L:La:occ", True, "試験用のあり得ない値")
+            )
+        return result
+
+    monkeypatch.setattr(assess_module, "assess", fake)
+    proj = _project(_synthetic(0.0, top=8000.0, seed=6), sh_l=0.05)
+    standard_recipe("*", "h0", humps=False, cell_scan=False).run(proj)
+    p = proj.params["h0:inst:sh_l"]
+    assert calls["n"] == 4  # 試行の前、試行のあと、対照、SH/L = 0
+    assert not p.vary and p.value == 0.0
+    lines = _log_of(proj, "非対称を試す")
+    assert len(lines) == 1 and "0(非対称なし)にしました" in lines[0], lines
+    assert "試験用のあり得ない値" in lines[0] and "非対称のせいではありません" in lines[0]
+
+
+def test_asymmetry_trial_goes_back_to_the_setting_when_zero_gives_an_impossible_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SH/L = 0 にして解き直すと新しくあり得ない値が出るなら、装置の設定の値に戻す。"""
+    assess_module = importlib.import_module("kaisetsu.refine.search.assess")
+
+    real = assess_module.assess
+    calls = {"n": 0}
+
+    def fake(project: Project) -> object:
+        calls["n"] += 1
+        result = real(project)
+        if calls["n"] == 3:  # SH/L = 0 に固定して解き直したあと
+            result.issues.append(
+                assess_module.Issue("occ_range", "L:La:occ", True, "試験用のあり得ない値")
+            )
+        return result
+
+    monkeypatch.setattr(assess_module, "assess", fake)
+    proj = _project(_synthetic(0.0, top=8000.0, seed=6), sh_l=0.05)
+    standard_recipe("*", "h0", humps=False, cell_scan=False).run(proj)
+    p = proj.params["h0:inst:sh_l"]
+    assert calls["n"] == 3  # 試行の前、試行のあと、SH/L = 0
+    assert not p.vary and p.value == pytest.approx(0.05)
+    lines = _log_of(proj, "非対称を試す")
+    assert len(lines) == 1 and "採りません" in lines[0] and "sh_l" in lines[0], lines
 
 
 def test_asymmetry_trial_is_rejected_when_an_impossible_value_appears(

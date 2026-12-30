@@ -53,6 +53,7 @@ if TYPE_CHECKING:
     from kaisetsu.refine.lsq import FitResult
     from kaisetsu.refine.parameters import Parameter
     from kaisetsu.refine.project import HistogramEntry, Project
+    from kaisetsu.refine.search.assess import Assessment
     from kaisetsu.scattering.radiation import Radiation
 
 FloatArray = npt.NDArray[np.float64]
@@ -1064,6 +1065,10 @@ class Recipe:
         Rwp 4.35 → 2.47% で陽イオンの U_iso が負になるとして採らず、最後の段階で同じサイトが負に
         なって 4.38% で終わっていた。docs/validation/auto_vs_manual.md の 6 節)。
 
+        基準を超えて良くなるのに、SH/L だけが決まらない(0 と区別できない)・下限の 0 に張り付いた
+        ときは、ピークに非対称が無いということなので、装置の設定の値に戻さず、SH/L = 0 に固定して
+        解き直す。それでも基準を超えて良ければ採る(`_zero_asymmetry`)。
+
         ヒストグラムが 2 つ以上あるときは、1 つずつ別々に試す。まとめて動かしてまとめて判定すると、
         非対称の効かない高角だけのヒストグラムで SH/L が決まらないだけで、効いているヒストグラムの
         分まで捨てていた(15〜50°、50〜100°、100〜140° の 3 本に分けて測ったモナズ石型の固溶体:
@@ -1093,7 +1098,7 @@ class Recipe:
         iteration_progress: Callable[[int, float], None] | None,
     ) -> FitResult | None:
         """`_asymmetry_trial` の 1 回分: names の SH/L を動かして、採るか戻すかを決める。"""
-        from kaisetsu.refine.search.assess import Assessment, assess
+        from kaisetsu.refine.search.assess import assess
         from kaisetsu.refine.search.criteria import reduction, thresholds
         from kaisetsu.refine.undo import UndoState
 
@@ -1147,8 +1152,12 @@ class Recipe:
             f"{n.split(':')[0]}: {start[n]:.3g} → {project.params[n].value:.3g}" for n in names
         )
         enough = math.isfinite(gain) and gain >= need
+        # SH/L が小さいほうへ動いて、0 と区別できない(決まらない、または下限の 0 に張り付いた)か
+        near_zero: set[tuple[str, str]] = set()
+        if all(project.params[n].value < start[n] for n in names):
+            near_zero = {(kind, n) for n in names for kind in ("undetermined", "at_bound")}
         shared: set[tuple[str, str]] = set()
-        if new and enough:
+        if enough and new - near_zero:
             # あり得ない値が、SH/L を動かさなくても出るものかを対照で確かめる。対照のあいだのログと
             # 番人の記録は残さない(採るなら試行の結果に、採らないなら試行の前に戻す)
             trial = UndoState.capture(project)
@@ -1193,19 +1202,47 @@ class Recipe:
             for seen in control:
                 shared |= new & seen.hard_keys
             new = new - shared
-            if not new:
+            if not new - near_zero:
                 trial.restore(project)
                 self._guard_fixed, self._guard_declined, self._guard_declined_final = trial_guard
+        zero = False
+        if new and enough and not new - near_zero:
+            # ピークに非対称が無い。合わない装置の設定の値には戻さず、0 に固定して解き直す
+            try:
+                found = self._zero_asymmetry(
+                    project, step, names, before, need, shared, iteration_progress
+                )
+            except BaseException:
+                state.restore(project)
+                self._guard_fixed = guard_fixed
+                self._guard_declined = guard_declined
+                self._guard_declined_final = guard_declined_final
+                raise
+            if found is not None:
+                res, after = found
+                gain = (before.ssq - after.ssq) / after.ssq
+                zero, new = True, set()
         if not new and enough:
-            text = tr(
-                "非対称 SH/L を動かしました({values}。Rwp {before:.2f}% → {after:.2f}%、"
-                "残差 {gain:.1f}% 減)。低角のピークの裾が、装置の設定の値では合って"
-                "いませんでした。格子定数にも効く補正です",
-                values=values,
-                before=100 * before.rwp,
-                after=100 * after.rwp,
-                gain=100 * reduction(gain),
-            )
+            if zero:
+                text = tr(
+                    "非対称 SH/L を 0(非対称なし)にしました({values}。Rwp {before:.2f}% → "
+                    "{after:.2f}%、残差 {gain:.1f}% 減)。動かすと 0 と区別できない値になり、"
+                    "装置の設定の値より合います。格子定数にも効く補正です",
+                    values=", ".join(f"{n.split(':')[0]}: {start[n]:.3g} → 0" for n in names),
+                    before=100 * before.rwp,
+                    after=100 * after.rwp,
+                    gain=100 * reduction(gain),
+                )
+            else:
+                text = tr(
+                    "非対称 SH/L を動かしました({values}。Rwp {before:.2f}% → {after:.2f}%、"
+                    "残差 {gain:.1f}% 減)。低角のピークの裾が、装置の設定の値では合って"
+                    "いませんでした。格子定数にも効く補正です",
+                    values=values,
+                    before=100 * before.rwp,
+                    after=100 * after.rwp,
+                    gain=100 * reduction(gain),
+                )
             if shared:
                 text = tr(
                     "{text}。あり得ない値({problems})が出ますが、非対称を動かさずに同じ変数を"
@@ -1241,6 +1278,57 @@ class Recipe:
         self._guard_declined_final = guard_declined_final
         self._log(project, step, text)
         return None
+
+    def _zero_asymmetry(
+        self,
+        project: Project,
+        step: Step,
+        names: list[str],
+        before: Assessment,
+        need: float,
+        shared: set[tuple[str, str]],
+        iteration_progress: Callable[[int, float], None] | None,
+    ) -> tuple[FitResult, Assessment] | None:
+        """names の SH/L を 0 に固定して解き直し、before より基準を超えて良ければ、その結果を返す。
+
+        SH/L を動かした試行のすぐあとに呼ぶ(ほかの変数は、その試行の値から始める)。shared は、
+        SH/L を動かさなくても出るので理由にしない、あり得ない値。採れなければ None(プロジェクトは
+        呼んだ側が元に戻す)。
+        """
+        from kaisetsu.refine.search.assess import assess
+
+        for n in names:
+            project.params[n].value = 0.0
+            project.params[n].vary = False
+        project.params.evaluate_ties()
+        project.params.apply_all()
+        project.invalidate_results()
+        held = project.hold_model_weights
+        project.hold_model_weights = True  # before と同じ重みで比べる
+        try:
+            snapshot = project.snapshot()
+            res = project.refine(
+                max_cycles=step.max_cycles,
+                progress=iteration_progress,
+                le_bail_cycles=3 if _has_le_bail(project) else 0,
+            )
+            if self.guard_widths:
+                res = self._guard_widths(
+                    project, step, snapshot, res, iteration_progress, final=False
+                )
+            after = assess(project)
+        except (PatternSizeError, ValueError, np.linalg.LinAlgError):
+            return None
+        finally:
+            project.hold_model_weights = held
+        new = {
+            k
+            for k in after.hard_keys - before.hard_keys - shared
+            if not (k[0] == "undetermined" and k[1] in before.free)
+        }
+        if new or not after.ssq > 0.0 or (before.ssq - after.ssq) / after.ssq < need:
+            return None
+        return res, after
 
     def _structure_check(
         self,

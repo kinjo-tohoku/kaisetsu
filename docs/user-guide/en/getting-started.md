@@ -167,7 +167,7 @@ together with the values by Ctrl+Z ("Undo last refinement").
 For synchrotron data (λ < 1.2 Å) the asymmetry SH/L is refined as well. For laboratory X-ray and
 constant-wavelength neutron data, the last trial, "Try asymmetry", refines SH/L after the structure has
 been fitted and keeps it only if the fit improves significantly (the log gives the SH/L value and Rwp before
-and after). Asymmetry is the tail that low-angle peaks show on their low-angle side; if the value in the
+and after). If the refined value cannot be distinguished from 0, SH/L is set to 0 (no asymmetry). Asymmetry is the tail that low-angle peaks show on their low-angle side; if the value in the
 instrument settings is smaller than the real one, the tail is absorbed as a peak shift and the lattice
 parameters are biased (0.03–0.04% in real neutron examples). In the dialog of Refine →
 "Refine with standard recipe…" you can choose automatic / refine / fixed (choose "fixed" to keep a value
