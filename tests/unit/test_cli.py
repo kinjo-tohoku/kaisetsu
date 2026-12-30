@@ -373,6 +373,23 @@ ASSERT_KEYS = {
 }
 
 
+@pytest.mark.parametrize("argv", [["search", "p"], ["scan", "p", "Ni:cell:a"], ["check", "p"]])
+def test_jobs_can_be_shortened_next_to_json(
+    argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--j は --jobs と --json のどちらにも読めるが、--json の無かった版と同じく --jobs のこと。"""
+    parser = build_parser()
+    for short in (["--j", "3"], ["--j=3"], ["--jo", "3"], ["--jobs", "3"]):
+        args = parser.parse_args([*argv, *short])
+        assert (args.jobs, args.json) == (3, False)
+        assert parser.parse_args([*argv, "--json", *short]).json is True
+    assert parser.parse_args(argv).jobs == 0
+    with pytest.raises(SystemExit):
+        parser.parse_args([argv[0], "--help"])
+    out = capsys.readouterr().out
+    assert "--jobs" in out and "--j " not in out  # 説明には出さない
+
+
 def _json_cli(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, dict[str, Any], str]:
     """--json で動かし、標準出力の全体を 1 つの JSON として読む(終了コード、JSON、標準エラー)。"""
 
@@ -1638,10 +1655,13 @@ def test_json_turns_values_that_are_not_finite_into_null(
     assert code == 0 and data["rwp"] is None and data["chi2"] is None
 
 
-def test_json_is_written_in_utf8(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Windows でパイプにつなぐと標準出力は cp932 などになるが、JSON は UTF-8 で出す。
+def test_json_reads_the_same_in_any_encoding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """JSON は ASCII だけなので、受け取る側が UTF-8 で読んでも cp932 で読んでも同じになる。
 
-    標準出力の文字コードは元に戻し、そのあとの普通の出力は cp932 のままにする。
+    日本語の Windows では、PowerShell や subprocess(text=True)が、出力を cp932 として読む。
+    標準出力の文字コードは変えないので、そのあとの普通の出力は今までどおり。
     """
     res = _fake_result(base_parameters={"硫酸鉛 é:cell:a": (8.48, None, False)})
     monkeypatch.setattr(search, "stability_check", lambda *_a, **_k: res)
@@ -1650,27 +1670,33 @@ def test_json_is_written_in_utf8(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     with monkeypatch.context() as m:
         m.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp932"))
         assert main(["check", pf, "-q", "--json"]) == 0
-        assert (sys.stdout.encoding, sys.stdout.errors) == ("cp932", "replace")
+        assert sys.stdout.encoding == "cp932"
         written = raw.getvalue()
         print("続きの出力", flush=True)
         assert main(["check", pf, "-q"]) == 0
         sys.stdout.flush()
         after = raw.getvalue()[len(written) :].decode("cp932")
-    assert list(json.loads(written.decode("utf-8"))["parameters"]) == ["硫酸鉛 é:cell:a"]
+    assert written.isascii()
+    for encoding in ("utf-8", "cp932", "gbk", "cp1252"):
+        assert list(json.loads(written.decode(encoding))["parameters"]) == ["硫酸鉛 é:cell:a"]
     assert after.splitlines() == ["続きの出力", *res.summary().splitlines()]
 
 
-def test_json_restores_the_encoding_when_writing_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_json_that_cannot_be_written_is_an_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """結果を標準出力に書けなかったら(ディスクがいっぱいなど)、終了コードを 0 にしない。"""
+
     class Broken(io.BytesIO):
         def write(self, _data: object) -> int:
             raise OSError("書けません")
 
-    stream = io.TextIOWrapper(Broken(), encoding="cp932", errors="strict", write_through=True)
+    pf = str(_project_file(tmp_path))
+    capsys.readouterr()
     with monkeypatch.context() as m:
-        m.setattr(sys, "stdout", stream)
-        with pytest.raises(OSError, match="書けません"):
-            _run_with_json(argparse.Namespace(json=True), lambda _args: (0, {"a": 1}))
-    assert (stream.encoding, stream.errors) == ("cp932", "strict")
+        m.setattr(sys, "stdout", io.TextIOWrapper(Broken(), encoding="cp932", write_through=True))
+        assert main(["calc", pf, "-q", "--json"]) == 1
+    assert capsys.readouterr().err.splitlines()[-1] == "エラー: 書けません"
 
 
 def test_json_keeps_paths_that_are_not_valid_utf8(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1687,10 +1713,9 @@ def test_json_keeps_paths_that_are_not_valid_utf8(monkeypatch: pytest.MonkeyPatc
         m.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp932"))
         assert _run_with_json(args, lambda _args: (0, paths)) == 0
         written = raw.getvalue()
-    text = written.decode("utf-8")
+    text = written.decode("ascii")
     assert json.loads(text) == paths
     assert "a\\udcff.csv" in text and "a?.csv" not in text
-    assert '"結果": "計算结果 é 😀.csv"' in text  # ふつうの文字はそのまま
     # 文字コードを変えられない出力先でも同じ
     buffer = io.StringIO()
     with contextlib.redirect_stdout(buffer):

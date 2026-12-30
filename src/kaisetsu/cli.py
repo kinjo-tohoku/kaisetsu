@@ -24,7 +24,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import re
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -207,6 +206,10 @@ def _run_with_json(
 
     run の中で標準出力に出す文(経過、結果の表示、保存の通知、引数の誤り)は、そのまま標準エラーに
     回す。結果の無い終わり方(引数の誤りなど)では、標準出力には何も出さない。
+
+    JSON は ASCII だけで書く(日本語などは `\\uXXXX`)。日本語の Windows では、PowerShell や Python の
+    subprocess(text=True)が受け取った出力を cp932 として読むので、UTF-8 で書くと文が化けたり、
+    JSON として読めなくなったりする。ASCII だけなら、どの文字コードで読んでも同じになる。
     """
     if not args.json:
         return run(args)[0]
@@ -214,39 +217,9 @@ def _run_with_json(
         code, payload = run(args)
     if payload is None:
         return code
-    text = json.dumps(_sanitize_json(payload), ensure_ascii=False, allow_nan=False, indent=2)
-    _print_utf8(_escape_surrogates(text))
+    text = json.dumps(_sanitize_json(payload), ensure_ascii=True, allow_nan=False, indent=2)
+    print(text, flush=True)  # 書けなかったときに、ここで例外にする
     return code
-
-
-def _escape_surrogates(text: str) -> str:
-    r"""JSON の文のうち、UTF-8 で書けない単独サロゲートだけを \uXXXX にする。
-
-    Linux などでは、UTF-8 として読めないバイトを含むファイル名がサロゲートの入った文字列になる。
-    そのまま書くと「?」に化けて、受け取った側がファイルを見つけられない。
-    """
-    return re.sub(r"[\ud800-\udfff]", lambda m: f"\\u{ord(m.group()):04x}", text)
-
-
-def _print_utf8(text: str) -> None:
-    """標準出力に UTF-8 で書く。標準出力の文字コードは、書いたあと元に戻す。
-
-    Windows でパイプにつなぐと標準出力は cp932 などになるが、JSON の文字コードは UTF-8。戻すのは、
-    他の Python のプログラムから main を呼んだときに、そのあとの出力まで UTF-8 にしないため。
-    """
-    stream: Any = sys.stdout
-    before: dict[str, Any] | None = None
-    try:
-        settings = {"encoding": stream.encoding, "errors": stream.errors}
-        stream.reconfigure(encoding="utf-8", errors="replace")
-        before = settings
-    except (AttributeError, ValueError):  # 文字コードを持たない出力先(StringIO など)
-        pass
-    try:
-        print(text, flush=True)
-    finally:
-        if before is not None:
-            stream.reconfigure(**before)
 
 
 def _json_payload(
@@ -1057,6 +1030,12 @@ def _add_output_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("-q", "--quiet", action="store_true", help=tr("経過を出さない"))
 
 
+def _add_jobs_option(p: argparse.ArgumentParser, text: str) -> None:
+    """--jobs を足す。--json もあるコマンドでは --j と略せなくなるので、--j も同じ意味で受ける。"""
+    p.add_argument("--jobs", type=int, default=0, help=text)
+    p.add_argument("--j", dest="jobs", type=int, default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+
+
 def _add_json_option(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--json",
@@ -1166,11 +1145,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--record",
         help=tr("探索の記録(条件、試した手の全部と採否の理由)を書き出すテキストファイル"),
     )
-    p.add_argument(
-        "--jobs",
-        type=int,
-        default=0,
-        help=tr(
+    _add_jobs_option(
+        p,
+        tr(
             "候補を同時に試すプロセスの数(既定は計算機に合わせて決める。1 なら順に試す。結果は同じ)"
         ),
     )
@@ -1195,11 +1172,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--span", type=float, help=tr("振る幅(今の値 ± 幅)。省略すると esd の 8 倍から自動で決める")
     )
     p.add_argument("--points", type=int, default=11, help=tr("点の数(既定 11)"))
-    p.add_argument(
-        "--jobs",
-        type=int,
-        default=0,
-        help=tr("同時に精密化するプロセスの数(既定は計算機に合わせて決める。1 なら順に)"),
+    _add_jobs_option(
+        p, tr("同時に精密化するプロセスの数(既定は計算機に合わせて決める。1 なら順に)")
     )
     p.add_argument("--csv", help=tr("値ごとの残差の表を書き出す CSV"))
     p.add_argument("-q", "--quiet", action="store_true", help=tr("経過を出さない"))
@@ -1224,11 +1198,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--no-models", action="store_true", help=tr("補正モデルを変えた解き直しをしない")
     )
-    p.add_argument(
-        "--jobs",
-        type=int,
-        default=0,
-        help=tr("同時に精密化するプロセスの数(既定は計算機に合わせて決める。1 なら順に)"),
+    _add_jobs_option(
+        p, tr("同時に精密化するプロセスの数(既定は計算機に合わせて決める。1 なら順に)")
     )
     p.add_argument(
         "--record", help=tr("点検の記録(解き直しの全部と値の動き)を書き出すテキストファイル")

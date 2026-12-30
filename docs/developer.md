@@ -66,8 +66,13 @@ kaisetsu check sample.kaisetsu.json --json -q > check.json
 kaisetsu lattice map_*.xy --cif CeO2.cif --preset synchrotron --json -q > cells.json
 ```
 
-- 標準出力は JSON だけ(UTF-8)。経過、`-v` のログ、結果の表示、保存の通知、エラーは標準エラーに出す。
+- 標準出力は JSON だけ。経過、`-v` のログ、結果の表示、保存の通知、エラーは標準エラーに出す。
   `-q` は、`--json` が無いときと同じく経過を出さない。
+- JSON は ASCII だけで書く。日本語などは `\u8a08` の形になり、JSON として読むと元の文字に戻る。端末や
+  呼び出す側のプログラムの文字コードによらず、そのまま読める。
+- Windows PowerShell 5.1 の `>` は、ファイルを UTF-16 で書く。ほかのプログラムで開くファイルにするときは、
+  `kaisetsu refine sample.kaisetsu.json --json | Set-Content -Encoding ascii result.json` とする
+  (コマンドプロンプトと PowerShell 7 の `>` は、そのままでよい)。
 - 計算結果、保存するファイル、終了コードは `--json` の有無で変わらない。
   - 0: 正常に終わった(収束しなかったときも 0。`converged` で見分ける)
   - 1: 実行時のエラー(ファイルが無い、書き出せないなど)。`refine --recipe current`、
@@ -99,7 +104,8 @@ kaisetsu lattice map_*.xy --cif CeO2.cif --preset synchrotron --json -q > cells.
 
 `esd` は、固定したパラメータと、データに感度が無くて求まらなかったものが `null`(残差が 0 の計算
 データなどで、求まった `esd` が 0 になったときは `0.0`)。ほかのパラメータに拘束で従うもの(立方晶の
-b、c など)は、`vary` が `false` でも `esd` を持つ。
+b、c など)は、`vary` が `false` でも `esd` を持つ。ただし、従う相手に 1 つでも求まらなかったものが
+あれば `null`。
 
 `check` では、`rwp`・`chi2`・`parameters` は、解き直しと比べる基準の精密化の値になる。`check` の中身:
 
