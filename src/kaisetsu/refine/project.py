@@ -4105,6 +4105,26 @@ class Project:
                 out[var] = out.get(var, 0.0) + coeff * c
         return out
 
+    def insensitive_names(self) -> tuple[str, ...]:
+        """直近の精密化でデータに感度が無く、esd が求まらなかった量(拘束で従うものも含む)。
+
+        `FitResult.insensitive` にあるのは精密化変数だけ。それに拘束で従う量(立方晶の b, c など)の
+        esd も、求まっていないのに 0 で入っている。
+        """
+        fit = self.last_fit
+        if fit is None or not fit.insensitive:
+            return ()
+        insensitive = set(fit.insensitive)
+        variables = {n: k for k, n in enumerate(fit.names)}
+        return tuple(
+            p.name
+            for p in self.params
+            if any(
+                c != 0.0 and var in insensitive
+                for var, c in self._linear_dependence(p.name, variables).items()
+            )
+        )
+
     def _phase_fraction_esd(
         self,
         hist: int,

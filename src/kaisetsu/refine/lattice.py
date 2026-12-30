@@ -112,6 +112,8 @@ class LatticeResult:
     warnings: list[str] = field(default_factory=list)
     elapsed: float = 0.0
     project: Project | None = field(default=None, repr=False)
+    #: データに感度が無くて esd が求まらなかった量(`cells` と `position` の esd には 0 で入る)
+    insensitive: tuple[str, ...] = ()
 
     def summary(self) -> str:
         if not self.ok:
@@ -591,6 +593,7 @@ def refine_lattice(
             + _diagnostics_for_lattice(proj, widths),
             elapsed=time.perf_counter() - t0,
             project=proj if keep_project else None,
+            insensitive=proj.insensitive_names(),
         )
     except Exception as exc:
         result = LatticeResult(

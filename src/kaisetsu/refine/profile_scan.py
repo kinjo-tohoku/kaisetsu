@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from kaisetsu.i18n import tr
-from kaisetsu.refine.search.criteria import MIN_DOF, f_critical
+from kaisetsu.refine.search.criteria import MIN_DOF, f_critical, is_exact
 from kaisetsu.refine.search.parallel import TrialPool
 
 if TYPE_CHECKING:
@@ -123,9 +123,15 @@ class ProfileScanResult:
         return min(good, key=lambda p: p.ssq)
 
     def increase(self, point: ProfilePoint) -> float:
-        """最小の点に対する残差の増加の割合 δ = (S − S_min) / S_min。"""
+        """最小の点に対する残差の増加の割合 δ = (S − S_min) / S_min。
+
+        最小の残差がちょうど 0(計算から作った雑音の無いデータ)のときは割れないので、同じ完全一致の
+        点は 0、それより悪い点は無限大にする。
+        """
         s_min = self.best.ssq
-        return (point.ssq - s_min) / s_min if s_min > 0.0 else 0.0
+        if s_min > 0.0:
+            return (point.ssq - s_min) / s_min
+        return 0.0 if is_exact(point.ssq, point.rwp) else float("inf")
 
     def interval(self, need: float) -> tuple[float | None, float | None]:
         """残差の増加が need 以下の範囲(下端, 上端)。走査の端まで越えなければその側は None。

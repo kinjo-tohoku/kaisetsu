@@ -50,6 +50,8 @@ class SequenceRow:
     esds: dict[str, float | None]
     elapsed: float
     message: str = ""
+    #: データに感度が無くて esd が求まらなかった量(`esds` には 0 で入る)
+    insensitive: tuple[str, ...] = ()
 
 
 @dataclass
@@ -297,6 +299,7 @@ def refine_sequence(
                 esds={n: project.params[n].esd for n in names if n in project.params},
                 elapsed=time.perf_counter() - t0,
                 message="; ".join(notes),
+                insensitive=project.insensitive_names(),
             )
             if still_bad:
                 # 悪い値(相転移で合わないモデルなど)を次のデータの初期値にしない。ただしここでは

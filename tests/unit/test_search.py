@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
 import numpy as np
@@ -138,6 +139,69 @@ def test_po_axes_for_uniaxial_systems() -> None:
 def test_same_size_move_needs_a_real_improvement() -> None:
     assert judge(_a(1000.0, 10), _a(990.0, 10)).accepted
     assert not judge(_a(1000.0, 10), _a(999.9, 10)).accepted
+
+
+def _exact(n_free: int, *, ssq: float = 0.0, hard: tuple[str, ...] = ()) -> Assessment:
+    """残差が 0(ssq を渡せば、丸めの誤差だけが残ったもの)の評価。"""
+    return dataclasses.replace(_a(ssq, n_free, hard=hard), rwp=0.0 if ssq == 0.0 else 1e-14)
+
+
+def test_judge_when_the_residual_before_is_exactly_zero() -> None:
+    """雑音の無い計算データでは残差がちょうど 0 になる。割り算で落ちず、改善とも失敗ともしない。"""
+    before = _exact(10)
+    # 変数を足す: 完全一致のままでも、改善ではないので採らない
+    v = judge(before, _exact(11))
+    assert not v.accepted and v.gain == 0.0 and "改善が足りない(残差の減少 +0.00%" in v.reason
+    assert not judge(before, _a(5.0, 11)).accepted
+    # 変数の数が同じ
+    v = judge(before, _exact(10))
+    assert not v.accepted and v.gain == 0.0 and "良くならない" in v.reason
+    assert judge(_exact(10, hard=("L:B:uiso",)), _exact(10)).accepted  # 問題が解けた
+    assert not judge(before, _a(5.0, 10)).accepted
+    # 変数を減らす: 完全一致のままなら増加 0、そうでなければ無限大
+    for after in (_exact(9), _exact(9, ssq=1e-20)):
+        v = judge(before, after, drop=True)
+        assert v.accepted and "残差の増加 +0.00%" in v.reason
+        assert judge(_exact(10, hard=("L:B:uiso",)), after).accepted
+    for drop, before_drop in ((True, before), (False, _exact(10, hard=("L:B:uiso",)))):
+        v = judge(before_drop, _a(5.0, 9), drop=drop)
+        assert not v.accepted and "悪くなる" in v.reason and "nan" not in v.reason
+    # あり得ない値が出たら、残差によらず採らない
+    v = judge(before, _exact(11, hard=("L:B:uiso",)))
+    assert not v.accepted and v.new_problems and v.gain == 0.0
+
+
+def test_judge_when_the_residual_becomes_exactly_zero() -> None:
+    """残差が 0 になった手は「計算が壊れた」ではなく、いちばん良い改善。"""
+    before = _a(1000.0, 10)
+    for n_free in (11, 10):
+        v = judge(before, _exact(n_free))
+        assert v.accepted and v.gain == float("inf") and "残差 100.00% 減" in v.reason
+    v = judge(before, _exact(9), drop=True)
+    assert v.accepted and "残差の増加 -100.00%" in v.reason
+    assert judge(_a(1000.0, 10, hard=("L:B:uiso",)), _exact(9)).accepted
+    # 前の残差も丸めの誤差だけなら、0 になっても改善とは数えない
+    v = judge(_exact(10, ssq=1e-20), _exact(11))
+    assert not v.accepted and v.gain == 0.0
+    assert reduction(float("inf")) == 1.0
+
+
+def test_a_loss_exactly_at_the_threshold_is_still_rejected() -> None:
+    """3% ちょうどの悪化は「届かない」に入らない。
+
+    割合を (後 − 前) / 前 で計算し直すと 0.029999999999999995 になり、丸めの差だけで採る側に変わる。
+    """
+    v = judge(_a(253.11, 11), _a(260.7033, 10), drop=True)
+    assert not v.accepted and "やめると悪くなる(残差の増加 +3.00%" in v.reason
+    assert judge(_a(253.11, 11), _a(260.70, 10), drop=True).accepted  # わずかに下回れば採る
+
+
+@pytest.mark.parametrize("broken", [float("nan"), float("inf"), -1.0])
+def test_judge_still_rejects_a_residual_that_is_not_a_number(broken: float) -> None:
+    for before, after in ((1000.0, broken), (broken, 1000.0), (broken, 0.0), (0.0, broken)):
+        for n_free in (9, 10, 11):
+            v = judge(_a(before, 10), _a(after, n_free))
+            assert not v.accepted and "計算が壊れた" in v.reason and np.isnan(v.gain)
 
 
 # ---------------------------------------------------------------- 合成データ
@@ -305,6 +369,13 @@ def test_po_ambiguity_note_when_another_direction_fits_as_well() -> None:
     assert note.count("(110) r = 0.750") == 1 and "(111) r = 0.830" in note
     assert "(100)" not in note
     assert _po_ambiguity(best, [best, same, far], before) is None
+    # 採った配向の残差がちょうど 0: 同じく 0 の向きとは区別できず、0 でない向きとは区別できる
+    exact = dataclasses.replace(best, after=_exact(11))
+    also_exact = dataclasses.replace(near, after=_exact(11, ssq=1e-20))
+    note = _po_ambiguity(exact, [exact, also_exact, other_side, far], before)
+    assert note is not None and "(110) r = 0.750" in note and "残差の差は 0.0% 以内" in note
+    assert "(111) r = 0.830" not in note and "(100)" not in note
+    assert _po_ambiguity(exact, [exact, near, other_side, far], before) is None
 
 
 def test_value_note_names_the_shape_of_the_orientation() -> None:

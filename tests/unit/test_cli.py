@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import csv as csv_module
 import dataclasses
 import io
 import json
@@ -40,11 +41,16 @@ from kaisetsu.cli import (
     build_parser,
     main,
 )
+from kaisetsu.crystal.cif import write_structure
+from kaisetsu.io import project as project_io
 from kaisetsu.io import read_powder_data
 from kaisetsu.io.project import load_project, save_project
 from kaisetsu.pattern.presets import PRESETS, instrument_from_preset, resolve_preset_name
-from kaisetsu.refine import search
+from kaisetsu.refine import profile_scan, search
+from kaisetsu.refine.lattice import CELL_NAMES, refine_lattice_batch
+from kaisetsu.refine.profile_scan import ProfilePoint, ProfileScanResult
 from kaisetsu.refine.rfactors import RFactors
+from kaisetsu.refine.search import Assessment, Issue, Move, SearchResult, SearchStep
 from kaisetsu.refine.search.reliability import (
     DEFAULT_MAX_CYCLES,
     ModelRun,
@@ -52,10 +58,12 @@ from kaisetsu.refine.search.reliability import (
     StabilityResult,
     StartRun,
 )
+from kaisetsu.refine.sequential import refine_sequence
 
 ROOT = Path(__file__).resolve().parents[2]
 PBSO4_XRA = ROOT / "data/public/pbso4/PBSO4.XRA"
 PBSO4_CIF = ROOT / "data/public/pbso4/PbSO4-Wyckoff.cif"
+NI_CIF = ROOT / "data/public/pdf/Ni.cif"
 
 
 @pytest.fixture(autouse=True)
@@ -277,10 +285,14 @@ def test_sequence(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
 
 
 # ---------------------------------------------------------------- --json
-TOP_KEYS = [
+COMMON_KEYS = [
     "schema_version", "command", "rwp", "chi2", "converged", "parameters", "warnings", "outputs",
-    "check",
 ]  # fmt: skip
+#: 共通のキーの後ろに付く、コマンドごとの詳しい結果のキー(refine の "check" はいつも null)
+DETAIL_KEYS = {
+    "refine": ["check"], "check": ["check"], "calc": [], "search": ["search"], "scan": ["scan"],
+    "lattice": ["lattice"], "sequence": ["sequence"],
+}  # fmt: skip
 OUTPUT_KEYS = ["project", "csv", "reflections", "unexplained", "cif", "pdcif", "record"]
 CHECK_KEYS = [
     "n_free", "scale", "need_same", "correlation_factor", "model_flag", "seconds", "has_better",
@@ -291,6 +303,27 @@ MODEL_KEYS = [
     "title", "kind", "delta_free", "status", "rwp", "increase", "message", "comparable", "moved",
 ]  # fmt: skip
 SPREAD_KEYS = ["name", "value", "esd", "low", "high", "shift", "ratio", "where"]
+SEARCH_KEYS = [
+    "stopped", "seconds", "rwp_initial", "rwp_final", "n_free_initial", "n_free_final", "n_trials",
+    "n_adopted", "notes", "steps", "remaining_issues",
+]  # fmt: skip
+STEP_KEYS = [
+    "round", "kind", "title", "rwp_before", "rwp_after", "n_free_before", "n_free_after",
+    "delta_free", "accepted", "adopted", "reason", "seconds", "notes",
+]  # fmt: skip
+ISSUE_KEYS = ["kind", "target", "hard", "message"]
+SCAN_KEYS = [
+    "name", "unit", "start_value", "esd", "best_value", "best_rwp", "need_sigma", "need_wide",
+    "interval_sigma", "interval_wide", "esd_ratio", "correlation_factor", "limits", "seconds",
+    "points",
+]  # fmt: skip
+POINT_KEYS = ["value", "ok", "rwp", "ssq", "increase", "n_eff", "n_free", "message"]
+LATTICE_RESULT_KEYS = [
+    "name", "path", "ok", "message", "rwp", "chi2", "n_points", "elapsed", "warnings", "cells",
+    "position",
+]  # fmt: skip
+CELL_KEYS = ["phase", "values", "esds", "volume", "volume_esd", "n_reflections"]
+ROW_KEYS = ["name", "path", "ok", "rwp", "chi2", "elapsed", "message", "parameters"]
 
 
 def _assert_check_keys(detail: dict[str, Any]) -> None:
@@ -301,6 +334,43 @@ def _assert_check_keys(detail: dict[str, Any]) -> None:
     moved = [m["moved"] for m in detail["models"] if m["moved"] is not None]
     for spread in (*detail["start_spread"], *detail["model_spread"], *moved):
         assert list(spread) == SPREAD_KEYS
+
+
+def _assert_search_keys(detail: dict[str, Any]) -> None:
+    assert list(detail) == SEARCH_KEYS
+    assert all(list(s) == STEP_KEYS for s in detail["steps"])
+    assert all(list(i) == ISSUE_KEYS for i in detail["remaining_issues"])
+
+
+def _assert_scan_keys(detail: dict[str, Any]) -> None:
+    assert list(detail) == SCAN_KEYS
+    assert all(len(detail[k]) == 2 for k in ("interval_sigma", "interval_wide", "limits"))
+    assert all(list(p) == POINT_KEYS for p in detail["points"])
+
+
+def _assert_lattice_keys(detail: dict[str, Any]) -> None:
+    assert list(detail) == ["ok", "results"]
+    for r in detail["results"]:
+        assert list(r) == LATTICE_RESULT_KEYS
+        assert all(list(v) == ["value", "esd"] for v in r["position"].values())
+        for c in r["cells"]:
+            assert list(c) == CELL_KEYS and list(c["values"]) == list(c["esds"]) == [*CELL_NAMES]
+
+
+def _assert_sequence_keys(detail: dict[str, Any]) -> None:
+    assert list(detail) == ["ok", "param_names", "rows"]
+    for r in detail["rows"]:
+        assert list(r) == ROW_KEYS and list(r["parameters"]) == detail["param_names"]
+        assert all(list(v) == ["value", "esd"] for v in r["parameters"].values())
+
+
+ASSERT_KEYS = {
+    "check": _assert_check_keys,
+    "search": _assert_search_keys,
+    "scan": _assert_scan_keys,
+    "lattice": _assert_lattice_keys,
+    "sequence": _assert_sequence_keys,
+}
 
 
 def _json_cli(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, dict[str, Any], str]:
@@ -314,10 +384,12 @@ def _json_cli(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, dict
     out, err = capsys.readouterr()
     data = json.loads(out, parse_constant=not_standard)
     assert isinstance(data, dict)
-    assert list(data) == TOP_KEYS and list(data["outputs"]) == OUTPUT_KEYS
-    assert data["schema_version"] == 1
-    if data["command"] == "check":
-        _assert_check_keys(data["check"])
+    command = data["command"]
+    assert command in argv
+    assert list(data) == [*COMMON_KEYS, *DETAIL_KEYS[command]]
+    assert list(data["outputs"]) == OUTPUT_KEYS and data["schema_version"] == 1
+    if command in ASSERT_KEYS:
+        ASSERT_KEYS[command](data[command])
     return code, data, err
 
 
@@ -333,10 +405,9 @@ def _key_tree(value: object) -> object:
 def _assert_same_parameters(data: dict[str, Any], project: Project) -> None:
     """JSON のパラメータが、保存したプロジェクトの全部の値・esd と一致する。
 
-    esd が null なのは、固定したものと、データに感度の無いもの(0 で保存されている)だけ。
+    esd が null なのは、固定したものと、データに感度の無いもの(拘束でそれに従うものも含む)だけ。
     """
-    fit = project.last_fit
-    insensitive = fit.insensitive if fit is not None else []
+    insensitive = set(project.insensitive_names())
     assert list(data["parameters"]) == project.params.names()
     for p in project.params:
         entry = data["parameters"][p.name]
@@ -404,6 +475,56 @@ def _exact_file(tmp_path: Path) -> Path:
     proj.build_parameters()
     proj.vary("h0:Ni:scale", "h0:sample:disp_x")
     return save_project(proj, tmp_path / "exact.kaisetsu.json")
+
+
+def _nickel_file(tmp_path: Path) -> Path:
+    """小さな 1 相の合成データ(探索・走査・連続データの試験用)。精密化済み。"""
+
+    def build(data: PowderData, a: float) -> Project:
+        proj = Project("nickel")
+        proj.add_phase(Structure.from_cif(str(NI_CIF)), name="Ni")
+        proj.add_histogram(
+            data,
+            CWInstrument(Radiation.characteristic("Cu", kalpha2=False), w=0.02),
+            SampleGeometry(),
+            n_background=2,
+        )
+        proj.build_parameters()
+        proj.params["Ni:cell:a"].value = a
+        proj.params.evaluate_ties()
+        proj.params.apply_all()
+        proj.invalidate_results()
+        return proj
+
+    x = np.arange(40.0, 80.0, 0.04)
+    y = build(PowderData(x, np.ones_like(x)), 3.525).calculate(0).y_bragg
+    counts = np.random.default_rng(5).poisson(4000.0 * y / y.max() + 100.0).astype(np.float64)
+    np.savetxt(tmp_path / "ni.xy", np.column_stack([x, counts]), fmt="%.4f %.1f")
+    proj = build(PowderData(x, counts, name="ni"), 3.524)
+    proj.vary("h0:bkg:*", "h0:Ni:scale", "Ni:cell:a")
+    proj.refine(max_cycles=20)
+    return save_project(proj, tmp_path / "ni.kaisetsu.json")
+
+
+def _bad_data(tmp_path: Path) -> Path:
+    """回折データとして読めない(点が 2 つしかない)ファイル。"""
+    path = tmp_path / "bad.xy"
+    path.write_text("1 2\n3 4\n", encoding="utf-8")
+    return path
+
+
+def _no_time(text: str) -> str:
+    """かかった時間の数字を消す(2 回の実行の表示を比べるため)。"""
+    return re.sub(r"\d+(?:\.\d+)? 秒", "N 秒", text)
+
+
+def _plain_cli(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str]:
+    """--json なしで動かす。全部が標準出力に出て、標準エラーには何も出ない。"""
+    capsys.readouterr()
+    code = main([*argv])
+    out, err = capsys.readouterr()
+    assert err == ""
+    return code, out
 
 
 def _assert_lines(text: str, patterns: list[str]) -> None:
@@ -551,6 +672,18 @@ def test_refine_json_of_a_pdf_only_project(
         ("cannot_write", 1, "エラー: "),
         ("check_no_free", 2, "精密化する変数がありません"),
         ("check_missing", 1, "エラー: "),
+        ("calc_bad_hist", 2, "--hist 3 はありません"),
+        ("calc_missing", 1, "エラー: "),
+        ("search_no_histogram", 2, "ヒストグラムがあるプロジェクトで使えます"),
+        ("search_bad_hist", 2, "--hist 3 はありません"),
+        ("search_no_free", 1, "(--initial standard を使ってください)"),
+        ("search_missing", 1, "エラー: "),
+        ("scan_unknown", 2, "パラメータ nope がありません"),
+        ("scan_missing", 1, "エラー: "),
+        ("lattice_missing_cif", 1, "エラー: "),
+        ("sequence_bad_hist", 2, "--hist 3 はありません"),
+        ("sequence_no_free", 1, "(--recipe standard を使ってください)"),
+        ("sequence_missing", 1, "エラー: "),
     ],
 )
 def test_json_errors_leave_stdout_empty(
@@ -572,6 +705,19 @@ def test_json_errors_leave_stdout_empty(
                          "--csv", str(tmp_path)],
         "check_no_free": ["check", no_free, "--jobs", "1"],
         "check_missing": ["check", nope],
+        "calc_bad_hist": ["calc", pf, "--hist", "3", "--csv", str(tmp_path / "a.csv")],
+        "calc_missing": ["calc", nope],
+        "search_no_histogram": ["search", str(_pdf_project_file(tmp_path))],
+        "search_bad_hist": ["search", pf, "--hist", "3", "--csv", str(tmp_path / "a.csv")],
+        "search_no_free": ["search", no_free, "--initial", "current"],
+        "search_missing": ["search", nope],
+        "scan_unknown": ["scan", pf, "nope", "--jobs", "1"],
+        "scan_missing": ["scan", nope, "Ni:cell:a"],
+        "lattice_missing_cif": ["lattice", str(PBSO4_XRA), "--cif", str(tmp_path / "nope.cif"),
+                                "--preset", "cu"],
+        "sequence_bad_hist": ["sequence", pf, str(PBSO4_XRA), "--hist", "3"],
+        "sequence_no_free": ["sequence", no_free, str(PBSO4_XRA)],
+        "sequence_missing": ["sequence", nope, str(PBSO4_XRA)],
     }[case]  # fmt: skip
     assert main([*argv, "--json"]) == expected
     with_json = capsys.readouterr()
@@ -581,16 +727,29 @@ def test_json_errors_leave_stdout_empty(
     assert message in plain.out + plain.err
 
 
+@pytest.mark.parametrize("command", ["refine", "calc", "search", "scan", "lattice", "sequence"])
 def test_json_interrupted_run_leaves_stdout_empty(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
 ) -> None:
     def interrupt(*_args: object, **_kw: object) -> None:
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(Project, "refine", interrupt)
+    pf = str(_nickel_file(tmp_path))
+    data = str(tmp_path / "ni.xy")
+    argv = {
+        "refine": ["refine", pf, "--recipe", "current"],
+        "calc": ["calc", pf],
+        "search": ["search", pf, "--initial", "current", "--jobs", "1"],
+        "scan": ["scan", pf, "Ni:cell:a", "--jobs", "1"],
+        "lattice": ["lattice", data, "--cif", str(NI_CIF), "--preset", "cu"],
+        "sequence": ["sequence", pf, data],
+    }[command]
+    monkeypatch.setattr(Project, "calculate_all" if command == "calc" else "refine", interrupt)
     stdout = sys.stdout
-    argv = ["refine", str(_project_file(tmp_path)), "--recipe", "current", "--json"]
-    assert main(argv) == 130 and sys.stdout is stdout
+    assert main([*argv, "--json"]) == 130 and sys.stdout is stdout
     captured = capsys.readouterr()
     assert captured.out == "" and "中断しました" in captured.err
 
@@ -617,6 +776,57 @@ def test_json_tells_a_computed_zero_esd_from_an_undetermined_one(
         assert scale["vary"] is True and scale["esd"] == 0.0
         assert shift["vary"] is True and shift["esd"] is None
         assert data["parameters"]["Ni:Ni1:uiso"]["esd"] is None  # 固定
+
+
+def test_json_esd_of_a_parameter_tied_to_an_undetermined_one_is_null(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """感度のある変数と無い変数の平均に拘束した量は、どのコマンドでも esd が null。
+
+    プロジェクトには、感度のある側の分だけの小さい esd が入っている。それをそのまま出すと、
+    求まっていない値が精度よく求まったように読める。
+    """
+    sensitive, insensitive, tied = "h0:Ni:scale", "h0:sample:disp_x", "h0:sample:disp_y"
+    pf = _nickel_file(tmp_path)
+    proj = load_project(pf)
+    proj.vary(insensitive)
+    proj.tie(tied, [sensitive, insensitive], [0.5, 0.5])
+    proj.refine(max_cycles=20)
+    assert proj.last_fit is not None and proj.last_fit.insensitive == [insensitive]
+    assert (proj.params[tied].esd or 0.0) > 0.0
+    save_project(proj, pf)
+    for argv in (
+        ["calc", str(pf)],
+        ["refine", str(pf), "--recipe", "current"],
+        ["search", str(pf), "--initial", "current", "--rounds", "0", "--jobs", "1"],
+        ["scan", str(pf), "Ni:cell:a", "--points", "3", "--jobs", "1"],
+        ["check", str(pf), "--starts", "0", "--no-models", "--jobs", "1"],
+        ["sequence", str(pf), str(tmp_path / "ni.xy"), "--params", sensitive, insensitive, tied],
+    ):
+        code, data, _err = _json_cli(capsys, *argv, "-q")
+        found = data["parameters"] or data["sequence"]["rows"][0]["parameters"]
+        assert code == 0 and found[sensitive]["esd"] > 0.0, argv
+        assert found[insensitive]["esd"] is None and found[tied]["esd"] is None, argv
+        assert found[tied]["value"] == pytest.approx(0.5 * found[sensitive]["value"]), argv
+
+
+@pytest.mark.parametrize("models", [False, True], ids=["starts", "starts and models"])
+def test_check_json_of_a_perfect_fit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], models: bool
+) -> None:
+    """残差がちょうど 0 のデータでも、解き直しの比較がゼロ除算で落ちない。"""
+    pf = str(_exact_file(tmp_path))
+    argv = ["check", pf, "--starts", "1", "--jobs", "1", *([] if models else ["--no-models"])]
+    code, data, _err = _json_cli(capsys, *argv)
+    assert code == 0 and data["rwp"] == 0.0
+    (start,) = data["check"]["starts"]
+    assert start["status"] == "same" and start["increase"] == 0.0
+    assert bool(data["check"]["models"]) is models
+    for m in data["check"]["models"]:
+        # 残差 0 からの悪化は割合にできない(無限大)ので null
+        assert m["increase"] == (0.0 if m["rwp"] <= 1e-12 else None), m
+        assert m["status"] in ("same", "worse", "implausible"), m
+    assert _plain_cli(capsys, *argv)[0] == 0
 
 
 def test_check_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -696,6 +906,462 @@ def test_check_json_reports_the_baseline_refinement(
     assert pf.read_text(encoding="utf-8") == before
 
 
+def test_calc_json_matches_the_plain_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pf = _project_file(tmp_path)
+    before = pf.read_text(encoding="utf-8")
+    paths = {
+        "csv": tmp_path / "計算.csv", "reflections": tmp_path / "refl.csv",
+        "unexplained": tmp_path / "peaks.csv", "cif": tmp_path / "out.cif",
+        "pdcif": tmp_path / "out_pd.cif",
+    }  # fmt: skip
+    argv = ["calc", str(pf)]
+    for key, path in paths.items():
+        argv += [f"--{key}", str(path)]
+    plain_code, plain = _plain_cli(capsys, *argv)
+    tables = [paths[k] for k in ("csv", "reflections", "unexplained")]
+    written = [path.read_bytes() for path in tables]
+    for path in paths.values():
+        path.unlink()
+
+    code, data, err = _json_cli(capsys, *argv)
+    assert code == plain_code == 0 and err == plain
+    assert data["command"] == "calc" and data["converged"] is None
+    assert data["outputs"] == {
+        **dict.fromkeys(OUTPUT_KEYS),
+        **{k: str(v) for k, v in paths.items()},
+    }
+    assert [path.read_bytes() for path in tables] == written
+    assert all(path.exists() for path in paths.values())
+    proj = load_project(pf)
+    total = proj.rfactors()["total"]
+    assert data["rwp"] == pytest.approx(total.rwp, rel=1e-12)
+    assert data["chi2"] == pytest.approx(total.chi2, rel=1e-12)
+    assert data["warnings"] == proj.diagnostics() and data["warnings"]
+    _assert_same_parameters(data, proj)
+    # 何も書き出さなければ outputs は全部 null。-q でも warnings は省かない
+    code, quiet, err = _json_cli(capsys, "calc", str(pf), "-q")
+    assert code == 0 and err == _plain_cli(capsys, "calc", str(pf), "-q")[1]
+    assert quiet == {**data, "outputs": dict.fromkeys(OUTPUT_KEYS)}
+    assert pf.read_text(encoding="utf-8") == before  # 計算だけなので、入力は変えない
+
+
+def test_calc_json_of_a_pdf_only_project(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pf = _pdf_project_file(tmp_path)
+    csv, refl, pdcif = (tmp_path / n for n in ("g.csv", "r.csv", "p.cif"))
+    argv = [
+        "calc", str(pf), "--csv", str(csv), "--reflections", str(refl), "--pdcif", str(pdcif),
+    ]  # fmt: skip
+    plain_code, plain = _plain_cli(capsys, *argv)
+    code, data, err = _json_cli(capsys, *argv)
+    assert code == plain_code == 0 and err == plain
+    assert data["outputs"] == {**dict.fromkeys(OUTPUT_KEYS), "csv": str(csv)}
+    assert csv.exists() and not refl.exists() and not pdcif.exists()
+    assert data["warnings"][-2:] == [
+        "粉末パターンが無いので、反射リストと説明できないピークは書き出しません",
+        "粉末パターンが無いので、pdCIF は書き出しません",
+    ]
+    proj = load_project(pf)
+    assert data["rwp"] == pytest.approx(proj.rfactors()["total"].rwp, rel=1e-12)
+    _assert_same_parameters(data, proj)
+
+
+def test_search_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    pf = _nickel_file(tmp_path)
+    before = pf.read_text(encoding="utf-8")
+    paths = {
+        "project": tmp_path / "best.kaisetsu.json", "record": tmp_path / "record.txt",
+        "csv": tmp_path / "best.csv",
+    }  # fmt: skip
+    argv = ["search", str(pf), "--initial", "current", "--jobs", "1"]
+    for key, path in paths.items():
+        argv += ["--out" if key == "project" else f"--{key}", str(path)]
+    plain_code, plain = _plain_cli(capsys, *argv)
+    record, pattern = paths["record"].read_text(encoding="utf-8"), paths["csv"].read_bytes()
+    for path in paths.values():
+        path.unlink()
+
+    code, data, err = _json_cli(capsys, *argv)
+    assert code == plain_code == 0 and _no_time(err) == _no_time(plain)
+    assert data["command"] == "search"
+    assert data["outputs"] == {
+        **dict.fromkeys(OUTPUT_KEYS),
+        **{k: str(v) for k, v in paths.items()},
+    }
+    assert _no_time(paths["record"].read_text(encoding="utf-8")) == _no_time(record)
+    assert paths["csv"].read_bytes() == pattern
+    saved = load_project(paths["project"])
+    assert saved.last_fit is not None and data["converged"] is saved.last_fit.success
+    _assert_same_parameters(data, saved)
+    total = saved.rfactors()["total"]
+    assert data["rwp"] == pytest.approx(total.rwp, rel=1e-9)
+    assert data["chi2"] == pytest.approx(total.chi2, rel=1e-9)
+
+    detail = data["search"]
+    steps = detail["steps"]
+    assert detail["rwp_final"] == pytest.approx(data["rwp"], rel=1e-9)
+    assert detail["rwp_final"] <= detail["rwp_initial"] and detail["seconds"] > 0.0
+    assert detail["n_free_final"] == len(saved.params.free())
+    assert detail["n_trials"] == len(steps) > 5
+    assert detail["n_adopted"] == sum(s["adopted"] for s in steps)
+    assert f"じっくり自動探索の結果({detail['stopped']})" in err
+    for s in steps:
+        assert s["delta_free"] == s["n_free_after"] - s["n_free_before"]
+        assert s["title"] in err and s["reason"] in err
+    assert {"po", "asymmetry", "background"} <= {s["kind"] for s in steps}
+    assert set(detail["notes"]) <= set(data["warnings"])
+    assert pf.read_text(encoding="utf-8") == before
+
+
+def test_search_json_of_adopted_and_failed_moves(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """採った手、失敗した手(Rwp は null)、残った問題が、そのまま JSON に入る。"""
+
+    def state(rwp: float, n_free: int, issues: list[Issue]) -> Assessment:
+        return Assessment(1.0, 1000, n_free, rwp, 2.0, issues)
+
+    steps = [
+        SearchStep(0, Move("fix", ("Ni:Ni1:uiso",), "固定"), 0.09, 0.08, 6, 5, True, True, "解けた",
+                   1.5, ("注記",)),
+        SearchStep(1, Move("po", (), "配向"), 0.08, float("nan"), 5, 5, False, False, "エラー",
+                   0.5),
+    ]  # fmt: skip
+    issues = [
+        Issue("neg_adp", "Ni:Ni1:uiso", True, "負"),
+        Issue("hump", "h0:40.0", False, "こぶ", (0.0, 40.0)),
+    ]
+    res = SearchResult(
+        state(0.09, 6, []), state(0.08, 5, issues), steps, "止めた理由", 2.5, ["読むときの注意"]
+    )
+    monkeypatch.setattr(search, "auto_search", lambda *_a, **_k: res)
+    pf = _nickel_file(tmp_path)
+    code, data, _err = _json_cli(capsys, "search", str(pf), "-q")
+    assert code == 0 and data["warnings"][-1] == "読むときの注意"
+    out = str(tmp_path / "ni_refined.kaisetsu.json")
+    assert data["outputs"] == {**dict.fromkeys(OUTPUT_KEYS), "project": out}
+    assert data["search"] == {
+        "stopped": "止めた理由", "seconds": 2.5, "rwp_initial": 0.09, "rwp_final": 0.08,
+        "n_free_initial": 6, "n_free_final": 5, "n_trials": 2, "n_adopted": 1,
+        "notes": ["読むときの注意"],
+        "steps": [
+            {"round": 0, "kind": "fix", "title": "固定", "rwp_before": 0.09, "rwp_after": 0.08,
+             "n_free_before": 6, "n_free_after": 5, "delta_free": -1, "accepted": True,
+             "adopted": True, "reason": "解けた", "seconds": 1.5, "notes": ["注記"]},
+            {"round": 1, "kind": "po", "title": "配向", "rwp_before": 0.08, "rwp_after": None,
+             "n_free_before": 5, "n_free_after": 5, "delta_free": 0, "accepted": False,
+             "adopted": False, "reason": "エラー", "seconds": 0.5, "notes": []},
+        ],
+        "remaining_issues": [
+            {"kind": "neg_adp", "target": "Ni:Ni1:uiso", "hard": True, "message": "負"},
+            {"kind": "hump", "target": "h0:40.0", "hard": False, "message": "こぶ"},
+        ],
+    }  # fmt: skip
+
+
+def test_scan_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    pf = _nickel_file(tmp_path)
+    before = pf.read_text(encoding="utf-8")
+    csv = tmp_path / "scan.csv"
+    argv = ["scan", str(pf), "Ni:cell:a", "--points", "5", "--jobs", "1"]
+    plain_code, plain = _plain_cli(capsys, *argv, "--csv", str(csv))
+    table = csv.read_bytes()
+    csv.unlink()
+    code, data, err = _json_cli(capsys, *argv, "--csv", str(csv))
+    assert code == plain_code == 0 and _no_time(err) == _no_time(plain)
+    assert csv.read_bytes() == table
+    assert data["outputs"] == {**dict.fromkeys(OUTPUT_KEYS), "csv": str(csv)}
+    assert data["chi2"] is None and data["converged"] is None and data["warnings"] == []
+    proj = load_project(pf)
+    _assert_same_parameters(data, proj)
+
+    # 中身は、Python から同じ走査をした結果と同じ
+    res = profile_scan.profile_scan(proj, "Ni:cell:a", n_points=5)
+    detail = data["scan"]
+    assert data["rwp"] == detail["best_rwp"] == res.best.rwp
+    assert (detail["name"], detail["unit"]) == ("Ni:cell:a", res.unit)
+    assert (detail["start_value"], detail["esd"]) == (res.start_value, res.esd)
+    assert detail["best_value"] == res.best.value
+    assert (detail["need_sigma"], detail["need_wide"]) == (res.need_sigma, res.need_wide)
+    assert tuple(detail["interval_sigma"]) == res.interval_sigma
+    assert tuple(detail["interval_wide"]) == res.interval_wide
+    assert detail["interval_sigma"][0] < detail["best_value"] < detail["interval_sigma"][1]
+    assert detail["esd_ratio"] == res.esd_ratio() and detail["esd_ratio"] is not None
+    assert detail["correlation_factor"] == res.correlation_factor
+    assert detail["points"] == [
+        {
+            "value": p.value, "ok": True, "rwp": p.rwp, "ssq": p.ssq, "increase": res.increase(p),
+            "n_eff": p.n_eff, "n_free": p.n_free, "message": "",
+        }
+        for p in res.points
+    ]  # fmt: skip
+    # --csv が無ければ outputs は全部 null。-q では経過を出さない
+    code, quiet, err = _json_cli(capsys, *argv, "-q")
+    assert code == 0 and "を基準にします" not in err and "残差が最小の値" in err
+    assert quiet["outputs"] == dict.fromkeys(OUTPUT_KEYS)
+    assert quiet["scan"]["points"] == detail["points"]
+    assert pf.read_text(encoding="utf-8") == before
+
+
+def test_scan_json_with_failed_points(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """失敗した点と、上下限の無いパラメータの limits(±無限大)は null。"""
+    nan = float("nan")
+    failed = ProfilePoint(3.6, nan, nan, nan, 0, "発散")
+    good = [ProfilePoint(v, s, 0.05, 500.0, 4) for v, s in ((3.4, 20.0), (3.5, 10.0))]
+    res = ProfileScanResult("Ni:cell:a", "Å", 3.5, None, [*good, failed], 0.01, 0.1)
+    monkeypatch.setattr(profile_scan, "profile_scan", lambda *_a, **_k: res)
+    argv = ["scan", str(_nickel_file(tmp_path)), "Ni:cell:a", "-q"]
+    code, data, _err = _json_cli(capsys, *argv)
+    detail = data["scan"]
+    assert code == 0 and data["rwp"] == 0.05 and detail["best_value"] == 3.5
+    assert detail["limits"] == [None, None] and detail["esd"] is None
+    assert detail["interval_sigma"][0] is not None and detail["interval_sigma"][1] is None
+    assert detail["esd_ratio"] is None
+    assert [p["increase"] for p in detail["points"]] == [1.0, 0.0, None]
+    assert detail["points"][2] == {
+        "value": 3.6, "ok": False, "rwp": None, "ssq": None, "increase": None, "n_eff": None,
+        "n_free": 0, "message": "発散",
+    }  # fmt: skip
+    # 精密化できた点が 1 つも無い
+    res.points = [failed]
+    code, data, err = _json_cli(capsys, *argv)
+    detail = data["scan"]
+    assert code == 0 and data["rwp"] is None and "精密化できた点がありません" in err
+    assert detail["best_value"] is None and detail["best_rwp"] is None
+    assert detail["interval_sigma"] == detail["interval_wide"] == [None, None]
+    assert detail["esd_ratio"] is None and len(detail["points"]) == 1
+
+
+def test_scan_json_of_a_perfect_fit(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """残差がちょうど 0 のデータ: 外れた点の増加は null(割合にできない)で、範囲は決まる。"""
+    argv = ["scan", str(_exact_file(tmp_path)), "h0:Ni:scale", "--points", "5", "--jobs", "1"]
+    code, data, err = _json_cli(capsys, *argv)
+    detail = data["scan"]
+    assert code == 0 and data["rwp"] == 0.0 and detail["best_value"] == pytest.approx(1.0)
+    assert len(detail["points"]) >= 5
+    for p in detail["points"]:
+        at_best = p["value"] == detail["best_value"]
+        assert p["increase"] == (0.0 if at_best else None), p
+        assert (p["ssq"] == 0.0) is at_best and (p["rwp"] > 0.01) is not at_best, p
+    for interval in (detail["interval_sigma"], detail["interval_wide"]):
+        assert interval == [detail["best_value"]] * 2
+    assert "このデータではこの量は決まりません" not in err
+    assert _plain_cli(capsys, *argv)[0] == 0
+
+
+def test_lattice_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _nickel_file(tmp_path)
+    xy, csv = str(tmp_path / "ni.xy"), tmp_path / "cells.csv"
+    argv = ["lattice", xy, "--cif", str(NI_CIF), "--preset", "cu-mono"]
+    plain_code, plain = _plain_cli(capsys, *argv, "--csv", str(csv))
+    table = csv.read_bytes()
+    csv.unlink()
+    code, data, err = _json_cli(capsys, *argv, "--csv", str(csv))
+    assert code == plain_code == 0 and err == plain and csv.read_bytes() == table
+    assert data["outputs"] == {**dict.fromkeys(OUTPUT_KEYS), "csv": str(csv)}
+    # データごとの結果だけで、全体で 1 つの値は無い
+    assert [data[k] for k in ("rwp", "chi2", "converged", "parameters")] == [None] * 4
+    assert data["warnings"] == [] and data["lattice"]["ok"] is True
+
+    inst, sample = instrument_from_preset("cu-mono")
+    (r,) = refine_lattice_batch([xy], [NI_CIF], inst, sample).results
+    (got,) = data["lattice"]["results"]
+    assert (got["name"], got["path"], got["ok"], got["message"]) == ("ni", xy, True, "")
+    assert (got["rwp"], got["chi2"], got["n_points"]) == (r.rwp, r.chi2, r.n_points)
+    assert got["warnings"] == r.warnings and got["elapsed"] > 0.0
+    (cell,), (want,) = got["cells"], r.cells
+    assert cell["phase"] == want.phase and cell["values"] == want.values
+    assert cell["esds"] == want.esds and cell["n_reflections"] == want.n_reflections
+    assert (cell["volume"], cell["volume_esd"]) == (want.volume, want.volume_esd)
+    assert cell["values"]["a"] == pytest.approx(3.525, abs=2e-3) and cell["esds"]["a"] > 0.0
+    assert got["position"] == {n: {"value": v, "esd": e} for n, (v, e) in r.position.items()}
+    assert list(got["position"]) == ["h0:inst:zero"]
+    # --csv が無ければ outputs は全部 null。結果は同じ
+    csv.unlink()
+    code, quiet, _err = _json_cli(capsys, *argv, "-q")
+    assert code == 0 and quiet["outputs"] == dict.fromkeys(OUTPUT_KEYS) and not csv.exists()
+    assert quiet["lattice"]["ok"] is True and len(quiet["lattice"]["results"]) == 1
+    assert quiet["lattice"]["results"][0] == {**got, "elapsed": pytest.approx(0.0, abs=600.0)}
+
+
+def test_lattice_json_of_a_phase_without_reflections(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """反射が範囲に無い相の格子定数には感度が無い。求まらない esd は 0 ではなく null にする。
+
+    精密化変数の a だけでなく、a に拘束で従う b, c と、体積の esd も。表と CSV は今までどおり。
+    """
+    _nickel_file(tmp_path)
+    tiny, csv = tmp_path / "tiny.cif", tmp_path / "cells.csv"
+    site = AtomSite("H1", "H", [0, 0, 0], u_iso=0.01)
+    group = SpaceGroup.from_symbol("Pm-3m")
+    write_structure(Structure(Lattice.cubic(1.1), group, [site], name="tiny"), tiny)
+    argv = [
+        "lattice", str(tmp_path / "ni.xy"), "--cif", str(NI_CIF), "--cif", str(tiny),
+        "--preset", "cu-mono", "-q", "--csv", str(csv),
+    ]  # fmt: skip
+    code, data, _err = _json_cli(capsys, *argv)
+    nickel, empty = data["lattice"]["results"][0]["cells"]
+    assert code == 0 and nickel["n_reflections"] > 0 and empty["n_reflections"] == 0
+    assert all(nickel["esds"][nm] > 0.0 for nm in "abc") and nickel["volume_esd"] > 0.0
+    assert empty["values"]["a"] == pytest.approx(1.1)
+    assert empty["esds"] == dict.fromkeys(CELL_NAMES) and empty["volume_esd"] is None
+    assert data["lattice"]["results"][0]["position"]["h0:inst:zero"]["esd"] > 0.0
+    with csv.open(encoding="utf-8-sig", newline="") as f:
+        (row,) = csv_module.DictReader(f)
+    phase = empty["phase"]
+    assert [row[f"esd({phase}:{nm})"] for nm in ("a", "b", "c", "V")] == ["0"] * 4
+
+
+def test_lattice_json_when_some_data_fail(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """失敗したデータがあると終了コードは 1 だが、表と CSV と同じく、JSON も全部の行を出す。"""
+    _nickel_file(tmp_path)
+    good, bad = str(tmp_path / "ni.xy"), str(_bad_data(tmp_path))
+    options = ["--cif", str(NI_CIF), "--preset", "cu-mono", "-q"]
+    csv = tmp_path / "cells.csv"
+    argv = ["lattice", good, bad, *options, "--csv", str(csv)]
+    plain_code, plain = _plain_cli(capsys, *argv)
+    table = csv.read_bytes()
+    csv.unlink()
+    code, data, err = _json_cli(capsys, *argv)
+    assert code == plain_code == 1 and err == plain and csv.read_bytes() == table
+    assert data["lattice"]["ok"] is False and data["outputs"]["csv"] == str(csv)
+    first, second = data["lattice"]["results"]
+    assert first["ok"] is True and first["rwp"] > 0.0 and len(first["cells"]) == 1
+    assert (second["name"], second["path"], second["ok"]) == ("bad", bad, False)
+    assert second["rwp"] is None and second["chi2"] is None
+    assert second["message"] and second["message"] in plain
+    assert second["cells"] == [] and second["position"] == {}
+    # 全部失敗しても同じ
+    code, data, _err = _json_cli(capsys, "lattice", bad, *options)
+    assert code == 1 and [r["ok"] for r in data["lattice"]["results"]] == [False]
+    assert data["outputs"] == dict.fromkeys(OUTPUT_KEYS)
+
+
+def test_lattice_json_without_an_instrument(capsys: pytest.CaptureFixture[str]) -> None:
+    """装置の指定が無いときは、--json の有無によらず同じ文で終わり、標準出力は空。"""
+    argv = ["lattice", str(PBSO4_XRA), "--cif", str(PBSO4_CIF)]
+    messages = []
+    for args in (argv, [*argv, "--json"]):
+        stdout = sys.stdout
+        with pytest.raises(SystemExit) as e:
+            main(args)
+        assert sys.stdout is stdout and capsys.readouterr().out == ""
+        messages.append(e.value.code)  # 文字列なら、標準エラーに出て終了コードは 1 になる
+    assert messages[0] == messages[1] and "--preset で指定してください" in str(messages[0])
+
+
+def test_sequence_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    pf, csv = _nickel_file(tmp_path), tmp_path / "seq.csv"
+    before = pf.read_text(encoding="utf-8")
+    xy = str(tmp_path / "ni.xy")
+    argv = ["sequence", str(pf), xy, xy]
+    plain_code, plain = _plain_cli(capsys, *argv, "--csv", str(csv))
+    table = csv.read_bytes()
+    csv.unlink()
+    code, data, err = _json_cli(capsys, *argv, "--csv", str(csv))
+    assert code == plain_code == 0 and err == plain and csv.read_bytes() == table
+    assert data["outputs"] == {**dict.fromkeys(OUTPUT_KEYS), "csv": str(csv)}
+    assert [data[k] for k in ("rwp", "chi2", "converged", "parameters")] == [None] * 4
+    assert data["warnings"] == []
+
+    res = refine_sequence(load_project(pf), [xy, xy])
+    detail = data["sequence"]
+    assert detail["ok"] is True and detail["param_names"] == res.param_names
+    assert set(res.param_names) == set(load_project(pf).params.free_names())
+    for got, r in zip(detail["rows"], res.rows, strict=True):
+        assert (got["name"], got["path"], got["ok"], got["message"]) == ("ni", xy, True, r.message)
+        assert (got["rwp"], got["chi2"]) == (r.rwp, r.chi2) and got["elapsed"] > 0.0
+        assert got["parameters"] == {
+            n: {"value": r.values[n], "esd": r.esds[n]} for n in res.param_names
+        }
+        cell = got["parameters"]["Ni:cell:a"]
+        assert cell["value"] == pytest.approx(3.525, abs=2e-3) and cell["esd"] > 0.0
+    # 表に出す値を選んだとき。--csv が無ければ outputs は全部 null
+    code, chosen, _err = _json_cli(capsys, *argv, "-q", "--params", "Ni:cell:a")
+    assert code == 0 and chosen["sequence"]["param_names"] == ["Ni:cell:a"]
+    assert chosen["outputs"] == dict.fromkeys(OUTPUT_KEYS)
+    assert pf.read_text(encoding="utf-8") == before
+
+
+def test_sequence_json_when_some_data_fail(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pf, csv = str(_nickel_file(tmp_path)), tmp_path / "seq.csv"
+    good, bad = str(tmp_path / "ni.xy"), str(_bad_data(tmp_path))
+    argv = ["sequence", pf, good, bad, "-q", "--csv", str(csv)]
+    plain_code, plain = _plain_cli(capsys, *argv)
+    table = csv.read_bytes()
+    csv.unlink()
+    code, data, err = _json_cli(capsys, *argv)
+    assert code == plain_code == 1 and err == plain and csv.read_bytes() == table
+    assert data["sequence"]["ok"] is False and data["outputs"]["csv"] == str(csv)
+    names = data["sequence"]["param_names"]
+    first, second = data["sequence"]["rows"]
+    assert first["ok"] is True and first["parameters"]["Ni:cell:a"]["value"] > 3.5
+    assert (second["name"], second["path"], second["ok"]) == ("bad", bad, False)
+    assert second["rwp"] is None and second["chi2"] is None
+    assert second["message"] and second["message"] in plain
+    assert second["parameters"] == {n: {"value": None, "esd": None} for n in names} and names
+    # 全部失敗すると、表に出すパラメータも決まらない
+    code, data, _err = _json_cli(capsys, "sequence", pf, bad, "-q")
+    assert code == 1 and data["sequence"]["param_names"] == []
+    assert [r["parameters"] for r in data["sequence"]["rows"]] == [{}]
+
+
+def test_sequence_json_tells_a_computed_zero_esd_from_an_undetermined_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """refine と同じく、残差 0 で求まった esd は 0.0、感度が無くて求まらない esd は null。"""
+    pf, csv = _exact_file(tmp_path), tmp_path / "seq.csv"
+    observed = load_project(pf).histograms[0].data
+    xye = tmp_path / "exact.xye"
+    np.savetxt(xye, np.column_stack([observed.x, observed.y, np.ones_like(observed.x)]), "%.17g")
+    argv = ["sequence", str(pf), str(xye), "--keep-background", "-q", "--csv", str(csv)]
+    plain_code, plain = _plain_cli(capsys, *argv)
+    table = csv.read_bytes()
+    csv.unlink()
+    code, data, err = _json_cli(capsys, *argv)
+    assert code == plain_code == 0 and err == plain and csv.read_bytes() == table
+    (row,) = data["sequence"]["rows"]
+    assert row["ok"] is True and row["rwp"] == 0.0
+    assert row["parameters"] == {
+        "h0:sample:disp_x": {"value": 0.0, "esd": None},
+        "h0:Ni:scale": {"value": 1.0, "esd": 0.0},
+    }
+    # 表と CSV は今までどおり(どちらの esd も 0 と書く)
+    with csv.open(encoding="utf-8-sig", newline="") as f:
+        (cells,) = csv_module.DictReader(f)
+    assert cells["esd(h0:sample:disp_x)"] == cells["esd(h0:Ni:scale)"] == "0"
+
+
+@pytest.mark.parametrize("command", ["search", "scan", "sequence"])
+def test_json_warnings_start_with_the_notes_from_loading(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+) -> None:
+    """読み込みのときに出た古い版の注意が、warnings の最初に入る(calc は下の実例で確かめる)。"""
+    pf = str(_nickel_file(tmp_path))
+    argv = {
+        "search": ["search", pf, "--initial", "current", "--rounds", "0", "--jobs", "1"],
+        "scan": ["scan", pf, "Ni:cell:a", "--points", "3", "--jobs", "1"],
+        "sequence": ["sequence", pf, str(tmp_path / "ni.xy")],
+    }[command]
+    monkeypatch.setattr(project_io, "compatibility_notes", lambda *_a: ["古い版の注意"])
+    code, data, _err = _json_cli(capsys, *argv, "-q")
+    assert code == 0 and data["warnings"][0] == "古い版の注意"
+    assert data["warnings"].count("古い版の注意") == 1
+
+
 def test_json_warnings_include_the_notes_on_old_projects(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -707,15 +1373,16 @@ def test_json_warnings_include_the_notes_on_old_projects(
     pf = save_project(proj, tmp_path / "texture.kaisetsu.json")
     refine = ["refine", str(pf), "--recipe", "current", "--cycles", "1", "-q"]
     check = ["check", str(pf), "--starts", "0", "--no-models", "--jobs", "1", "-q"]
+    calc = ["calc", str(pf), "-q"]
     note = (
         "このプロジェクトは kaisetsu 0.1.17 で保存されています。球面調和関数の集合組織(PBSO4:PbSO4)"
     )
-    for argv in (refine, check):  # 今の版で保存したものには無い
+    for argv in (refine, check, calc):  # 今の版で保存したものには無い
         _code, data, _err = _json_cli(capsys, *argv)
         assert not any("で保存されています" in w for w in data["warnings"])
     saved = json.loads(pf.read_text(encoding="utf-8"))
     pf.write_text(json.dumps({**saved, "version": "0.1.17"}), encoding="utf-8")
-    for argv in (refine, check):
+    for argv in (refine, check, calc):
         code, data, _err = _json_cli(capsys, *argv)
         assert code == 0 and data["warnings"][0].startswith(note)
         assert sum("で保存されています" in w for w in data["warnings"]) == 1
@@ -902,6 +1569,27 @@ def test_json_keys_do_not_depend_on_the_language(
     assert "重量分率 h0:Ni" in names[0] and names[0] != names[1] != names[2]
 
 
+@pytest.mark.parametrize("command", ["calc", "search", "scan", "lattice", "sequence"])
+def test_json_keys_of_the_other_commands_do_not_depend_on_the_language(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    pf, data, bad = str(_nickel_file(tmp_path)), str(tmp_path / "ni.xy"), str(_bad_data(tmp_path))
+    argv = {
+        "calc": ["calc", pf],
+        "search": ["search", pf, "--initial", "current", "--rounds", "1", "--jobs", "1"],
+        "scan": ["scan", pf, "Ni:cell:a", "--points", "3", "--jobs", "1"],
+        "lattice": ["lattice", data, bad, "--cif", str(NI_CIF), "--preset", "cu-mono"],
+        "sequence": ["sequence", pf, data, bad],
+    }[command]
+    runs = [_json_cli(capsys, "--lang", lang, *argv, "-q") for lang in ("ja", "en", "zh")]
+    assert {code for code, _data, _err in runs} == {1 if bad in argv else 0}
+    ja, en, zh = (_key_tree(result) for _code, result, _err in runs)
+    assert ja == en == zh
+    if command == "search":
+        titles = [{s["title"] for s in d["search"]["steps"]} for _c, d, _e in runs]
+        assert titles[0] and titles[0] != titles[1] != titles[2]  # 文は表示の言語になる
+
+
 def test_json_turns_values_that_are_not_finite_into_null(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -921,6 +1609,22 @@ def test_json_turns_values_that_are_not_finite_into_null(
     json.dumps(clean, allow_nan=False)
     with pytest.raises(TypeError):
         _sanitize_json({"a": object()})
+
+    class Overflows(float):
+        """拡張倍精度の大きな値のまね。そのままでは有限で、倍精度に直すと無限大になる。"""
+
+        def __float__(self) -> float:
+            return inf
+
+        def __array_ufunc__(self, ufunc: object, *_args: object, **_kw: object) -> bool:
+            assert ufunc is np.isfinite
+            return True
+
+    assert np.isfinite(Overflows(1.0)) and _sanitize_json([Overflows(1.0)]) == [None]
+    with np.errstate(over="ignore"):
+        big = np.finfo(np.longdouble).max  # Windows では倍精度と同じで、有限のまま
+        expected = None if np.isinf(float(big)) else float(big)
+        assert _sanitize_json(big) == expected
 
     real = Project.rfactors
 

@@ -39,6 +39,8 @@ MIN_DOF = 10.0
 #: 3% 減、DyAl2: 背景の 4 項で Rwp 0.03 ポイント)。標準手順の試行の下限(Kα2 なし 0.3 ポイント、
 #: ハンプ 3 変数で 0.5 ポイント)と同じ程度にする
 PRACTICAL_GAIN = 0.03
+#: 残差がちょうど 0 の状態と比べるとき、これ以下の Rwp(比率)は丸めの誤差で、同じ完全一致とみなす
+EXACT_RWP = 1e-12
 
 
 def reduction(gain: float) -> float:
@@ -46,8 +48,11 @@ def reduction(gain: float) -> float:
 
     検定は (前 − 後) / 後 で比べるが(F 統計量の形)、そのまま「残差 x% 減」と出すと、大きく
     良くなったときに 100% を超える(Rwp 7.80 → 4.29% で 231%。前に対する減りは 70%)。単調な
-    換算なので、改善と基準の両方をこれで直しても大小は変わらない。
+    換算なので、改善と基準の両方をこれで直しても大小は変わらない。後の残差が 0 なら相対改善は
+    無限大で、減りの割合は 1(100% 減)。
     """
+    if math.isinf(gain) and gain > 0.0:
+        return 1.0
     return gain / (1.0 + gain) if gain > -1.0 else gain
 
 
@@ -81,6 +86,11 @@ def thresholds(
     return need_stat, max(need_stat, PRACTICAL_GAIN * b)
 
 
+def is_exact(ssq: float, rwp: float) -> bool:
+    """残差が 0(丸めの誤差だけが残ったものを含む)か。相手の残差がちょうど 0 のときの比較に使う。"""
+    return ssq <= 0.0 or (math.isfinite(rwp) and rwp <= EXACT_RWP)
+
+
 def judge(
     before: Assessment, after: Assessment, *, alpha: float = ALPHA, drop: bool = False
 ) -> Verdict:
@@ -89,7 +99,13 @@ def judge(
     drop: 前に採った手をやめる手(変数を減らす)。悪化が、その変数を今足すなら要る改善に届かなければ
         採る(問題が解けなくてもよい)。
     """
-    if not math.isfinite(after.ssq) or after.ssq <= 0.0:
+    # 残差がちょうど 0 なのは完全一致(計算から作った雑音の無いデータ)で、計算の失敗ではない
+    if (
+        not math.isfinite(after.ssq)
+        or after.ssq < 0.0
+        or not math.isfinite(before.ssq)
+        or before.ssq < 0.0
+    ):
         return Verdict(False, tr("計算が壊れた(残差が数でない)"), 0, float("nan"))
     b = after.n_free - before.n_free
     # 前から動かしていた変数が「決まらない」の境目を行き来するのは止める理由にしない(Sb2Te3: 際どい
@@ -101,7 +117,10 @@ def judge(
         if not (k[0] == "undetermined" and k[1] in before.free)
     }
     resolved = len(before.hard_keys - after.hard_keys)
-    gain = (before.ssq - after.ssq) / after.ssq
+    if after.ssq > 0.0:
+        gain = (before.ssq - after.ssq) / after.ssq
+    else:
+        gain = 0.0 if is_exact(before.ssq, before.rwp) else float("inf")
     if new:
         msgs = tuple(i.message for i in after.issues if i.key in new)
         reason = tr("あり得ない値・決まらない変数が出た({problems})", problems="; ".join(msgs[:2]))
@@ -135,7 +154,14 @@ def judge(
             return Verdict(True, reason, resolved, gain)
         reason = tr("良くならない(残差の減少 {gain:+.2f}%)", gain=100 * reduction(gain))
         return Verdict(False, reason, resolved, gain)
-    loss = -gain * after.ssq / before.ssq  # = (after − before) / before
+    # loss = (after − before) / before。gain から求める形を変えない(引き算から求め直すと丸めの差で、
+    # 基準ちょうどの悪化の採否が変わる)
+    if before.ssq > 0.0 and after.ssq > 0.0:
+        loss = -gain * after.ssq / before.ssq
+    elif before.ssq > 0.0:
+        loss = -1.0  # 完全一致(残差 0)になった
+    else:
+        loss = 0.0 if is_exact(after.ssq, after.rwp) else float("inf")
     if drop:
         _stat, keep = thresholds(after, before, -b, alpha)
         if loss < keep:

@@ -57,37 +57,45 @@ kaisetsu --help
 
 ### 結果を JSON で受け取る(`--json`)
 
-`refine` と `check` は、`--json` を付けると結果を 1 つの JSON オブジェクトとして標準出力に出す。
-他のプログラムから呼ぶときに使う。
+`refine`、`check`、`calc`、`search`、`scan`、`lattice`、`sequence` の 7 つは、`--json` を付けると結果を
+1 つの JSON オブジェクトとして標準出力に出す。他のプログラムから呼ぶときに使う。
 
 ```
 kaisetsu refine sample.kaisetsu.json --json > result.json
 kaisetsu check sample.kaisetsu.json --json -q > check.json
+kaisetsu lattice map_*.xy --cif CeO2.cif --preset synchrotron --json -q > cells.json
 ```
 
 - 標準出力は JSON だけ(UTF-8)。経過、`-v` のログ、結果の表示、保存の通知、エラーは標準エラーに出す。
   `-q` は、`--json` が無いときと同じく経過を出さない。
-- 計算結果、保存するファイル、終了コードは `--json` の有無で変わらない。0 以外で終わったときは、
-  標準出力は空。
+- 計算結果、保存するファイル、終了コードは `--json` の有無で変わらない。
   - 0: 正常に終わった(収束しなかったときも 0。`converged` で見分ける)
-  - 1: 実行時のエラー(ファイルが無い、書き出せないなど)。`refine --recipe current` で、動かす
-    パラメータが無いときも 1
-  - 2: 引数や前提の誤り。`check` で、動かすパラメータが無いときも 2
+  - 1: 実行時のエラー(ファイルが無い、書き出せないなど)。`refine --recipe current`、
+    `search --initial current`、`sequence` で動かすパラメータが無いときと、`lattice` で装置の指定が
+    無いときも 1。`lattice` と `sequence` で、最後まで処理したが失敗したデータがあるときも 1
+  - 2: 引数や前提の誤り。`check` と `scan` で、動かすパラメータが無いときも 2
   - 130: 中断した
+- 0 以外で終わったときは、標準出力は空。ただし `lattice` と `sequence` は、失敗したデータがあって
+  終了コードが 1 のときも JSON を出す(全部失敗しても出す)。失敗した行は `ok` が `false`、`rwp` と
+  `chi2` が `null` で、`message` に理由が入る。
 - キーの名前は `--lang` によらず同じ。`warnings` や `message` などの文は表示の言語になる。
 - 該当しない項目と、`NaN`・無限大になった値は `null`。
+
+どのコマンドにも共通のキー:
 
 | キー | 中身 |
 |---|---|
 | `schema_version` | JSON の形の版(いまは 1) |
-| `command` | `"refine"` か `"check"` |
-| `rwp` | Rwp。% ではなく比率(8.5% なら 0.085)。複数のデータがあれば全体の値 |
-| `chi2` | χ²(`rwp` と同じく全体の値) |
-| `converged` | 最後の最小二乗が収束したか。`check` では `null` |
-| `parameters` | パラメータ名 → `{"value", "esd", "vary"}`(全パラメータ)。`vary` は精密化変数か |
-| `warnings` | 注意の文の配列(無ければ空)。`-q` でも省かない。古い版で保存したプロジェクトの注意も入る |
+| `command` | コマンドの名前(`"refine"` など) |
+| `rwp` | Rwp。% ではなく比率(8.5% なら 0.085)。複数のデータがあれば全体の値。`scan` では残差が最小の点の値。`lattice` と `sequence` では `null`(データごとの値は下) |
+| `chi2` | χ²(`rwp` と同じく全体の値)。`scan`、`lattice`、`sequence` では `null` |
+| `converged` | 最後の最小二乗が収束したか。`refine` と `search` のほかは `null` |
+| `parameters` | パラメータ名 → `{"value", "esd", "vary"}`(全パラメータ)。`vary` は精密化変数か。`lattice` と `sequence` では `null` |
+| `warnings` | 注意の文の配列(無ければ空)。`-q` でも省かない。古い版で保存したプロジェクトの注意も入る。`lattice` では空で、注意はデータごとに入る |
 | `outputs` | 書き出したファイルのパス。`project` `csv` `reflections` `unexplained` `cif` `pdcif` `record` |
-| `check` | `check` の詳しい結果(下)。`refine` では `null` |
+
+このほかに、`calc` を除くコマンドは、詳しい結果をコマンドと同じ名前のキー 1 つに入れる(`refine` には
+詳しい結果が無く、`check` というキーがいつも `null` で入る)。
 
 `esd` は、固定したパラメータと、データに感度が無くて求まらなかったものが `null`(残差が 0 の計算
 データなどで、求まった `esd` が 0 になったときは `0.0`)。ほかのパラメータに拘束で従うもの(立方晶の
@@ -103,6 +111,45 @@ b、c など)は、`vary` が `false` でも `esd` を持つ。
   `increase`、`message`、`comparable`、`moved`)
 - `start_spread`、`model_spread`: 解き直しのあいだでの値の動き(`name`、`value`、`esd`、`low`、`high`、
   `shift`、`ratio`、`where`)。2 相以上のときの重量分率もここに入り、その `name` は表示の言語になる
+
+`starts` と `models` の `increase` は、基準に対する残差の増加の割合。基準の残差がちょうど 0 のとき
+(計算から作ったデータ)は、0 のままなら `0.0`、悪くなったら `null`(割合にできない)。
+
+`search` の中身:
+
+- `stopped`(止まった理由)、`seconds`、`rwp_initial` と `rwp_final`(初期精密化のあとと最後)、
+  `n_free_initial` と `n_free_final`(変数の数)、`n_trials`(試した手の数)、`n_adopted`(採った手の数)、
+  `notes`(結果を読むときの注意。`warnings` にも入る)
+- `steps`: 試した手 1 つずつ(`round`、`kind`、`title`、`rwp_before`、`rwp_after`、`n_free_before`、
+  `n_free_after`、`delta_free`、`accepted`(基準を通ったか)、`adopted`(実際に採ったか)、`reason`、
+  `seconds`、`notes`)
+- `remaining_issues`: 残った問題(`kind`、`target`、`hard`、`message`)。`hard` が `true` のものは、
+  物理的にあり得ない値や決まらない変数など、そのままにできない問題
+
+`scan` の中身。`parameters` は走査の前のプロジェクトの値:
+
+- `name`、`unit`、`start_value`(走査の前の値)、`esd`、`best_value` と `best_rwp`(残差が最小の点)、
+  `esd_ratio`(1σ 相当の範囲の半分の幅が `esd` の何倍か)、`correlation_factor`、`limits`(上下限。
+  無い側は `null`)、`seconds`
+- `need_sigma`、`need_wide`: 1σ 相当の範囲と、有意でない範囲(有意水準 1%)の境目になる、残差の増加の割合
+- `interval_sigma`、`interval_wide`: その範囲の `[下端, 上端]`。走査した範囲で決まらない側は `null`
+- `points`: 固定した値 1 つずつ(`value`、`ok`、`rwp`、`ssq`、`increase`、`n_eff`、`n_free`、`message`)。
+  `increase` は最小の点に対する残差の増加の割合。最小の残差がちょうど 0 のとき、それより悪い点では
+  `null`(割合にできない)
+
+`lattice` の中身は、`ok`(全部のデータが成功したか)と、`results`(データ 1 つずつ):
+
+- `name`、`path`、`ok`、`message`、`rwp`、`chi2`、`n_points`、`elapsed`(秒)、`warnings`
+- `cells`: 相 1 つずつ(`phase`、`values` と `esds`(どちらも `a` `b` `c` `alpha` `beta` `gamma`)、
+  `volume`、`volume_esd`、`n_reflections`)
+- `position`: 動かした位置の補正。パラメータ名 → `{"value", "esd"}`
+
+`sequence` の中身は、`ok`(全部のデータが成功したか)、`param_names`(表に出すパラメータの名前)と、
+`rows`(データ 1 つずつ。`name`、`path`、`ok`、`rwp`、`chi2`、`elapsed`、`message`、`parameters`)。
+`rows` の `parameters` は、`param_names` の名前 → `{"value", "esd"}`。
+
+`lattice` と `sequence` でも、データに感度が無くて求まらなかった `esd` は `null`(反射が範囲に無い相の
+格子定数など。それに拘束で従う b、c と `volume_esd` も)。表と CSV には 0 と出る。
 
 ## スクリプト例(Rietveld 精密化)
 

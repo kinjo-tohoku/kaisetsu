@@ -85,6 +85,34 @@ def test_open_side_is_reported_and_failed_points_are_skipped() -> None:
     assert any("このデータではこの量は決まりません" in n for n in flat.notes())
 
 
+def test_increase_and_interval_when_the_smallest_residual_is_exactly_zero(tmp_path: Path) -> None:
+    """雑音の無い計算データ: 0 でない点の増加は無限大で、範囲は最小の点に閉じる。
+
+    以前はどの点の増加も 0 とし、Rwp が 40% の点があっても「この量は決まりません」と出していた。
+    """
+
+    def points(*others: ProfilePoint) -> list[ProfilePoint]:
+        exact = ProfilePoint(0.0, 0.0, 0.0, 1000.0, 9)
+        return sorted([_point(-1.0, 5.0), exact, _point(1.0, 3.0), *others], key=lambda p: p.value)
+
+    res = _result(points(), esd=None)
+    assert [res.increase(p) for p in res.points] == [math.inf, 0.0, math.inf]
+    assert res.interval_sigma == res.interval_wide == (0.0, 0.0)
+    assert res.esd_ratio() is None and res.notes() == []
+    assert "nan" not in res.summary() and "inf" not in res.summary()
+    path = tmp_path / "scan.csv"
+    res.to_csv(path)
+    rows = [row.split(",") for row in path.read_text(encoding="utf-8-sig").splitlines()[1:]]
+    assert [row[2] for row in rows] == ["inf", "0", "inf"]
+    # 丸めの誤差だけが残った点は、最小の点と同じ完全一致として扱う
+    near = ProfilePoint(0.5, 1e-20, 1e-14, 1000.0, 9)
+    res = _result(points(near), esd=0.5)
+    assert res.increase(near) == 0.0 and res.interval_wide == (0.0, 0.5)
+    # 全部の点が完全一致なら、今までどおり決まらない
+    flat = _result([ProfilePoint(float(v), 0.0, 0.0, 1000.0, 9) for v in range(3)])
+    assert flat.interval_wide == (None, None)
+
+
 def test_minimum_away_from_the_start_is_reported() -> None:
     res = _result([_point(float(v), 100.0 + 5.0 * (v - 2) ** 2) for v in range(-1, 5)])
     assert res.best.value == 2.0

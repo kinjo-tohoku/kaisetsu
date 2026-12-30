@@ -10,12 +10,24 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 from collections.abc import Callable
 from pathlib import Path
 
+import numpy as np
 import pytest
 
-from kaisetsu.api import Project
+from kaisetsu.api import (
+    AtomSite,
+    ChebyshevBackground,
+    CWInstrument,
+    Lattice,
+    PowderData,
+    Project,
+    Radiation,
+    SpaceGroup,
+    Structure,
+)
 from kaisetsu.io.project import clone_project
 from kaisetsu.refine.search import (
     CheckCancelled,
@@ -252,6 +264,97 @@ def test_dropping_a_correction_that_gives_impossible_values_is_not_comparable(
     drop = next(m for m in stability_check(proj, starts=0, models=True).models if m.kind == "drop")
     assert drop.status == "implausible" and not drop.comparable
     assert "L:B:uiso が負" in drop.status_text()
+
+
+def _exact_project() -> Project:
+    """観測が計算とぴったり同じ(残差 0)で、効いている配向 r = 0.8 を動かしているプロジェクト。"""
+    proj = Project("exact")
+    site = AtomSite("Ni1", "Ni", [0, 0, 0], u_iso=0.005)
+    structure = Structure(Lattice.cubic(3.524), SpaceGroup.from_symbol("Fm-3m"), [site], name="Ni")
+    proj.add_phase(structure, name="Ni")
+    x = np.linspace(20.0, 80.0, 1501)
+    h = proj.add_histogram(
+        PowderData(x, np.ones_like(x), weight=np.ones_like(x)),
+        CWInstrument(Radiation.characteristic("Cu", kalpha2=False), w=0.01),
+        background=ChebyshevBackground([10.0], 20.0, 80.0),
+    )
+    apply_move(proj, Move("po", (0, "Ni", (1, 0, 0), 0.8)))
+    proj.vary("h0:Ni:scale")
+    proj.invalidate_results()
+    h.data.y[:] = proj.calculate(0).y_calc
+    proj.invalidate_results()
+    return proj
+
+
+def test_a_perfect_fit_can_be_checked() -> None:
+    """残差がちょうど 0 のデータでも ZeroDivisionError にならず、点検が最後まで進む。"""
+    proj = _exact_project()
+    res = stability_check(proj, starts=2, models=True, jobs=1)
+    assert res.rwp == 0.0 and len(res.starts) == 2
+    assert {m.kind for m in res.models} == {"add", "drop"}
+    for run in (*res.starts, *res.models):
+        # 残差 0 からの増減は、同じ完全一致(0)か、それより悪い(無限大)かのどちらか
+        assert run.status != "failed" and run.increase in (0.0, math.inf), run
+        assert run.increase == (0.0 if run.rwp <= 1e-12 else math.inf), run
+        assert run.status != ("worse" if run.increase == 0.0 else "same"), run
+    drop = next(m for m in res.models if m.kind == "drop")
+    assert drop.status == "worse" and drop.increase == math.inf  # 配向はデータに効いている
+    assert "nan" not in res.record()
+
+
+def test_starts_from_a_perfect_fit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """基準の残差が 0 のとき、0 に戻った回は「同じ」、0 でない所で止まった回は「悪い」。"""
+    ends = {0: (0.0, 0.0), 1: (1e-20, 1e-14), 2: (3.0, 0.05)}  # 種 → (残差二乗和, Rwp)
+    real = reliability._restart
+
+    def restart(clone: Project, seed: int, *args: object, **kwargs: object) -> object:
+        ssq, rwp = ends[seed]
+        out = real(clone, seed, *args, **kwargs)  # type: ignore[arg-type]
+        return dataclasses.replace(out, ssq=ssq, rwp=rwp)
+
+    monkeypatch.setattr(reliability, "_restart", restart)
+    res = stability_check(_exact_project(), starts=3, models=False)
+    assert [(s.status, s.increase) for s in res.starts] == [
+        ("same", 0.0),
+        ("same", 0.0),
+        ("worse", math.inf),
+    ]
+    assert res.better is None and "Rwp 5.000% で止まった回がある" in res.summary()
+
+
+@pytest.mark.parametrize("kind", ["add", "drop"])
+@pytest.mark.parametrize(
+    ("ssq", "rwp", "status", "increase"),
+    [(0.0, 0.0, "same", 0.0), (1e-20, 1e-14, "same", 0.0), (3.0, 0.05, "worse", math.inf)],
+)
+def test_models_from_a_perfect_fit(
+    monkeypatch: pytest.MonkeyPatch, kind: str, ssq: float, rwp: float, status: str, increase: float
+) -> None:
+    """補正を足した・やめたモデルも同じ。あり得ない値が新しく出たものは、残差が 0 でも比べない。
+
+    残差が悪くなり、あり得ない値も出たときは、足した補正では「あり得ない値」、やめた補正では
+    「悪い」を優先する(やめて悪くなるのは、その補正が要るということ)。
+    """
+
+    def ends_at(issues: list[Issue]) -> Callable[[object], object]:
+        def change(out: object) -> object:
+            after = dataclasses.replace(out.after, ssq=ssq, rwp=rwp, issues=issues)  # type: ignore[attr-defined]
+            return dataclasses.replace(out, ssq=ssq, rwp=rwp, after=after)  # type: ignore[type-var]
+
+        return change
+
+    proj = _exact_project()
+    with monkeypatch.context() as m:
+        _with_altered_models(m, kind, ends_at([]))
+        res = stability_check(proj, starts=0, models=True)
+    runs = [r for r in res.models if r.kind == kind]
+    assert runs and all((r.status, r.increase) == (status, increase) for r in runs), runs
+    with monkeypatch.context() as m:
+        _with_altered_models(m, kind, ends_at([Issue("neg_adp", "Ni:Ni1:uiso", True, "負")]))
+        res = stability_check(proj, starts=0, models=True)
+    expected = "worse" if kind == "drop" and status == "worse" else "implausible"
+    runs = [r for r in res.models if r.kind == kind]
+    assert runs and all((r.status, r.increase) == (expected, increase) for r in runs), runs
 
 
 def test_errors_and_cancel() -> None:

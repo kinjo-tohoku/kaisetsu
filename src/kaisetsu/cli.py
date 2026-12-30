@@ -6,14 +6,15 @@ GUI で作ったプロジェクトファイル(*.kaisetsu.json)を端末から�
     kaisetsu refine   PROJECT [--out OUT] [--csv ...] [--reflections ...] [--unexplained ...]
                       [--cif ...] [--pdcif ...] [--json]
     kaisetsu search   PROJECT [--budget 秒] [--jobs 数] [--initial standard|current] [--record ...]
-                                                      じっくり自動探索
-    kaisetsu scan     PROJECT NAME [--span 幅] [--points 数] [--jobs 数] [--csv ...]
+                      [--json]                        じっくり自動探索
+    kaisetsu scan     PROJECT NAME [--span 幅] [--points 数] [--jobs 数] [--csv ...] [--json]
                                                       値を固定して残りを精密化し直す(決まり具合)
     kaisetsu check    PROJECT [--starts 回数] [--no-models] [--jobs 数] [--record ...] [--json]
                                                       初期値・補正モデルを変えて解き直す(結果の確かさ)
-    kaisetsu calc     PROJECT [--csv ...]            精密化せずに計算と R 因子だけ
-    kaisetsu lattice  DATA... --cif CIF [--inst TEMPLATE | --preset NAME] [--csv ...]
-    kaisetsu sequence PROJECT DATA... [--csv ...]    連続データ(温度・時間系列)の逐次精密化
+    kaisetsu calc     PROJECT [--csv ...] [--json]   精密化せずに計算と R 因子だけ
+    kaisetsu lattice  DATA... --cif CIF [--inst TEMPLATE | --preset NAME] [--csv ...] [--json]
+    kaisetsu sequence PROJECT DATA... [--csv ...] [--json]
+                                                      連続データ(温度・時間系列)の逐次精密化
     kaisetsu presets                                  装置プリセットの一覧
     kaisetsu selftest                                 動作確認
 """
@@ -22,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 import time
@@ -35,15 +37,29 @@ from kaisetsu import __version__
 from kaisetsu.i18n import tr
 
 if TYPE_CHECKING:
+    from kaisetsu.refine.lattice import LatticeBatch
+    from kaisetsu.refine.profile_scan import ProfileScanResult
     from kaisetsu.refine.project import Project
     from kaisetsu.refine.recipe import Recipe
+    from kaisetsu.refine.search import SearchResult
     from kaisetsu.refine.search.reliability import Spread, StabilityResult
+    from kaisetsu.refine.sequential import SequenceResult
 
 PROJECT_SUFFIX = ".kaisetsu.json"
 #: --json で出す JSON の形の版。キーの意味を変えるか、キーを消すときに上げる
 CLI_JSON_SCHEMA_VERSION = 1
 #: --json の "outputs" のキー(書き出さなかったものは null)
 _JSON_OUTPUTS = ("project", "csv", "reflections", "unexplained", "cif", "pdcif", "record")
+#: --json で、共通のキーの後ろに置くコマンドごとの詳しい結果のキー(calc には無い)。refine の
+#: "check" は中身が無くいつも null だが、最初の版からあるキーなので残す
+_JSON_DETAIL_KEYS = {
+    "refine": "check",
+    "check": "check",
+    "search": "search",
+    "scan": "scan",
+    "lattice": "lattice",
+    "sequence": "sequence",
+}
 
 
 def _out_path(project_path: Path, out: str | None) -> Path:
@@ -174,7 +190,8 @@ def _sanitize_json(value: Any) -> Any:
     if isinstance(value, int | np.integer):
         return int(value)
     if isinstance(value, float | np.floating):
-        return float(value) if np.isfinite(value) else None
+        v = float(value)  # 拡張倍精度の大きな値は、倍精度に直すと無限大になる。直してから見る
+        return v if math.isfinite(v) else None
     if isinstance(value, dict):
         return {str(k): _sanitize_json(v) for k, v in value.items()}
     if isinstance(value, list | tuple):
@@ -235,16 +252,19 @@ def _print_utf8(text: str) -> None:
 def _json_payload(
     command: str,
     *,
-    rwp: float | None,
-    chi2: float | None,
-    converged: bool | None,
-    parameters: dict[str, Any],
+    rwp: float | None = None,
+    chi2: float | None = None,
+    converged: bool | None = None,
+    parameters: dict[str, Any] | None = None,
     warnings: list[str],
     outputs: dict[str, str],
-    check: dict[str, Any] | None = None,
+    detail: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """refine と check に共通の JSON の形。キーは表示の言語によらない。"""
-    return {
+    """どのコマンドにも共通の JSON の形。キーは表示の言語によらない。
+
+    該当しない項目は None のまま渡す。detail はコマンドごとの詳しい結果(`_JSON_DETAIL_KEYS`)。
+    """
+    payload: dict[str, Any] = {
         "schema_version": CLI_JSON_SCHEMA_VERSION,
         "command": command,
         "rwp": rwp,
@@ -253,8 +273,11 @@ def _json_payload(
         "parameters": parameters,
         "warnings": warnings,
         "outputs": {k: outputs.get(k) for k in _JSON_OUTPUTS},
-        "check": check,
     }
+    key = _JSON_DETAIL_KEYS.get(command)
+    if key is not None:
+        payload[key] = detail
+    return payload
 
 
 def _json_parameter(value: float, esd: float | None, vary: bool) -> dict[str, Any]:
@@ -264,11 +287,11 @@ def _json_parameter(value: float, esd: float | None, vary: bool) -> dict[str, An
 def _json_parameters(project: Project) -> dict[str, Any]:
     """全パラメータの値と esd。拘束で従属するものは vary が偽でも、伝播した esd を持つ。
 
-    データに感度の無い変数の esd は、求まっていないのに 0 で入っている(`FitResult.insensitive`)。
-    「誤差なし」と読まれないように None にする。残差が 0 のデータで求まった 0 はそのまま出す。
+    データに感度の無い変数の esd は、求まっていないのに 0 で入っている。それに拘束で従う量には、
+    ほかの変数の分だけの小さい esd が入ることがある。どちらも None にする
+    (`Project.insensitive_names`)。残差が 0 のデータで求まった 0 はそのまま出す。
     """
-    fit = project.last_fit
-    insensitive = set(fit.insensitive) if fit is not None else set()
+    insensitive = set(project.insensitive_names())
     out: dict[str, Any] = {}
     for p in project.params:
         refined = (p.is_free or p.tie is not None) and p.name not in insensitive
@@ -325,6 +348,151 @@ def _json_check(res: StabilityResult) -> dict[str, Any]:
             for m in res.models
         ],
         "model_spread": [_json_spread(s) for s in res.model_spread],
+    }
+
+
+def _json_search(res: SearchResult) -> dict[str, Any]:
+    """自動探索の詳しい結果(試した手の全部と、残った問題)。"""
+    return {
+        "stopped": res.stopped,
+        "seconds": res.seconds,
+        "rwp_initial": res.initial.rwp,
+        "rwp_final": res.final.rwp,
+        "n_free_initial": res.initial.n_free,
+        "n_free_final": res.final.n_free,
+        "n_trials": len(res.steps),
+        "n_adopted": len(res.adopted),
+        "notes": list(res.notes),
+        "steps": [
+            {
+                "round": s.round,
+                "kind": s.move.kind,
+                "title": s.move.title,
+                "rwp_before": s.rwp_before,
+                "rwp_after": s.rwp_after,
+                "n_free_before": s.n_free_before,
+                "n_free_after": s.n_free_after,
+                "delta_free": s.n_free_after - s.n_free_before,
+                "accepted": s.accepted,
+                "adopted": s.adopted,
+                "reason": s.reason,
+                "seconds": s.seconds,
+                "notes": list(s.notes),
+            }
+            for s in res.steps
+        ],
+        "remaining_issues": [
+            {"kind": i.kind, "target": i.target, "hard": i.hard, "message": i.message}
+            for i in res.final.issues
+        ],
+    }
+
+
+def _json_scan(res: ProfileScanResult) -> dict[str, Any]:
+    """走査の詳しい結果。精密化できた点が 1 つも無ければ、最小の点から決まる項目は None。"""
+    best = res.best if res.good else None
+    nothing = [None, None]
+    return {
+        "name": res.name,
+        "unit": res.unit,
+        "start_value": res.start_value,
+        "esd": res.esd,
+        "best_value": best.value if best is not None else None,
+        "best_rwp": best.rwp if best is not None else None,
+        "need_sigma": res.need_sigma,
+        "need_wide": res.need_wide,
+        "interval_sigma": list(res.interval_sigma) if best is not None else nothing,
+        "interval_wide": list(res.interval_wide) if best is not None else nothing,
+        "esd_ratio": res.esd_ratio() if best is not None else None,
+        "correlation_factor": res.correlation_factor,
+        "limits": list(res.limits),
+        "seconds": res.seconds,
+        "points": [
+            {
+                "value": p.value,
+                "ok": p.ok,
+                "rwp": p.rwp,
+                "ssq": p.ssq,
+                "increase": res.increase(p) if p.ok else None,
+                "n_eff": p.n_eff,
+                "n_free": p.n_free,
+                "message": p.message,
+            }
+            for p in res.points
+        ],
+    }
+
+
+def _json_lattice(batch: LatticeBatch) -> dict[str, Any]:
+    """データごとの格子定数。失敗したデータも ok が偽の行として入る。
+
+    データに感度が無くて求まらなかった esd は、`_json_parameters` と同じく None にする。
+    """
+    from kaisetsu.refine.lattice import CELL_NAMES, CellResult, LatticeResult
+
+    def cell(c: CellResult, insensitive: set[str]) -> dict[str, Any]:
+        unknown = {nm for nm in CELL_NAMES if f"{c.phase}:cell:{nm}" in insensitive}
+        return {
+            "phase": c.phase,
+            "values": {nm: c.values.get(nm) for nm in CELL_NAMES},
+            "esds": {nm: None if nm in unknown else c.esds.get(nm) for nm in CELL_NAMES},
+            "volume": c.volume,
+            "volume_esd": None if unknown else c.volume_esd,
+            "n_reflections": c.n_reflections,
+        }
+
+    def result(r: LatticeResult) -> dict[str, Any]:
+        insensitive = set(r.insensitive)
+        return {
+            "name": r.name,
+            "path": r.path,
+            "ok": r.ok,
+            "message": r.message,
+            "rwp": r.rwp,
+            "chi2": r.chi2,
+            "n_points": r.n_points,
+            "elapsed": r.elapsed,
+            "warnings": list(r.warnings),
+            "cells": [cell(c, insensitive) for c in r.cells],
+            "position": {
+                n: {"value": v, "esd": None if n in insensitive else e}
+                for n, (v, e) in r.position.items()
+            },
+        }
+
+    return {
+        "ok": all(r.ok for r in batch.results),
+        "results": [result(r) for r in batch.results],
+    }
+
+
+def _json_sequence(res: SequenceResult) -> dict[str, Any]:
+    """データごとの逐次精密化の結果。失敗した行のパラメータは、値も esd も None。
+
+    データに感度が無くて求まらなかった esd は、`_json_parameters` と同じく None にする。
+    """
+    from kaisetsu.refine.sequential import SequenceRow
+
+    def row(r: SequenceRow) -> dict[str, Any]:
+        insensitive = set(r.insensitive)
+        return {
+            "name": r.name,
+            "path": r.path,
+            "ok": r.ok,
+            "rwp": r.rwp,
+            "chi2": r.chi2,
+            "elapsed": r.elapsed,
+            "message": r.message,
+            "parameters": {
+                n: {"value": r.values.get(n), "esd": None if n in insensitive else r.esds.get(n)}
+                for n in res.param_names
+            },
+        }
+
+    return {
+        "ok": all(r.ok for r in res.rows),
+        "param_names": list(res.param_names),
+        "rows": [row(r) for r in res.rows],
     }
 
 
@@ -537,18 +705,22 @@ def _refine(args: argparse.Namespace) -> tuple[int, dict[str, Any] | None]:
 
 
 def cmd_search(args: argparse.Namespace) -> int:
-    from kaisetsu.io.project import load_project, save_project
+    return _run_with_json(args, _search)
+
+
+def _search(args: argparse.Namespace) -> tuple[int, dict[str, Any] | None]:
+    from kaisetsu.io.project import load_project_with_notes, save_project
     from kaisetsu.refine.search import auto_search, default_jobs
 
     path = Path(args.project)
-    project = load_project(path)
+    project, load_notes = load_project_with_notes(path)
     err = _check_args(project, args)
     if err:
         print(err)
-        return 2
+        return 2, None
     if not project.histograms:
         print(tr("じっくり自動探索は粉末回折のヒストグラムがあるプロジェクトで使えます"))
-        return 2
+        return 2, None
     if args.initial == "current" and not project.params.free():
         print(
             tr(
@@ -556,7 +728,7 @@ def cmd_search(args: argparse.Namespace) -> int:
                 "(--initial standard を使ってください)"
             )
         )
-        return 1
+        return 1, None
     res = auto_search(
         project,
         initial=args.initial,
@@ -574,16 +746,33 @@ def cmd_search(args: argparse.Namespace) -> int:
     out = _out_path(path, args.out)
     save_project(project, out)
     print(tr("保存: {path}", path=out))
-    _save_outputs(project, args)
-    return 0
+    written, skipped = _save_outputs(project, args)
+    if not args.json:
+        return 0, None
+    total = project.rfactors().get("total")
+    record = {"record": str(Path(args.record))} if args.record else {}
+    return 0, _json_payload(
+        "search",
+        rwp=total.rwp if total is not None else None,
+        chi2=total.chi2 if total is not None else None,
+        converged=project.last_fit.success if project.last_fit is not None else None,
+        parameters=_json_parameters(project),
+        warnings=[*load_notes, *project.diagnostics(), *res.notes, *skipped],
+        outputs={"project": str(out), **record, **written},
+        detail=_json_search(res),
+    )
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
-    from kaisetsu.io.project import load_project
+    return _run_with_json(args, _scan)
+
+
+def _scan(args: argparse.Namespace) -> tuple[int, dict[str, Any] | None]:
+    from kaisetsu.io.project import load_project_with_notes
     from kaisetsu.refine.profile_scan import profile_scan
     from kaisetsu.refine.search import default_jobs
 
-    project = load_project(Path(args.project))
+    project, load_notes = load_project_with_notes(Path(args.project))
     try:
         res = profile_scan(
             project,
@@ -595,12 +784,21 @@ def cmd_scan(args: argparse.Namespace) -> int:
         )
     except ValueError as exc:
         print(exc)
-        return 2
+        return 2, None
     print(res.summary())
     if args.csv:
         res.to_csv(args.csv)
         print(tr("保存: {path}", path=args.csv))
-    return 0
+    if not args.json:
+        return 0, None
+    return 0, _json_payload(
+        "scan",
+        rwp=res.best.rwp if res.good else None,  # 残差が最小の点。点が無ければ best は例外になる
+        parameters=_json_parameters(project),
+        warnings=[*load_notes],
+        outputs={"csv": str(Path(args.csv))} if args.csv else {},
+        detail=_json_scan(res),
+    )
 
 
 def cmd_check(args: argparse.Namespace) -> int:
@@ -642,24 +840,38 @@ def _check(args: argparse.Namespace) -> tuple[int, dict[str, Any] | None]:
         ),
         warnings=[*load_notes, *res.warnings()],
         outputs={"record": str(Path(args.record))} if args.record else {},
-        check=_json_check(res),
+        detail=_json_check(res),
     )
 
 
 def cmd_calc(args: argparse.Namespace) -> int:
-    from kaisetsu.io.project import load_project
+    return _run_with_json(args, _calc)
 
-    project = load_project(Path(args.project))
+
+def _calc(args: argparse.Namespace) -> tuple[int, dict[str, Any] | None]:
+    from kaisetsu.io.project import load_project_with_notes
+
+    project, load_notes = load_project_with_notes(Path(args.project))
     err = _check_args(project, args)
     if err:
         print(err)
-        return 2
+        return 2, None
     project.calculate_all()
     for i in range(len(project.pdf_datasets)):
         project.calculate_pdf(i)
     _report(project, args.quiet)
-    _save_outputs(project, args)
-    return 0
+    written, skipped = _save_outputs(project, args)
+    if not args.json:
+        return 0, None
+    total = project.rfactors().get("total")
+    return 0, _json_payload(
+        "calc",
+        rwp=total.rwp if total is not None else None,
+        chi2=total.chi2 if total is not None else None,
+        parameters=_json_parameters(project),
+        warnings=[*load_notes, *project.diagnostics(), *skipped],
+        outputs=written,
+    )
 
 
 def _data_bank(args: argparse.Namespace) -> int | None:
@@ -706,6 +918,10 @@ def _instrument_from_args(args: argparse.Namespace) -> tuple[object, object]:
 
 
 def cmd_lattice(args: argparse.Namespace) -> int:
+    return _run_with_json(args, _lattice)
+
+
+def _lattice(args: argparse.Namespace) -> tuple[int, dict[str, Any] | None]:
     from kaisetsu.refine.lattice import refine_lattice_batch
 
     inst, sample = _instrument_from_args(args)
@@ -723,17 +939,27 @@ def cmd_lattice(args: argparse.Namespace) -> int:
         wavelength=args.wavelength,
     )
     print(batch.summary())
+    outputs: dict[str, str] = {}
     if args.csv:
-        print(f"CSV: {batch.to_csv(args.csv)}")
-    return 0 if all(r.ok for r in batch.results) else 1
+        outputs["csv"] = str(batch.to_csv(args.csv))
+        print(f"CSV: {outputs['csv']}")
+    code = 0 if all(r.ok for r in batch.results) else 1
+    if not args.json:
+        return code, None
+    # 失敗したデータがあって終了コードが 1 でも、表と CSV と同じく JSON も出す
+    return code, _json_payload("lattice", warnings=[], outputs=outputs, detail=_json_lattice(batch))
 
 
 def cmd_sequence(args: argparse.Namespace) -> int:
-    from kaisetsu.io.project import load_project
+    return _run_with_json(args, _sequence)
+
+
+def _sequence(args: argparse.Namespace) -> tuple[int, dict[str, Any] | None]:
+    from kaisetsu.io.project import load_project_with_notes
     from kaisetsu.refine.recipe import standard_recipe
     from kaisetsu.refine.sequential import refine_sequence
 
-    project = load_project(Path(args.project))
+    project, load_notes = load_project_with_notes(Path(args.project))
     n_hist = len(project.histograms)
     if n_hist and not 0 <= args.hist < n_hist:
         # 範囲外の --hist はトレースバックになり、負の番号は末尾のヒストグラムを黙って選んでいた
@@ -746,7 +972,7 @@ def cmd_sequence(args: argparse.Namespace) -> int:
                 n=n_hist,
             )
         )
-        return 2
+        return 2, None
     recipe = None
     if args.recipe == "standard":
         recipe = standard_recipe(
@@ -764,7 +990,7 @@ def cmd_sequence(args: argparse.Namespace) -> int:
         print(
             tr("精密化にチェックの入ったパラメータがありません(--recipe standard を使ってください)")
         )
-        return 1
+        return 1, None
     res = refine_sequence(
         project,
         args.data,
@@ -777,9 +1003,17 @@ def cmd_sequence(args: argparse.Namespace) -> int:
         progress=None if args.quiet else print,
     )
     print(res.summary())
+    outputs: dict[str, str] = {}
     if args.csv:
-        print(f"CSV: {res.to_csv(args.csv)}")
-    return 0 if all(r.ok for r in res.rows) else 1
+        outputs["csv"] = str(res.to_csv(args.csv))
+        print(f"CSV: {outputs['csv']}")
+    code = 0 if all(r.ok for r in res.rows) else 1
+    if not args.json:
+        return code, None
+    # lattice と同じく、失敗したデータがあっても JSON を出す
+    return code, _json_payload(
+        "sequence", warnings=[*load_notes], outputs=outputs, detail=_json_sequence(res)
+    )
 
 
 def cmd_presets(_args: argparse.Namespace) -> int:
@@ -945,6 +1179,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--no-adp", action="store_true", help=tr("(standard)変位パラメータを動かさない"))
     _add_output_options(p)
+    _add_json_option(p)
     p.set_defaults(func=cmd_search)
 
     p = sub.add_parser(
@@ -968,6 +1203,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--csv", help=tr("値ごとの残差の表を書き出す CSV"))
     p.add_argument("-q", "--quiet", action="store_true", help=tr("経過を出さない"))
+    _add_json_option(p)
     p.set_defaults(func=cmd_scan)
 
     p = sub.add_parser(
@@ -1004,6 +1240,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("calc", help=tr("精密化せずにパターンを計算して R 因子と診断を出す"))
     p.add_argument("project", help=tr("プロジェクトファイル(*.kaisetsu.json)"))
     _add_output_options(p)
+    _add_json_option(p)
     p.set_defaults(func=cmd_calc)
 
     p = sub.add_parser(
@@ -1044,6 +1281,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--background", type=int, default=6, help=tr("背景(Chebyshev)の項数(既定 6)"))
     p.add_argument("--csv", help=tr("結果の表を CSV に書く"))
     p.add_argument("-q", "--quiet", action="store_true", help=tr("経過を出さない"))
+    _add_json_option(p)
     p.set_defaults(func=cmd_lattice)
 
     p = sub.add_parser("sequence", help=tr("連続データ(温度・時間系列)を順に精密化して表にする"))
@@ -1068,6 +1306,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-adp", action="store_true", help=tr("(standard)変位パラメータを動かさない"))
     p.add_argument("--csv", help=tr("結果の表を CSV に書く"))
     p.add_argument("-q", "--quiet", action="store_true", help=tr("経過を出さない"))
+    _add_json_option(p)
     p.set_defaults(func=cmd_sequence)
 
     p = sub.add_parser("presets", help=tr("装置プリセットの一覧"))
