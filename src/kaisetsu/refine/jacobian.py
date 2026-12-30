@@ -89,6 +89,13 @@ _FINE_STEP = 1.0e-3
 #: 求める。非対称の効き方は SH/L の 2 乗で、0 の近くでは正確な微分がほぼ 0 になり、最小二乗が
 #: そこから動き出せない。刻みの分だけ離れた点を見る差分なら、動かす向きが分かる
 _ASYMMETRY_LEAST = 1.0e-3
+#: 格子の角度が 90° からこれ以内 [deg] のときは、角度の列をパターン全体の差分(刻み
+#: `Parameter.step`)で求める。斜方晶に近い単斜晶の β = 90° では、hkl と hk−l のずれが打ち消し合って
+#: 正確な微分がほぼ 0 になる。残った微分の向きは強度のわずかな違いで決まるので、鏡に映した側
+#: (180° − β)へ進み、原子の座標まで合わせて収束する。刻みの分だけ離れた点を見る差分なら、
+#: いつも大きい側(β > 90° に取る慣例の側)へ動き出す
+_RIGHT_ANGLE_RANGE = 1.0e-3
+_ANGLE_RE = re.compile(r":cell:(alpha|beta|gamma)$")
 
 
 def classify(project: Project, p: Parameter) -> tuple[str, int | None, str | None]:
@@ -569,16 +576,28 @@ class _PeakColumns:
                         out[i, k, c] = coef
         return out
 
+    def starts_at_right_angle(self, p: Parameter, deps: Sequence[str]) -> bool:
+        """p が動かす格子の角度に、90° ちょうどのものがあるか(`_RIGHT_ANGLE_RANGE`)。"""
+        params = self._project.params
+        return any(
+            abs(params[nm].value - 90.0) < _RIGHT_ANGLE_RANGE
+            for nm in (p.name, *deps)
+            if _ANGLE_RE.search(nm)
+        )
+
     def needs_recalculation(self, r: _Response) -> bool:
         """今の点の形の微分では表せない動きか(パターンを計算し直す差分が要るか)。
 
         - 軸発散が 0 に近い点の SH/L(`_ASYMMETRY_LEAST`)
         - ピークの強度が全部 0 の相(スケールが 0 など): 今は計算の窓が無い
+        - 波長の成分が増える動き(強度比 0 の Kβ は、今は成分に入っていない)
         """
         for i, model in enumerate(self._models):
             if sum(self._split[i]) < _ASYMMETRY_LEAST and r.asymmetry[i].any():
                 return True
             for base, after in zip(model.base, r.peaks[i], strict=True):
+                if len(base.components) != len(after.components):
+                    return True
                 for comp, now in zip(base.components, after.components, strict=True):
                     if not np.any(comp.intensity > 0.0) and np.any(now.intensity > 0.0):
                         return True
@@ -650,6 +669,9 @@ def _peak_columns(
     background: list[dict[int, FloatArray]] = [{} for _ in columns]
     left: list[int] = []
     for j, (col, p, deps) in enumerate(columns):
+        if work.starts_at_right_angle(p, deps):
+            left.append(col)
+            continue
         for fraction in (_FINE_STEP, 1.0):
             # 上限に近ければ後ろへ動かす。上下限が一致していて動かせなければ、列は 0 のまま
             step = bounded_step(p.value, fraction * p.step, p.min, p.max)

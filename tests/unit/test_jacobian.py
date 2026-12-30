@@ -409,6 +409,76 @@ def test_columns_that_need_recalculation(case: str) -> None:
     assert np.allclose(jac[:, col], expected, rtol=1e-9, atol=1e-9 * np.abs(expected).max())
 
 
+def _nearly_orthorhombic(beta: float) -> Structure:
+    """斜方晶に近い単斜晶(P2₁/n の二重ペロブスカイト)。"""
+    return Structure(
+        Lattice(5.45, 5.52, 7.70, 90.0, beta, 90.0),
+        SpaceGroup.from_symbol("P 1 21/n 1"),
+        [
+            AtomSite("La", "La", [0.99, 0.03, 0.25], u_iso=0.006),
+            AtomSite("Ni", "Ni", [0.5, 0, 0], u_iso=0.004),
+            AtomSite("Mn", "Mn", [0, 0.5, 0], u_iso=0.004),
+            AtomSite("O1", "O", [0.07, 0.49, 0.25], u_iso=0.008),
+            AtomSite("O2", "O", [0.73, 0.29, 0.035], u_iso=0.008),
+            AtomSite("O3", "O", [0.22, 0.20, 0.965], u_iso=0.008),
+        ],
+        name="P",
+    )
+
+
+def test_a_monoclinic_angle_leaves_90_degrees_on_the_right_side() -> None:
+    """斜方晶に近い単斜晶の β を 90° ちょうどから動かしても、鏡に映した側(180° − β)へ落ちない。
+
+    90° では hkl と hk−l のずれが打ち消し合い、正確な微分がほぼ 0 になる。残りの向きのまま進むと、
+    原子の座標を合わせ直して、鏡の側でもほとんど同じ Rwp で収束する。
+    """
+    inst = CWInstrument(
+        Radiation.characteristic("Cu"), u=0.006, v=-0.004, w=0.006, x=0.05, y=0.05, s_l=0.02,
+        h_l=0.02, polarization=0.7,
+    )  # fmt: skip
+    x = np.arange(20.0, 90.0, 0.03)
+    calc = calculate_pattern(x, [PhaseContribution(_nearly_orthorhombic(90.2))], inst).y_calc
+    scale = 10000.0 / float(calc.max())
+    for seed in range(3):
+        y = np.random.default_rng(seed).poisson(scale * calc + 100.0).astype(float)
+        proj = Project("mono")
+        proj.add_phase(_nearly_orthorhombic(90.0), name="P")
+        proj.add_histogram(PowderData(x, y), inst, SampleGeometry(), n_background=2)
+        proj.phase_contribution(0, "P").scale = scale
+        proj.build_parameters()
+        proj.vary("h0:bkg:*", "h0:P:scale", "P:cell:*")
+        if seed == 0:
+            # 列は、刻みの分だけ離れた点を見る差分。長さが 0 でない
+            base = proj.residuals()
+            p = proj.params["P:cell:beta"]
+            col = proj.jacobian(base)[:, proj.params.free_names().index(p.name)]
+            jacobian_module._set_value(proj, p, 90.0 + p.step)
+            expected = (proj.residuals() - base) / p.step
+            jacobian_module._set_value(proj, p, 90.0)
+            assert np.linalg.norm(expected) > 0.1
+            assert np.allclose(col, expected, rtol=1e-9, atol=1e-9 * np.abs(expected).max())
+            proj.invalidate_results()
+        proj.refine(max_cycles=20)
+        assert proj.params["P:cell:beta"].value == pytest.approx(90.2, abs=0.01)
+
+
+def test_kbeta_ratio_can_start_from_zero() -> None:
+    """強度比 0 の Kβ は波長の成分に入らないので、動かすと成分が増える。例外にしない。"""
+    truth = _project()
+    h = truth.histograms[0]
+    assert isinstance(h.instrument, CWInstrument)
+    h.instrument.radiation = Radiation.characteristic("Cu", kbeta=True, ratio3=0.02)
+    truth.build_parameters()
+    calc = truth.calculate(0).y_calc
+    h.data.y[:] = np.random.default_rng(1).poisson(calc).astype(float)
+    truth.params["h0:inst:kb_ratio"].value = 0.0
+    truth.params.apply_all()
+    truth.invalidate_results()
+    truth.vary("h0:bkg:*", "h0:rutile:scale", "rutile:cell:a", "h0:inst:kb_ratio")
+    truth.refine(max_cycles=15)
+    assert truth.params["h0:inst:kb_ratio"].value == pytest.approx(0.02, abs=0.002)
+
+
 def test_width_penalty_rows() -> None:
     """幅の罰則の行(残差のデータの行の後ろ)も、形の微分の列に入ること。"""
     proj = _project()

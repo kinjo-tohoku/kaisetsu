@@ -482,6 +482,29 @@ def test_tiny_negative_u_is_not_reported() -> None:
 # ----------------------------------------------------------------------
 # GM-3: Ctrl+Z は Kα2 の比とハンプも戻す
 # ----------------------------------------------------------------------
+def test_undo_restores_the_split_of_the_asymmetry_after_it_was_set_to_zero() -> None:
+    """S/L ≠ H/L の装置で SH/L を 0 にしたあとで値を戻すと、S/L と H/L の比も元に戻る。
+
+    以前は和が 0 になった時点で比が失われ、戻したあとの S/L と H/L が半分ずつになった。
+    """
+    from dataclasses import asdict
+
+    from kaisetsu.refine.undo import UndoState
+
+    p, h = _nickel()
+    inst = h.instrument
+    assert isinstance(inst, CWInstrument)
+    inst.s_l, inst.h_l = 0.035, 0.005
+    p.build_parameters()
+    before = UndoState.capture(p)
+    p.params["h0:inst:sh_l"].value = 0.0
+    p.params.apply_all()
+    assert (inst.s_l, inst.h_l) == (0.0, 0.0)
+    before.restore(p)
+    assert (inst.s_l, inst.h_l) == (pytest.approx(0.035), pytest.approx(0.005))
+    assert set(asdict(inst)) == set(asdict(CWInstrument(inst.radiation)))  # 保存する値は増えない
+
+
 def test_undo_state_restores_kalpha2_ratio_and_humps() -> None:
     from dataclasses import replace
 

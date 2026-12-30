@@ -70,6 +70,10 @@ class CWInstrument:
     s_l: float = 0.0
     h_l: float = 0.0
     polarization: float = 0.5
+    # `sh_l` を分けるときの S/L の割合。SH/L を 0 にしたあとで値を戻しても(精密化の前に戻す、
+    # 初期値に戻す)、S/L と H/L の比が元どおりになるように覚えておく。型を書くと装置の値の 1 つ
+    # (保存や比較の対象)になるので書かない
+    _s_share = 0.5
 
     @property
     def sh_l(self) -> float:
@@ -91,10 +95,8 @@ class CWInstrument:
         v = float(value)
         total = self.s_l + self.h_l
         if total > 0.0 and self.s_l >= 0.0 and self.h_l >= 0.0:
-            f = self.s_l / total
-            self.s_l, self.h_l = f * v, (1.0 - f) * v
-        else:
-            self.s_l = self.h_l = 0.5 * v
+            self._s_share = self.s_l / total
+        self.s_l, self.h_l = self._s_share * v, (1.0 - self._s_share) * v
 
     # ------------------------------------------------------------------
     def gauss_fwhm2(self, two_theta: npt.ArrayLike) -> FloatArray:
