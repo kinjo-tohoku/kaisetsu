@@ -18,7 +18,7 @@ Free, no admin rights required, MIT licensed
 
 ![Automatic refinement of the bundled fluorapatite sample using Data → First refinement (wizard)](docs/images/demo_en.gif)
 
-Bundled fluorapatite sample, Ca5(PO4)3F (lab Cu Kα). The calculated curve pulls into alignment from Rwp 71.7% down to 8.4% in about a minute (clip sped up).<br>
+Bundled fluorapatite sample, Ca5(PO4)3F (lab Cu Kα). The calculated curve pulls into alignment from Rwp 71.7% down to 8.4% in 10 to 20 seconds (clip sped up).<br>
 Observed points, calculated curve, and difference trace above; refinement log and χ² history below.
 
 </div>
