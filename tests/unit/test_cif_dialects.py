@@ -52,12 +52,21 @@ def _read(tmp_path: Path, text: str) -> tuple[list[tuple[str, str]], str, list[s
         ("CA1", "Unknown", "Ca"),
         ("OW1", "Unknown", "O"),
         ("HA", "Unknown", "H"),
+        # 英語の元素名なら、ラベルによらずその元素
+        ("SI1", "Silicon", "Si"),
+        ("HO1", "Hydrogen", "H"),
+        # 先頭の 2 文字が別の元素になる名前(gemmi の読み方では Ca、Ni、Co、Ti)
+        ("CD1", "CARBON", "C"),
+        ("N1", "Nitrogen", "N"),
+        ("Cu1", "Copper", "Cu"),
+        ("Sn1", "Tin", "Sn"),
+        ("M1", "aluminum", "Al"),
     ],
 )
 def test_type_symbol_that_is_a_word_uses_the_label(
     label: str, symbol: str, element: str, tmp_path: Path
 ) -> None:
-    """元素記号の欄が語のとき、先頭の 1 文字の元素(Unknown → U)にせず、ラベルから決める。"""
+    """元素記号の欄が語のとき、先頭の 1 文字の元素(Unknown → U)にせず、語かラベルから決める。"""
     text = NACL.replace("Cl1 Cl ", f"{label} {symbol} ")
     sites, _sg, notes = _read(tmp_path, text)
     assert sites[1] == (label, element)

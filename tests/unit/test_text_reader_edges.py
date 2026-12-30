@@ -72,11 +72,35 @@ def test_text_on_the_second_line_is_not_rietan(tmp_path: Path) -> None:
     """
     assert not is_rietan_block("100 10.0 0.02\nangle intensity\n" + _xy())
     assert not is_rietan_block("100 10.0 0.02\n1.0D1 100\n")
-    p = _write(tmp_path, "named.txt", "100 10.0 0.02\nangle intensity\n" + _xy())
-    try:
-        read_powder_data(p)
-    except ValueError as exc:
-        assert "could not convert" not in str(exc)
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "4001 10.0 0.02\nangle intensity\n",  # 点数、開始角、刻み
+        "40 40 1.0\nAngle Intensity\n",  # 電圧、電流、時間
+        "100 10.0 0.02\n2theta counts esd\n",
+        "sample A\n1.5406 1.5444\n10.0 90.0 0.02\n2theta, counts\n",
+        "1.5406 1.5444 0.5\n2026-12-30\n",
+        "10.0,90.0,0.02\nangle,intensity\n",
+    ],
+)
+def test_numbers_in_the_header_are_not_data(tmp_path: Path, header: str) -> None:
+    """列の名前などの文字の行より前にある数の行は、測定点として読まない。"""
+    d = read_powder_data(_write(tmp_path, "named.txt", header + _xy()))
+    assert len(d) == len(X) and d.metadata.get("xunit") != "tof_us"
+    assert (d.x[0], d.x[-1]) == (pytest.approx(X[0]), pytest.approx(X[-1]))
+    assert np.array_equal(d.y, Y)
+
+
+def test_text_between_the_data_rows_drops_nothing(tmp_path: Path) -> None:
+    """測定点が始まったあとの文字の行(継ぎ目の見出し、終わりの印)では、点を捨てない。"""
+    rows = _xy().splitlines(keepends=True)
+    text = "".join([*rows[:300], "range 2\n", *rows[300:], "END\n"])
+    assert len(read_powder_data(_write(tmp_path, "a.xy", text))) == len(X)
+    # 点の少ないファイルでは、見出しか点かを決めない
+    few = "".join(rows[:3]) + "next\n" + "".join(rows[3:9])
+    assert len(read_powder_data(_write(tmp_path, "b.xy", few))) == 9
 
 
 def test_bom_keeps_first_point(tmp_path: Path) -> None:

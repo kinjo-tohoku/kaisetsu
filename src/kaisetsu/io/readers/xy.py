@@ -260,6 +260,34 @@ def _column_lines(lines: list[str]) -> list[str]:
     return [ln for ln in lines if _leading_numbers([t for t in _SPLIT.split(ln) if t]) >= 2]
 
 
+#: 見出しの中の数の行(点数・範囲・波長など)とみなす行数の上限
+_MAX_HEADER_ROWS = 4
+
+
+def _without_header_numbers(text: str) -> str:
+    """列の名前などの文字の行より前にある、数の行を外す。
+
+    「3000 40.0 0.02」(点数、開始角、刻み)や波長の行のあとに列の名前が続くファイルで、見出しの
+    数を測定点として読んでいた(点数が 180 を超えると、飛行時間のデータにも見えた)。数が 2 つ
+    以上並ぶ行が、文字の行より前には 4 行までしか無く、あとにはその 3 倍以上(10 行以上)続く
+    ときだけ外す。
+    """
+    lines = text.splitlines()
+    rows = before = cut = 0
+    for i, raw in enumerate(lines):
+        line = raw.strip()
+        if not line or line[0] in "#!/;'":
+            continue
+        numbers = _leading_numbers([t for t in _SPLIT.split(line) if t])
+        if numbers >= 2:
+            rows += 1
+        elif numbers == 0 and 0 < rows <= _MAX_HEADER_ROWS:
+            before, cut = rows, i
+    if not cut or rows - before < max(3 * before, 10):
+        return text
+    return "\n".join(lines[cut:])
+
+
 #: CSV の引用符で囲んだ欄("10.00"、"1,234")
 _QUOTED = re.compile(r'"([^"\n]*)"')
 #: 引用符の中の、千の位のカンマが付いた数(1,234、12,345.6)
@@ -336,6 +364,7 @@ def parse_xy_text(text: str, name: str, path: str = "") -> PowderData:
     meta: dict[str, object] = {"format": "xy", "path": path}
     if '"' in text:
         text = _unquote(text)
+    text = _without_header_numbers(text)
     data = _data_lines(text)
     data_text = "\n".join(_column_lines(data))
     # 小数点の有無はデータの行だけで見る(ヘッダの「1.5406」で千の位のカンマと誤解しない。

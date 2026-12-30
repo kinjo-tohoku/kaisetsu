@@ -917,6 +917,31 @@ def _known_element(species: str) -> bool:
     return 1 <= z <= _MAX_TABLE_Z
 
 
+#: 元素の英語名(原子番号の順、1 から `_MAX_TABLE_Z` まで)
+_ELEMENT_NAMES = (
+    "hydrogen helium lithium beryllium boron carbon nitrogen oxygen fluorine neon sodium magnesium"
+    " aluminium silicon phosphorus sulfur chlorine argon potassium calcium scandium titanium"
+    " vanadium chromium manganese iron cobalt nickel copper zinc gallium germanium arsenic selenium"
+    " bromine krypton rubidium strontium yttrium zirconium niobium molybdenum technetium ruthenium"
+    " rhodium palladium silver cadmium indium tin antimony tellurium iodine xenon caesium barium"
+    " lanthanum cerium praseodymium neodymium promethium samarium europium gadolinium terbium"
+    " dysprosium holmium erbium thulium ytterbium lutetium hafnium tantalum tungsten rhenium osmium"
+    " iridium platinum gold mercury thallium lead bismuth polonium astatine radon francium radium"
+    " actinium thorium protactinium uranium neptunium plutonium americium curium berkelium"
+    " californium"
+).split()
+_NAME_VARIANTS = {"aluminum": "aluminium", "cesium": "caesium", "sulphur": "sulfur"}
+
+
+def _element_from_name(word: str) -> str:
+    """英語の元素名('Silicon' → 'Si')。元素名でなければ空文字。"""
+    name = word.lower()
+    name = _NAME_VARIANTS.get(name, name)
+    if name not in _ELEMENT_NAMES:
+        return ""
+    return str(gemmi.Element(_ELEMENT_NAMES.index(name) + 1).name)
+
+
 def _element_from_label(label: str) -> str:
     """ラベルの先頭の元素記号('OAl' → 'O'、'Si12' と 'SI12' → 'Si')。読めなければ空文字。"""
     m = re.match(r"[A-Za-z]+", label.strip())
@@ -951,7 +976,9 @@ def _species_of(site: gemmi.SmallStructure.Site, has_type_symbol: bool, notes: _
             m = re.fullmatch(r"([A-Z][a-z]?)0", sym)
             if m and _known_element(m.group(1)):
                 return m.group(1)
-        el = site.element.name
+        # 英語の元素名('Silicon')ならその元素。gemmi は先頭の 2 文字で読むので、Carbon が Ca、
+        # Nitrogen が Ni になる
+        el = _element_from_name(sym) or site.element.name
         if el in ("", "X") or not _known_element(el):
             if len(sym) == 2 and sym[1].islower() and _known_element(sym[0]):
                 # 'Ow'(水の酸素)のような「元素記号 + 小文字の印 1 文字」は先頭の元素とみなす
