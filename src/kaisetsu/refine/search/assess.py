@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import numpy as np
+import numpy.typing as npt
 
 from kaisetsu.i18n import tr
 
@@ -92,17 +93,25 @@ class Assessment:
 
 
 def _residual_stats(project: Project) -> tuple[float, int, float]:
-    """(Σw(y_o − y_c)², 点の数, Durbin–Watson の d)。"""
-    ssq = 0.0
-    n = 0
-    dw_acc = 0.0
+    """(Σw(y_o − y_c)², 点の数, Durbin–Watson の d)。粉末と PDF の両方(最小二乗が減らす量)。"""
+    parts: list[npt.NDArray[np.float64]] = []
     for i, h in enumerate(project.histograms):
         res = h.result if h.result is not None else project.calculate(i)
         m = h.mask()
         # 最小二乗と同じ重み(重みを計算値から作るヒストグラムでは、固定してある重み。前後の
         # 残差を比べるので、計算パターンごとに作り直した重みは使わない)
         w = np.maximum(h.fit_weights()[m] * h.weight_factor, 0.0)
-        r = np.sqrt(w) * (h.data.y[m] - res.y_calc[m])
+        parts.append(np.sqrt(w) * (h.data.y[m] - res.y_calc[m]))
+    for k, g in enumerate(project.pdf_datasets):
+        # 以前は粉末だけを数えていたので、一緒に解いた PDF が合わなくなる値を「残差が最小」とした
+        pdf = g.result if g.result is not None else project.calculate_pdf(k)
+        m = g.mask()
+        w = np.maximum(g.data.weight[m] * g.weight_factor, 0.0)
+        parts.append(np.sqrt(w) * (g.data.g[m] - pdf.g_calc[m]))
+    ssq = 0.0
+    n = 0
+    dw_acc = 0.0
+    for r in parts:
         s = float(np.sum(r * r))
         ssq += s
         n += len(r)

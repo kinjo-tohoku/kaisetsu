@@ -39,8 +39,10 @@ MIN_DOF = 10.0
 #: 3% 減、DyAl2: 背景の 4 項で Rwp 0.03 ポイント)。標準手順の試行の下限(Kα2 なし 0.3 ポイント、
 #: ハンプ 3 変数で 0.5 ポイント)と同じ程度にする
 PRACTICAL_GAIN = 0.03
-#: 残差がちょうど 0 の状態と比べるとき、これ以下の Rwp(比率)は丸めの誤差で、同じ完全一致とみなす
-EXACT_RWP = 1e-12
+#: Rwp(比率)がこれ以下なら、計算から作った雑音の無いデータとの完全一致とみなす。残っているのは
+#: 最小二乗の打ち切りと丸めの誤差で(出発の値をずらして解き直すと 10⁻⁸ くらいで止まる)、完全一致
+#: どうしの大小に意味は無い。測ったデータの Rwp はこれよりずっと大きい
+EXACT_RWP = 1e-6
 
 
 def reduction(gain: float) -> float:
@@ -87,8 +89,18 @@ def thresholds(
 
 
 def is_exact(ssq: float, rwp: float) -> bool:
-    """残差が 0(丸めの誤差だけが残ったものを含む)か。相手の残差がちょうど 0 のときの比較に使う。"""
+    """計算から作った雑音の無いデータとの完全一致か(`EXACT_RWP`)。"""
     return ssq <= 0.0 or (math.isfinite(rwp) and rwp <= EXACT_RWP)
+
+
+def relative_increase(base_ssq: float, base_rwp: float, ssq: float, rwp: float) -> float:
+    """基準(base)に対する残差二乗和の増加の割合 (ssq − base_ssq) / base_ssq。
+
+    どちらも完全一致なら 0。基準の残差だけがちょうど 0 なら、割れないので無限大。
+    """
+    if is_exact(base_ssq, base_rwp) and is_exact(ssq, rwp):
+        return 0.0
+    return (ssq - base_ssq) / base_ssq if base_ssq > 0.0 else math.inf
 
 
 def judge(
@@ -117,10 +129,7 @@ def judge(
         if not (k[0] == "undetermined" and k[1] in before.free)
     }
     resolved = len(before.hard_keys - after.hard_keys)
-    if after.ssq > 0.0:
-        gain = (before.ssq - after.ssq) / after.ssq
-    else:
-        gain = 0.0 if is_exact(before.ssq, before.rwp) else float("inf")
+    gain = relative_increase(after.ssq, after.rwp, before.ssq, before.rwp)
     if new:
         msgs = tuple(i.message for i in after.issues if i.key in new)
         reason = tr("あり得ない値・決まらない変数が出た({problems})", problems="; ".join(msgs[:2]))
@@ -156,12 +165,10 @@ def judge(
         return Verdict(False, reason, resolved, gain)
     # loss = (after − before) / before。gain から求める形を変えない(引き算から求め直すと丸めの差で、
     # 基準ちょうどの悪化の採否が変わる)
-    if before.ssq > 0.0 and after.ssq > 0.0:
+    if before.ssq > 0.0 and after.ssq > 0.0 and gain != 0.0:
         loss = -gain * after.ssq / before.ssq
-    elif before.ssq > 0.0:
-        loss = -1.0  # 完全一致(残差 0)になった
     else:
-        loss = 0.0 if is_exact(after.ssq, after.rwp) else float("inf")
+        loss = relative_increase(before.ssq, before.rwp, after.ssq, after.rwp)
     if drop:
         _stat, keep = thresholds(after, before, -b, alpha)
         if loss < keep:

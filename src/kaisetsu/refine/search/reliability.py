@@ -36,8 +36,8 @@ from kaisetsu.refine.search.criteria import (
     ALPHA,
     MIN_DOF,
     f_critical,
-    is_exact,
     judge,
+    relative_increase,
     thresholds,
 )
 from kaisetsu.refine.search.moves import Move, apply_move, correction_variants
@@ -124,17 +124,6 @@ def _collect(project: Project, names: Sequence[str]) -> dict[str, float]:
     values = {n: float(project.params[n].value) for n in names if n in project.params}
     values.update({k: v for k, (v, _e) in _fractions(project).items()})
     return values
-
-
-def _relative_increase(base_ssq: float, other_ssq: float, other_rwp: float) -> float:
-    """基準に対する残差二乗和の増加の割合。
-
-    基準の残差がちょうど 0(計算から作った雑音の無いデータ)のときは割れないので、同じ完全一致
-    (丸めの誤差だけが残ったものを含む)なら 0、それより悪ければ無限大にする。
-    """
-    if base_ssq > 0.0:
-        return (other_ssq - base_ssq) / base_ssq
-    return 0.0 if is_exact(other_ssq, other_rwp) else float("inf")
 
 
 def _failed(exc: Exception) -> _Outcome:
@@ -819,7 +808,7 @@ def stability_check(
                 nan = float("nan")
                 result.starts.append(StartRun(k + 1, nan, nan, "failed", out.message))
                 continue
-            inc = _relative_increase(a0.ssq, out.ssq, out.rwp)
+            inc = relative_increase(a0.ssq, a0.rwp, out.ssq, out.rwp)
             status = "same" if abs(inc) <= need_same else ("better" if inc < 0 else "worse")
             result.starts.append(StartRun(k + 1, out.rwp, inc, status, "", out.values))
             if status == "better" and inc < best_increase and out.saved is not None:
@@ -840,7 +829,7 @@ def stability_check(
                 nan = float("nan")
                 result.models.append(ModelRun(move.title, kind, 0, nan, nan, "failed", out.message))
                 continue
-            inc = _relative_increase(a0.ssq, out.ssq, out.rwp)
+            inc = relative_increase(a0.ssq, a0.rwp, out.ssq, out.rwp)
             delta = out.n_free - a0.n_free
             message = ""
             verdict = judge(a0, out.after, alpha=alpha, drop=kind == "drop")

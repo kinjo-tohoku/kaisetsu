@@ -17,6 +17,7 @@ import pytest
 from kaisetsu.api import CWInstrument, Project, Radiation, SampleGeometry, Structure
 from kaisetsu.crystal import AtomSite, Lattice, SpaceGroup
 from kaisetsu.pattern.histogram import PowderData
+from kaisetsu.pdf.data import PDFData
 from kaisetsu.profile.background import ChebyshevBackground
 from kaisetsu.refine.search import Assessment, Issue, Move, apply_move, assess, judge, propose
 from kaisetsu.refine.search.criteria import f_critical, reduction
@@ -186,6 +187,18 @@ def test_judge_when_the_residual_becomes_exactly_zero() -> None:
     assert reduction(float("inf")) == 1.0
 
 
+def test_judge_does_not_compare_two_perfect_fits() -> None:
+    """完全一致どうしは、残っている丸めの誤差の大小を比べない。"""
+    before = dataclasses.replace(_a(4e-13, 10), rwp=2e-8)
+    for ssq, rwp in ((1e-14, 3e-9), (9e-13, 3e-8)):  # 小さくても大きくても
+        after = dataclasses.replace(_a(ssq, 11), rwp=rwp)
+        v = judge(before, after)
+        assert not v.accepted and v.gain == 0.0
+        v = judge(after, before, drop=True)
+        assert v.accepted and "残差の増加 +0.00%" in v.reason
+    assert not judge(before, _a(5.0, 9), drop=True).accepted
+
+
 def test_a_loss_exactly_at_the_threshold_is_still_rejected() -> None:
     """3% ちょうどの悪化は「届かない」に入らない。
 
@@ -202,6 +215,30 @@ def test_judge_still_rejects_a_residual_that_is_not_a_number(broken: float) -> N
         for n_free in (9, 10, 11):
             v = judge(_a(before, 10), _a(after, n_free))
             assert not v.accepted and "計算が壊れた" in v.reason and np.isnan(v.gain)
+
+
+def test_assessment_counts_the_pdf_that_is_refined_together() -> None:
+    """粉末と PDF を一緒に解くプロジェクトでは、比べる残差も両方の和(最小二乗が減らす量)。
+
+    以前は粉末だけを数えていたので、値を固定した走査が、PDF の合わなくなる点を「残差が最小」とした。
+    """
+    site = AtomSite("Ni", "Ni", [0, 0, 0], u_iso=0.005)
+    nickel = Structure(Lattice.cubic(3.53), SpaceGroup.from_symbol("Fm-3m"), [site], name="Ni")
+    proj = Project("joint")
+    proj.add_phase(nickel, name="Ni")
+    x = np.arange(30.0, 90.0, 0.05)
+    proj.add_histogram(
+        PowderData(x, 100.0 + 5.0 * np.sin(x)),
+        CWInstrument(Radiation.characteristic("Cu"), w=0.01),
+        n_background=2,
+    )
+    powder_only = assess(proj)
+    r = np.arange(0.5, 12.0, 0.02)
+    proj.add_pdf(PDFData(r, np.sin(r), np.full_like(r, 0.05)), "xray", qmax=25.0, r_max=11.0)
+    joint, residuals = assess(proj), proj.residuals()
+    assert joint.ssq == pytest.approx(float(residuals @ residuals))
+    assert joint.n_obs == proj.n_fit_points() == len(residuals) > powder_only.n_obs
+    assert joint.ssq > powder_only.ssq > 0.0
 
 
 # ---------------------------------------------------------------- 合成データ

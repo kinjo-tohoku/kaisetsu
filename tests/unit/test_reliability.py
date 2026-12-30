@@ -38,6 +38,7 @@ from kaisetsu.refine.search import (
     stability_check,
 )
 from kaisetsu.refine.search.assess import Issue
+from kaisetsu.refine.search.criteria import EXACT_RWP
 from kaisetsu.refine.search.moves import correction_variants
 from kaisetsu.refine.search.reliability import (
     ModelRun,
@@ -295,11 +296,29 @@ def test_a_perfect_fit_can_be_checked() -> None:
     for run in (*res.starts, *res.models):
         # 残差 0 からの増減は、同じ完全一致(0)か、それより悪い(無限大)かのどちらか
         assert run.status != "failed" and run.increase in (0.0, math.inf), run
-        assert run.increase == (0.0 if run.rwp <= 1e-12 else math.inf), run
+        assert run.increase == (0.0 if run.rwp <= EXACT_RWP else math.inf), run
         assert run.status != ("worse" if run.increase == 0.0 else "same"), run
     drop = next(m for m in res.models if m.kind == "drop")
     assert drop.status == "worse" and drop.increase == math.inf  # 配向はデータに効いている
     assert "nan" not in res.record()
+
+
+def test_restarts_of_noise_free_data_return_to_the_same_solution() -> None:
+    """雑音の無い計算データの解き直しは 0 の手前(Rwp が 10⁻⁸ くらい)で止まる。別の最小ではない。
+
+    残差がちょうど 0 でなく、その程度に残った状態から始めても同じ(以前は「今の解より良い解が
+    見つかりました(0.000% → 0.000%)」と出た)。
+    """
+    proj = _exact_project()
+    proj.vary("Ni:cell:a", "h0:inst:w", "h0:bkg:*")
+    for _ in range(2):
+        res = stability_check(proj, starts=3, models=False, jobs=1)
+        assert [(s.status, s.increase) for s in res.starts] == [("same", 0.0)] * 3
+        assert res.better is None and res.rwp <= EXACT_RWP
+        proj.params["Ni:cell:a"].value += 1e-3
+        proj.params.apply_all()
+        proj.refine(max_cycles=20)
+        assert proj.rfactors()["total"].rwp > 0.0
 
 
 def test_starts_from_a_perfect_fit(monkeypatch: pytest.MonkeyPatch) -> None:

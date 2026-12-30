@@ -51,6 +51,7 @@ from kaisetsu.refine.lattice import CELL_NAMES, refine_lattice_batch
 from kaisetsu.refine.profile_scan import ProfilePoint, ProfileScanResult
 from kaisetsu.refine.rfactors import RFactors
 from kaisetsu.refine.search import Assessment, Issue, Move, SearchResult, SearchStep
+from kaisetsu.refine.search.criteria import EXACT_RWP
 from kaisetsu.refine.search.reliability import (
     DEFAULT_MAX_CYCLES,
     ModelRun,
@@ -827,6 +828,39 @@ def test_json_esd_of_a_parameter_tied_to_an_undetermined_one_is_null(
         assert found[tied]["value"] == pytest.approx(0.5 * found[sensitive]["value"]), argv
 
 
+def test_json_esd_of_a_parameter_tied_to_a_fixed_one_is_null(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """精密化のあとで主を固定に変えたら、従う値の(前の状態の)esd も出さない。"""
+    pf = _nickel_file(tmp_path)
+    code, data, _err = _json_cli(capsys, "calc", str(pf), "-q")
+    assert code == 0 and all(data["parameters"][f"Ni:cell:{c}"]["esd"] > 0.0 for c in "abc")
+    proj = load_project(pf)
+    proj.params["Ni:cell:a"].vary = False
+    save_project(proj, pf)
+    code, data, _err = _json_cli(capsys, "calc", str(pf), "-q")
+    assert code == 0 and all(data["parameters"][f"Ni:cell:{c}"]["esd"] is None for c in "abc")
+
+
+def test_wildcards_are_expanded_in_the_order_of_the_numbers(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PowerShell とコマンドプロンプトは「T*.xy」を展開しない。渡されたらここで展開する。"""
+    _nickel_file(tmp_path)
+    text = (tmp_path / "ni.xy").read_text(encoding="utf-8")
+    (tmp_path / "ni.xy").unlink()
+    for name in ("T100.xy", "T50.xy", "T1000.xy", "other.txt"):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    argv = ["lattice", "T*.xy", "--cif", str(NI_CIF), "--preset", "cu-mono", "-q"]
+    code, data, _err = _json_cli(capsys, *argv)
+    assert code == 0
+    assert [r["name"] for r in data["lattice"]["results"]] == ["T50", "T100", "T1000"]
+    # 当てはまるファイルが無ければ、その名前のまま「見つかりません」
+    code, data, _err = _json_cli(capsys, *["lattice", "U*.xy", *argv[2:]])
+    assert code == 1 and "U*.xy" in data["lattice"]["results"][0]["message"]
+
+
 @pytest.mark.parametrize("models", [False, True], ids=["starts", "starts and models"])
 def test_check_json_of_a_perfect_fit(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], models: bool
@@ -841,7 +875,7 @@ def test_check_json_of_a_perfect_fit(
     assert bool(data["check"]["models"]) is models
     for m in data["check"]["models"]:
         # 残差 0 からの悪化は割合にできない(無限大)ので null
-        assert m["increase"] == (0.0 if m["rwp"] <= 1e-12 else None), m
+        assert m["increase"] == (0.0 if m["rwp"] <= EXACT_RWP else None), m
         assert m["status"] in ("same", "worse", "implausible"), m
     assert _plain_cli(capsys, *argv)[0] == 0
 
@@ -1121,6 +1155,19 @@ def test_scan_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert quiet["outputs"] == dict.fromkeys(OUTPUT_KEYS)
     assert quiet["scan"]["points"] == detail["points"]
     assert pf.read_text(encoding="utf-8") == before
+
+
+def test_scan_json_warnings_are_the_notes_on_the_screen(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """結果の読み方の注意(端が決まらない、最小が走査の前の値と違うなど)は warnings にも入る。"""
+    good = [ProfilePoint(v, s, 0.05, 500.0, 4) for v, s in ((3.4, 20.0), (3.5, 14.0), (3.6, 10.0))]
+    res = ProfileScanResult("Ni:cell:a", "Å", 3.4, None, good, 0.01, 0.1)
+    monkeypatch.setattr(profile_scan, "profile_scan", lambda *_a, **_k: res)
+    argv = ["scan", str(_nickel_file(tmp_path)), "Ni:cell:a", "-q"]
+    code, data, err = _json_cli(capsys, *argv)
+    assert code == 0 and data["warnings"] == res.notes() and len(res.notes()) == 2
+    assert all(note in err for note in data["warnings"])
 
 
 def test_scan_json_with_failed_points(

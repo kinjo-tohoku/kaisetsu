@@ -27,7 +27,13 @@ from typing import TYPE_CHECKING, Any
 from kaisetsu import __version__
 from kaisetsu.i18n import tr
 from kaisetsu.refine.search.assess import Assessment, assess
-from kaisetsu.refine.search.criteria import ALPHA, Verdict, is_exact, judge, thresholds
+from kaisetsu.refine.search.criteria import (
+    ALPHA,
+    Verdict,
+    judge,
+    relative_increase,
+    thresholds,
+)
 from kaisetsu.refine.search.explain import improvement_shares, strong_correlations
 from kaisetsu.refine.search.moves import Move, apply_move, propose, recheck_moves
 from kaisetsu.refine.search.parallel import TrialPool
@@ -449,10 +455,7 @@ def _po_ambiguity(
         r = t.clone.params[name].value
         if tuple(t.move.args[2]) == tuple(axis) and (r - 1.0) * (r_best - 1.0) > 0.0:
             continue  # 同じ軸の同じ側(初期値が違っても同じ谷)
-        if best.after.ssq > 0.0:
-            diff = (t.after.ssq - best.after.ssq) / best.after.ssq
-        else:  # 採った配向の残差がちょうど 0。同じく完全一致なら差は 0、そうでなければ区別できる
-            diff = 0.0 if is_exact(t.after.ssq, t.after.rwp) else float("inf")
+        diff = relative_increase(best.after.ssq, best.after.rwp, t.after.ssq, t.after.rwp)
         if diff < need:
             rivals.append((diff, _po_label(t)))
     if not rivals:

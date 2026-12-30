@@ -104,22 +104,28 @@ kaisetsu lattice map_*.xy --cif CeO2.cif --preset synchrotron --json -q > cells.
 
 `esd` は、固定したパラメータと、データに感度が無くて求まらなかったものが `null`(残差が 0 の計算
 データなどで、求まった `esd` が 0 になったときは `0.0`)。ほかのパラメータに拘束で従うもの(立方晶の
-b、c など)は、`vary` が `false` でも `esd` を持つ。ただし、従う相手に 1 つでも求まらなかったものが
-あれば `null`。
+b、c など)は、`vary` が `false` でも `esd` を持つ。ただし、従う相手が全部固定のとき、1 つでも
+求まらなかったものがあるとき、残差が 0 のときは `null`。
 
 `check` では、`rwp`・`chi2`・`parameters` は、解き直しと比べる基準の精密化の値になる。`check` の中身:
 
 - `n_free`(変数の数)、`scale`(初期値をずらした幅)、`need_same`(同じ残差とみなす増減の割合)、
   `correlation_factor`、`model_flag`(esd の何倍を超えたら知らせるか)、`seconds`、`has_better`
   (今より良い解が見つかったか)
-- `starts`: 初期値を変えた解き直し 1 回ずつ(`index`、`status`、`rwp`、`increase`、`message`)
+- `starts`: 初期値を変えた解き直し 1 回ずつ(`index`、`status`、`rwp`、`increase`、`message`)。
+  `status` は `"same"`(同じ残差に戻った)、`"better"`(今より良い)、`"worse"`(悪い所で止まった)、
+  `"failed"`(エラー。理由は `message`)
 - `models`: 補正モデルを変えた解き直し 1 つずつ(`title`、`kind`、`delta_free`、`status`、`rwp`、
-  `increase`、`message`、`comparable`、`moved`)
+  `increase`、`message`、`comparable`、`moved`)。`kind` は `"add"`(補正を足す)か `"drop"`(やめる)。
+  `status` は `"same"`(残差に有意な差なし)、`"better"`(有意に良い)、`"worse"`(有意に悪い)、
+  `"implausible"`(あり得ない値が出た。中身は `message`)、`"failed"`(エラー)。
+  `comparable` は、値の動きを比べる材料に入れたか
 - `start_spread`、`model_spread`: 解き直しのあいだでの値の動き(`name`、`value`、`esd`、`low`、`high`、
   `shift`、`ratio`、`where`)。2 相以上のときの重量分率もここに入り、その `name` は表示の言語になる
 
-`starts` と `models` の `increase` は、基準に対する残差の増加の割合。基準の残差がちょうど 0 のとき
-(計算から作ったデータ)は、0 のままなら `0.0`、悪くなったら `null`(割合にできない)。
+`starts` と `models` の `increase` は、基準に対する残差の増加の割合。計算から作った雑音の無いデータでは、
+どちらの Rwp も 10⁻⁶(0.0001%)以下なら `0.0`。基準の残差がちょうど 0 で、悪くなったら `null`(割合に
+できない)。
 
 `search` の中身:
 

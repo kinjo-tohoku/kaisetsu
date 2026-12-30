@@ -22,8 +22,11 @@ GUI で作ったプロジェクトファイル(*.kaisetsu.json)を端末から�
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import math
+import os
+import re
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -265,10 +268,13 @@ def _json_parameters(project: Project) -> dict[str, Any]:
     (`Project.insensitive_names`)。残差が 0 のデータで求まった 0 はそのまま出す。
     """
     insensitive = set(project.insensitive_names())
+    free = {p.name: k for k, p in enumerate(project.params.free())}
     out: dict[str, Any] = {}
     for p in project.params:
-        refined = (p.is_free or p.tie is not None) and p.name not in insensitive
-        out[p.name] = _json_parameter(p.value, p.esd if refined else None, p.is_free)
+        # 拘束で従うものは、主が動いているときだけ(主を固定に変えたあとの esd は、前の状態の値)
+        refined = p.is_free or bool(project._linear_dependence(p.name, free))
+        esd = p.esd if refined and p.name not in insensitive else None
+        out[p.name] = _json_parameter(p.value, esd, p.is_free)
     return out
 
 
@@ -768,7 +774,7 @@ def _scan(args: argparse.Namespace) -> tuple[int, dict[str, Any] | None]:
         "scan",
         rwp=res.best.rwp if res.good else None,  # 残差が最小の点。点が無ければ best は例外になる
         parameters=_json_parameters(project),
-        warnings=[*load_notes],
+        warnings=[*load_notes, *(res.notes() if res.good else [])],
         outputs={"csv": str(Path(args.csv))} if args.csv else {},
         detail=_json_scan(res),
     )
@@ -848,8 +854,8 @@ def _calc(args: argparse.Namespace) -> tuple[int, dict[str, Any] | None]:
 
 
 def _data_bank(args: argparse.Namespace) -> int | None:
-    """最初の測定データの BANK 行の番号(BANK の無い形式なら None)。複数バンクの .instprm から、同じ
-    番号のバンクを選ぶのに使う。"""
+    """最初の測定データのバンクの番号(BANK の無い形式なら None)。複数バンクの装置ファイルから、
+    同じ番号のバンクを選ぶのに使う。"""
     from kaisetsu.io.readers.gsas import gsas_bank_numbers
 
     files = getattr(args, "data", None) or []
@@ -875,7 +881,7 @@ def _instrument_from_args(args: argparse.Namespace) -> tuple[object, object]:
 
                 inst_tof = TOFInstrument.from_instrument_file(p, _data_bank(args))
                 return inst_tof, SampleGeometry()
-        inst = CWInstrument.from_instrument_file(p)
+        inst = CWInstrument.from_instrument_file(p, _data_bank(args))
         # .instprm / .prm には試料の形が無い。放射光(λ < 1.2 Å)と中性子はキャピラリ(円筒)、
         # 実験室 X 線は平板とみなす(以前は常にキャピラリ。レビュー 2026-12-12 RA-10。中性子を
         # 平板にすると、位置の補正が試料の前後のずれではなく高さずれの形で合わせられる)
@@ -1339,9 +1345,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         set_language(before)
 
 
+def _expand_wildcards(names: Sequence[str]) -> list[str]:
+    """データの引数の「map_*.xy」を、当てはまるファイルの並びにする。
+
+    PowerShell とコマンドプロンプトは、* を展開しないでプログラムに渡す。並びは名前の順で、名前の
+    中の数は数として比べる(T50.xy、T100.xy の順。逐次精密化は、この順に前の結果から始める)。
+    当てはまるファイルが無ければそのまま残す(読み込みの側が「見つかりません」と知らせる)。
+    """
+
+    def order(path: str) -> list[tuple[bool, int, str]]:
+        parts = re.split(r"(\d+)", path.lower())
+        return [(t.isdigit(), int(t) if t.isdigit() else 0, t) for t in parts]
+
+    out: list[str] = []
+    for name in names:
+        wild = any(c in name for c in "*?[") and not os.path.exists(name)
+        out.extend((sorted(glob.glob(name), key=order) if wild else []) or [name])
+    return out
+
+
 def _run(args_list: list[str]) -> int:
     parser = build_parser()
     args = parser.parse_args(args_list)
+    if getattr(args, "data", None):
+        args.data = _expand_wildcards(args.data)
     try:
         return int(args.func(args))
     except KeyboardInterrupt:
