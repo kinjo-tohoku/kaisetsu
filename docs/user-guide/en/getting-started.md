@@ -712,9 +712,10 @@ Reading the result:
   value is uncertain to the same extent.
 
 For the bundled PbSO4 (laboratory X-ray) refined with the standard recipe, all 8 runs from changed starting
-values return to the same solution. Adding the asymmetry correction, however, improves the fit significantly
-and moves the lattice parameter a by 15 times its esd (0.0011 Å against 0.00007 Å). Adding surface roughness
-hardly changes the residual, yet U_iso of Pb moves by 28 times its esd.
+values return to the same solution. Dropping the asymmetry correction, which the standard recipe had adopted,
+makes the residual significantly worse (Rwp 7.8 → 8.5%) and moves the lattice parameter b by 15 times its esd
+(0.00005 Å): this value assumes that the asymmetry correction is right. Adding preferred orientation improves
+the fit significantly (Rwp 7.7%) and moves z of the oxygen atom O2 by 5.6 times its esd (0.0013).
 
 The project in the main window does not change. From the command line:
 `kaisetsu-cli check sample.kaisetsu.json --record check.txt`.
