@@ -11,6 +11,7 @@ numba の並列機能(parallel=True)は、並列のループの中で呼ぶ核�
 from __future__ import annotations
 
 import os
+import sys
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -29,6 +30,20 @@ def _workers() -> ThreadPoolExecutor:
         if _pool is None:
             _pool = ThreadPoolExecutor(max(os.cpu_count() or 1, 1), thread_name_prefix="kaisetsu")
         return _pool
+
+
+def _forget_workers() -> None:
+    """複製(fork)された子プロセスで、親のスレッドの集まりを忘れる。
+
+    スレッドは複製されないので、残しておくと、子プロセスが居ないスレッドの仕事を待ち続ける。
+    """
+    global _pool, _lock
+    _pool = None
+    _lock = threading.Lock()
+
+
+if sys.platform != "win32":
+    os.register_at_fork(after_in_child=_forget_workers)
 
 
 def point_shares(n_points: int) -> int:

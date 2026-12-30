@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import signal
+import sys
 import threading
 import time
 
@@ -65,3 +68,40 @@ def test_error_is_raised_after_everyone_has_finished(
 def test_point_shares() -> None:
     assert point_shares(0) == 1 and point_shares(300) == 1
     assert point_shares(5000) == 19 and point_shares(10**6) == 64
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="プロセスの複製(fork)は Linux だけで試す")
+def test_shares_work_in_a_forked_child(monkeypatch: pytest.MonkeyPatch) -> None:
+    """計算したあとに複製(fork)した子プロセスでも、分担の計算が終わる。
+
+    スレッドは複製されないので、親のスレッドの集まりをそのまま使うと、子プロセスが居ないスレッドを
+    待って止まる。
+    """
+    if sys.platform == "win32":  # 型の検査のため(Windows には fork が無い)
+        return
+    monkeypatch.setattr(threads.nb, "get_num_threads", lambda: 4)
+
+    def total() -> int:
+        out = [0] * 8
+
+        def task(begin: int, end: int) -> None:
+            time.sleep(0.05)  # どのスレッドも動き出すように、少しかかる仕事にする
+            out[begin:end] = range(begin, end)
+
+        run_shares(task, len(out))
+        return sum(out)
+
+    assert total() == 28
+    time.sleep(0.2)
+    child = os.fork()
+    if child == 0:
+        os._exit(0 if total() == 28 else 1)
+    for _ in range(400):
+        done, status = os.waitpid(child, os.WNOHANG)
+        if done:
+            assert os.waitstatus_to_exitcode(status) == 0
+            return
+        time.sleep(0.05)
+    os.kill(child, signal.SIGKILL)
+    os.waitpid(child, 0)
+    pytest.fail("子プロセスの計算が終わらない")
