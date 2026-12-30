@@ -52,6 +52,26 @@ def polarization_from_monochromator(two_theta_mono: float) -> float:
     return 1.0 / (1.0 + k)
 
 
+def _axis_cosines(
+    hkl: npt.NDArray[np.int64], lattice: Lattice, spacegroup: SpaceGroup, axis: FloatArray
+) -> list[tuple[npt.NDArray[np.int64], FloatArray]]:
+    """軸(逆格子ベクトル)と、反射ごとのラウエ等価な反射とのなす角の cos。
+
+    等価な反射の数が同じものをまとめた (反射の添字 (k,), cos (k, m)) の並び。長さ 0 の反射は 0。
+    """
+    gs = lattice.reciprocal_metric_tensor
+    ax_len = math.sqrt(float(axis @ gs @ axis))
+    out: list[tuple[npt.NDArray[np.int64], FloatArray]] = []
+    for idx, eq in spacegroup.laue_orbits(hkl):
+        dots = eq @ gs @ axis
+        flat = eq.reshape(-1, 3)
+        lens = np.sqrt(np.einsum("ij,jk,ik->i", flat, gs, flat)).reshape(dots.shape)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            cos_a = np.where(lens > 0, dots / (lens * ax_len), 0.0)
+        out.append((idx, np.asarray(np.clip(cos_a, -1.0, 1.0))))
+    return out
+
+
 def march_dollase(
     hkl: npt.ArrayLike,
     lattice: Lattice,
@@ -69,18 +89,12 @@ def march_dollase(
     out = np.ones(len(h))
     if r == 1.0:
         return out
-    gs = lattice.reciprocal_metric_tensor
     ax = np.asarray(axis, dtype=np.float64)
-    ax_len = math.sqrt(float(ax @ gs @ ax))
-    if ax_len == 0.0:
+    if not ax.any():
         raise ValueError(tr("選択配向軸が零ベクトルです"))
-    for i, hh in enumerate(h):
-        eq = spacegroup.laue_equivalents(hh).astype(np.float64)
-        dots = eq @ gs @ ax
-        lens = np.sqrt(np.einsum("ij,jk,ik->i", eq, gs, eq))
-        cos_a = np.clip(dots / (lens * ax_len), -1.0, 1.0)
+    for idx, cos_a in _axis_cosines(h, lattice, spacegroup, ax):
         sin2 = 1.0 - cos_a**2
-        out[i] = float(np.mean((r * r * cos_a**2 + sin2 / r) ** -1.5))
+        out[idx] = np.mean((r * r * cos_a**2 + sin2 / r) ** -1.5, axis=1)
     return out
 
 
@@ -93,19 +107,12 @@ def axis_cos2(
     軸が対称軸なら等価反射はすべて同じ角をなすので平均は不要だが、一般の軸でも使えるようにする。
     """
     h = np.atleast_2d(np.asarray(hkl, dtype=np.int64))
-    gs = lattice.reciprocal_metric_tensor
     ax = np.asarray(axis, dtype=np.float64)
-    ax_len = math.sqrt(float(ax @ gs @ ax))
-    if ax_len == 0.0:
+    if not ax.any():
         raise ValueError(tr("サイズの軸が零ベクトルです"))
     out = np.zeros(len(h))
-    for i, hh in enumerate(h):
-        eq = spacegroup.laue_equivalents(hh).astype(np.float64)
-        dots = eq @ gs @ ax
-        lens = np.sqrt(np.einsum("ij,jk,ik->i", eq, gs, eq))
-        with np.errstate(divide="ignore", invalid="ignore"):
-            cos_a = np.where(lens > 0, dots / (lens * ax_len), 0.0)
-        out[i] = float(np.mean(np.clip(cos_a, -1.0, 1.0) ** 2))
+    for idx, cos_a in _axis_cosines(h, lattice, spacegroup, ax):
+        out[idx] = np.mean(cos_a**2, axis=1)
     return out
 
 

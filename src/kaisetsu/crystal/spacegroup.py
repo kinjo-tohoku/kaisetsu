@@ -57,6 +57,12 @@ _site_cache_bytes = 0
 _position_cache_lock = threading.Lock()
 
 
+#: `SpaceGroup.laue_orbits` の結果。鍵は (操作の中身, 反射の一覧)。反射の一覧が同じ間は使い回す
+_LAUE_ORBIT_CACHE_SIZE = 16
+_LaueOrbits = tuple[tuple[IntArray, FloatArray], ...]
+_laue_orbit_cache: OrderedDict[tuple[bytes, bytes], _LaueOrbits] = OrderedDict()
+
+
 def _remember_grouping(
     key: _SiteKey,
     positions: FloatArray,
@@ -83,7 +89,7 @@ def _remember_grouping(
 
 
 def forget_equivalent_positions() -> None:
-    """`SpaceGroup.equivalent_positions` が覚えている結果を全部捨てる。
+    """`SpaceGroup.equivalent_positions` と `laue_orbits` が覚えている結果を全部捨てる。
 
     覚えていてもいなくても返る値は同じ。メモリを空けたいときと、テストで両方の経路を比べる
     ときに使う。
@@ -92,6 +98,7 @@ def forget_equivalent_positions() -> None:
     with _position_cache_lock:
         _position_cache.clear()
         _site_cache.clear()
+        _laue_orbit_cache.clear()
         _site_cache_bytes = 0
 
 
@@ -535,6 +542,45 @@ class SpaceGroup:
         h = np.asarray(hkl, dtype=np.int64).reshape(3)
         eq = np.einsum("j,mjk->mk", h, self.laue_rotations)
         return np.unique(eq, axis=0)
+
+    def laue_orbits(self, hkl: npt.ArrayLike) -> _LaueOrbits:
+        """反射の一覧 (n, 3) のそれぞれについて、ラウエ群で等価な反射の集合。
+
+        等価な反射の数 m が同じものをまとめて、(反射の添字 (k,), 等価な反射 (k, m, 3)) の並びで
+        返す。等価な反射の並びは `laue_equivalents` と同じ。値は実数の配列(掛け算にそのまま使う)で、
+        書き換えられない(同じ一覧には同じ配列を返す)。
+        """
+        h = np.atleast_2d(np.asarray(hkl, dtype=np.int64))
+        key = (self.operations_key, h.tobytes())
+        with _position_cache_lock:
+            hit = _laue_orbit_cache.get(key)
+            if hit is not None:
+                _laue_orbit_cache.move_to_end(key)
+                return hit
+        eq = np.einsum("nj,mjk->nmk", h, self.laue_rotations)
+        # 辞書式の順序を保つ整数にして並べ、同じものを 1 つにする
+        off = int(np.abs(eq).max(initial=0))
+        base = 2 * off + 1
+        code = ((eq[:, :, 0] + off) * base + eq[:, :, 1] + off) * base + eq[:, :, 2] + off
+        order = np.argsort(code, axis=1, kind="stable")
+        code = np.take_along_axis(code, order, axis=1)
+        eq = np.take_along_axis(eq, order[:, :, None], axis=1)
+        first = np.ones(code.shape, dtype=bool)
+        first[:, 1:] = code[:, 1:] != code[:, :-1]
+        count = first.sum(axis=1)
+        groups: list[tuple[IntArray, FloatArray]] = []
+        for m in np.unique(count):
+            idx = np.flatnonzero(count == m)
+            members = eq[idx][first[idx]].reshape(len(idx), int(m), 3).astype(np.float64)
+            idx.flags.writeable = False
+            members.flags.writeable = False
+            groups.append((idx, members))
+        out = tuple(groups)
+        with _position_cache_lock:
+            _laue_orbit_cache[key] = out
+            while len(_laue_orbit_cache) > _LAUE_ORBIT_CACHE_SIZE:
+                _laue_orbit_cache.popitem(last=False)
+        return out
 
     def reflection_multiplicity(self, hkl: npt.ArrayLike) -> int:
         """粉末回折における反射多重度。"""
