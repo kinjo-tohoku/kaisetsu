@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import dataclasses
+import os
+import subprocess
+import sys
 import time
 from collections.abc import Callable
 from typing import Any
@@ -478,6 +481,45 @@ def test_numerical_column_does_not_pollute_following_analytic_columns() -> None:
         assert err < 1e-5, (name, err)
     proj.residuals()
     assert np.allclose(proj.residuals(), base)
+
+
+#: 立方晶の (x, x, x) にある原子。1 つの変数が 3 つの座標を動かす
+_ON_THE_DIAGONAL = """
+import hashlib
+import numpy as np
+from kaisetsu.api import *
+st = Structure(
+    Lattice.cubic(8.08), SpaceGroup.from_symbol("F d -3 m:2"),
+    [AtomSite("Mg", "Mg", [0.125, 0.125, 0.125], u_iso=0.005),
+     AtomSite("Al", "Al", [0.5, 0.5, 0.5], u_iso=0.004),
+     AtomSite("O", "O", [0.2627, 0.2627, 0.2627], u_iso=0.006)], name="spinel")
+x = np.arange(15.0, 120.0, 0.05)
+p = Project("p")
+p.add_phase(st, name="S")
+p.add_histogram(PowderData(x, 100.0 + 10.0 * np.sin(x)),
+                CWInstrument(Radiation.characteristic("Cu"), w=0.01, s_l=0.01, h_l=0.01),
+                SampleGeometry(), n_background=2)
+p.build_parameters()
+p.vary("h0:S:scale", "S:O:x", "S:*:uiso", "S:cell:a")
+print(hashlib.sha256(p.jacobian(p.residuals()).tobytes()).hexdigest())
+"""
+
+
+def test_jacobian_is_the_same_in_every_process() -> None:
+    """文字列の集合を回す順番はプロセスごとに変わる。微分の足し算の順番に使わない。
+
+    以前は座標の微分を集合の順に足していて、最後の桁がプロセスごとに変わった。手順の判断が
+    境目にあるデータでは、同じ計算を繰り返すたびに結果が変わった。
+    """
+
+    def run(seed: str) -> str:
+        env = {**os.environ, "PYTHONHASHSEED": seed, "NUMBA_NUM_THREADS": "1"}
+        out = subprocess.run(
+            [sys.executable, "-c", _ON_THE_DIAGONAL], env=env, capture_output=True, check=True
+        )
+        return out.stdout.decode().strip()
+
+    assert len({run(seed) for seed in ("0", "1", "2", "3")}) == 1
 
 
 def test_refine_results_agree_and_faster() -> None:

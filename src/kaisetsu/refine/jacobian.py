@@ -73,9 +73,12 @@ if TYPE_CHECKING:
 FloatArray = npt.NDArray[np.float64]
 BoolArray = npt.NDArray[np.bool_]
 
-_SITE_TAGS = frozenset(
-    {"x", "y", "z", "occ", "uiso", "u11", "u22", "u33", "u12", "u13", "u23", "mx", "my", "mz"}
-)
+#: サイトの量の名前。微分を足す順番にもなるので、集合にはしない。文字列の集合を回す順番は
+#: プロセスごとに変わり、1 つの変数がいくつもの量を動かすとき((x, x, x) の原子など)に和の最後の
+#: 桁が変わって、手順の判断が実行のたびに分かれる
+_SITE_TAGS = (
+    "x", "y", "z", "occ", "uiso", "u11", "u22", "u33", "u12", "u13", "u23", "mx", "my", "mz",
+)  # fmt: skip
 _HIST_RE = re.compile(r"^h(\d+):(.+)$")
 _WAVE_TAG = re.compile(r"m?[xyz][cs]\d+")
 
