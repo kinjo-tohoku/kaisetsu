@@ -54,7 +54,7 @@ replaced by updates). Selecting the data and the CIF in the wizard is all you ne
 |---|---|---|---|
 | `fap/` | Fluorapatite, laboratory Cu Kα (Bragg-Brentano) | Lab X-ray Cu Kα (monochromator) | Try this first. Rwp 8–9% |
 | `lab6/` | LaB6, Bruker D8 .raw, Cu Kα | Lab X-ray Cu Kα (Ni filter), radius 250 mm | With surface roughness, Rwp 4% |
-| `garnet/` | Y3(Fe,Al)5O12, D1A neutrons 1.909 Å | Neutron, wavelength 1.909, Debye-Scherrer | Also refines mixed-site occupancies. Rwp 4%, about 2 minutes |
+| `garnet/` | Y3(Fe,Al)5O12, D1A neutrons 1.909 Å | Neutron, wavelength 1.909, Debye-Scherrer | Also refines mixed-site occupancies. Rwp 4% |
 | `nac/` | NAC + CaF2, synchrotron 11-BM 0.4139 Å | Other, wavelength 0.413909, polarization 0.99, Debye-Scherrer | Two phases. Many points, so it takes longer |
 | `pbso4/` | PbSO4, Cu Kα and D1A neutrons | Lab X-ray Cu Kα (monochromator) / neutron | The data used for the comparison with GSAS-II |
 | `baclo4/` | Ba(ClO4)2, PANalytical Cu Kα1 (pdCIF: data and phase in the same CIF) | Lab X-ray Cu Kα (monochromator), without Kα2 | The standard recipe turns an amorphous bump into a hump. Rwp 7% (published 6%) |

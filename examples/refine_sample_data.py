@@ -90,7 +90,7 @@ def setup_garnet() -> tuple[Project, Recipe]:
         n_background=6,
     )
     # 混合サイト(Fe/Al)の占有率も動かす。Al1, Fe2 は Fe1, Al2 に自動で従属する。
-    # 試料変位(キャピラリの x, y ずれ)を入れると Rwp が 6.4% → 4.2% まで下がる
+    # 試料変位(キャピラリの x, y ずれ)を動かすと、Rwp がゼロ点だけのときの 4.5% から 4.1% に下がる
     return project, standard_recipe("*", "h0", occupancy=True, sample_displacement=True)
 
 

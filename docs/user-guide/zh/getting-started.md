@@ -37,7 +37,7 @@ CIF 的获取途径：COD（crystallography.net，免费）、ICSD（如果所�
 |---|---|---|---|
 | `fap/` | 氟磷灰石，实验室 Cu Kα（Bragg-Brentano） | 实验室 X 射线 Cu Kα（单色器） | 建议最先尝试。Rwp 8%～9% |
 | `lab6/` | LaB6，Bruker D8 .raw，Cu Kα | 实验室 X 射线 Cu Kα（Ni 滤片），半径 250 mm | 加上表面粗糙度后 Rwp 4% |
-| `garnet/` | Y3(Fe,Al)5O12，D1A 中子 1.909 Å | 中子，波长 1.909，Debye-Scherrer | 同时精修混占位点的占位率。Rwp 4%，约 2 分钟 |
+| `garnet/` | Y3(Fe,Al)5O12，D1A 中子 1.909 Å | 中子，波长 1.909，Debye-Scherrer | 同时精修混占位点的占位率。Rwp 4% |
 | `nac/` | NAC + CaF2，同步辐射 11-BM 0.4139 Å | 其他，波长 0.413909，偏振 0.99，Debye-Scherrer | 两相。数据点多，耗时较长 |
 | `pbso4/` | PbSO4，Cu Kα 与 D1A 中子 | 实验室 X 射线 Cu Kα（单色器）/ 中子 | 与 GSAS-II 比较时使用的数据 |
 | `baclo4/` | Ba(ClO4)2，PANalytical Cu Kα1（pdCIF：数据和物相在同一个 CIF 中） | 实验室 X 射线 Cu Kα（单色器），不含 Kα2 | 标准流程把非晶弥散峰处理为驼峰。Rwp 7%（文献值 6%） |
