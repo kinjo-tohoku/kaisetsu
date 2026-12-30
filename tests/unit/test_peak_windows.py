@@ -178,12 +178,16 @@ def test_assemble_matches_the_python_loop() -> None:
             a, b = int(tbl.window_start[j]), int(tbl.window_stop[j])
             if b > a and len(tbl.contributions[j]) == b - a:
                 expected[a:b] += ratio[j] * tbl.contributions[j]
-        got = jacobian_module._assemble(h, "rutile", ratio)
+        # 何本かの列をまとめて求めても、1 本ずつ足すのとビットまで同じ
+        got = jacobian_module._assemble(h, "rutile", np.stack([ratio, 0.0 * ratio, 2.0 * ratio]))
         assert np.count_nonzero(expected) > 1000
-        assert got.tobytes() == expected.tobytes()
+        assert got[0].tobytes() == expected.tobytes()
+        assert not got[1].any() and np.allclose(got[2], 2.0 * expected, rtol=1e-12)
+        assert not np.isnan(got).any()
     # 寄与を差し替えた表(1 本の配列が無い)では、反射ごとの配列から組み立てる
     flat, tbl.contrib_flat = tbl.contrib_flat, None
-    assert jacobian_module._assemble(h, "rutile", ratio).tobytes() == expected.tobytes()
+    again = jacobian_module._assemble(h, "rutile", ratio[None, :])
+    assert again[0].tobytes() == expected.tobytes()
     tbl.contrib_flat = flat
 
 

@@ -100,3 +100,40 @@ def assemble_windows(
             fs = flat[flat_offsets[p] : flat_offsets[p] + n]
             for j in range(n):
                 ds[j] += r * fs[j]
+
+
+@nb.njit(cache=True, nogil=True)
+def assemble_columns(
+    begin: int,
+    end: int,
+    n_share: int,
+    rows: FloatArray,
+    ratio: FloatArray,
+    flat: FloatArray,
+    flat_offsets: IntArray,
+    window_start: IntArray,
+    window_stop: IntArray,
+) -> None:
+    """何本かの列について rows[c][窓] += ratio[c, p] × (反射 p の寄与)を、反射の順にまとめて行う。
+
+    点の範囲を n_share に分けた begin 〜 end − 1 番目だけを計算する(`kaisetsu.threads.run_shares`)。
+    どの点にも 1 つの分担だけが反射の順に足すので、列ごとに `assemble_windows` を呼ぶのとビットまで
+    同じになる。寄与の配列は列の数だけ読み直さず、1 回だけ読む(大きな配列では読む時間が効く)。
+    """
+    n_col, nx = rows.shape
+    for k in range(begin, end):
+        xa, xb = k * nx // n_share, (k + 1) * nx // n_share
+        for p in range(window_start.shape[0]):
+            lo = max(window_start[p], xa)
+            hi = min(window_stop[p], xb)
+            if hi <= lo:
+                continue
+            o = flat_offsets[p] + lo - window_start[p]
+            fs = flat[o : o + hi - lo]
+            for c in range(n_col):
+                r = ratio[c, p]
+                if r == 0.0 or not math.isfinite(r):
+                    continue
+                ds = rows[c, lo:hi]
+                for j in range(hi - lo):
+                    ds[j] += r * fs[j]

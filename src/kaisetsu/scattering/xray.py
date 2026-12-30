@@ -113,6 +113,14 @@ class XrayScatteringFactors:
             np.sum(a * np.exp(-np.outer(s2.ravel(), b)), axis=1).reshape(s2.shape) + c
         )
 
+    def f0_slope(self, species: str, s: npt.ArrayLike) -> FloatArray:
+        """∂f0/∂(s²)。s = sinθ/λ [Å^-1] の配列を受け取る(`f0` の式を s² で微分したもの)。"""
+        a, b, _c = self.coefficients(species)
+        s2 = np.square(np.asarray(s, dtype=np.float64))
+        return np.asarray(
+            np.sum(-a * b * np.exp(-np.outer(s2.ravel(), b)), axis=1).reshape(s2.shape)
+        )
+
     def anomalous(self, species: str, wavelength: float) -> complex:
         """異常分散項 f' + i f''(Cromer-Liberman)。"""
         z = self.atomic_number(species)

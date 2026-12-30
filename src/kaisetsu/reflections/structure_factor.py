@@ -14,12 +14,14 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass
 
 import numpy as np
 import numpy.typing as npt
 
 from kaisetsu.crystal.atoms import normalize_species, split_species
+from kaisetsu.crystal.lattice import Lattice
 from kaisetsu.crystal.structure import ExpandedAtoms, Structure
 from kaisetsu.scattering.neutron import NeutronScatteringLengths
 from kaisetsu.scattering.radiation import Radiation
@@ -89,6 +91,16 @@ def species_scattering_factors(
     return out
 
 
+def _temperature_factors(ex: ExpandedAtoms, hkl: FloatArray, inv_d2: FloatArray) -> FloatArray:
+    """温度因子 T_j(h)(反射 × 原子)。異方性の原子は exp(−h^T β h)、ほかは exp(−2π² U / d²)。"""
+    aniso = ex.is_anisotropic
+    t_iso = np.exp(-TWO_PI2 * np.outer(inv_d2, ex.u_iso))  # (n, Na)
+    if not aniso.any():
+        return np.asarray(t_iso)
+    t_aniso = np.exp(-np.einsum("ni,aij,nj->na", hkl, ex.beta, hkl))
+    return np.asarray(np.where(aniso[None, :], t_aniso, t_iso))
+
+
 def structure_factor_parts(
     structure: Structure,
     hkl: npt.ArrayLike,
@@ -127,22 +139,157 @@ def structure_factor_parts(
     n = len(h)
     a = np.empty(n, dtype=np.complex128)
     b = np.empty(n, dtype=np.complex128)
-    aniso = ex.is_anisotropic
     for start in range(0, n, chunk):
         sl = slice(start, min(start + chunk, n))
         hh = h[sl].astype(np.float64)
         f_atom = f_species[sl][:, ex.species_index]  # (n, Na)
-        t_iso = np.exp(-TWO_PI2 * np.outer(inv_d2[sl], ex.u_iso))  # (n, Na)
-        if aniso.any():
-            t_aniso = np.exp(-np.einsum("ni,aij,nj->na", hh, ex.beta, hh))
-            t = np.where(aniso[None, :], t_aniso, t_iso)
-        else:
-            t = t_iso
+        t = _temperature_factors(ex, hh, inv_d2[sl])
         phase = np.exp(2j * math.pi * (hh @ ex.positions.T))  # (n, Na)
         w = ex.occupancy[None, :] * t * phase
         a[sl] = np.sum(f_atom.real * w, axis=1)
         b[sl] = np.sum(f_atom.imag * w, axis=1)
     return a, b
+
+
+#: `powder_f2_derivatives` が微分する量(CIF の U_ij の並び)
+_UIJ = {"u11": (0, 0), "u22": (1, 1), "u33": (2, 2), "u12": (0, 1), "u13": (0, 2), "u23": (1, 2)}
+
+
+@dataclass
+class F2Derivatives:
+    """粉末の |F|² の、構造の量による微分(`powder_f2_derivatives`)。"""
+
+    #: (サイトの添字, 量の名前) → 反射ごとの微分。量は x, y, z, occ と、uiso または u11〜u23
+    sites: dict[tuple[int, str], FloatArray]
+    #: 反射ごとの 1/d² と、∂|F|²/∂(1/d²)(散乱因子と、等方性の温度因子を通る分)
+    inv_d2: FloatArray
+    by_inv_d2: FloatArray
+    #: 逆格子の軸の長さ a*, b*, c* と、∂|F|²/∂(ln a*_i)(反射, 3)(異方性の温度因子を通る分)
+    reciprocal: FloatArray
+    by_reciprocal: FloatArray
+
+    def f2_change(self, lattice: Lattice, hkl: npt.ArrayLike) -> FloatArray:
+        """格子だけを lattice に少し変えたときの |F|² の変化(1 次)。"""
+        rec = lattice.reciprocal
+        axes = np.array([rec.a, rec.b, rec.c])
+        return np.asarray(
+            self.by_inv_d2 * (lattice.inverse_d_squared(hkl) - self.inv_d2)
+            + self.by_reciprocal @ np.log(axes / self.reciprocal)
+        )
+
+
+def _form_factor_slopes(
+    species: tuple[str, ...],
+    s: FloatArray,
+    radiation: Radiation,
+    *,
+    xray_table: TableName,
+    override: Mapping[str, npt.ArrayLike] | None,
+) -> FloatArray:
+    """散乱種ごとの ∂f/∂(1/d²)(反射 × 散乱種)。X 線の f0 だけが角度による(1/d² = 4 s²)。"""
+    out = np.zeros((len(s), len(species)))
+    if radiation.is_neutron:
+        return out
+    xr = XrayScatteringFactors(xray_table)
+    for j, sp in enumerate(species):
+        if override is None or sp not in override:
+            out[:, j] = 0.25 * xr.f0_slope(sp, s)
+    return out
+
+
+def powder_f2_derivatives(
+    structure: Structure,
+    hkl: npt.ArrayLike,
+    radiation: Radiation,
+    *,
+    sites: Collection[int] | None = None,
+    xray_table: TableName = "it1992",
+    anomalous: Mapping[str, complex] | None = None,
+    override: Mapping[str, npt.ArrayLike] | None = None,
+    chunk: int = 2048,
+) -> F2Derivatives:
+    """粉末の |F|²(`powder_structure_factor_squared` の核の部分)を、サイトの量と格子で微分する。
+
+    |F|² = |A|² + |B|²(A、B は `structure_factor_parts`)の微分は 2 Re(A* ∂A + B* ∂B)。
+    u_j = T_j exp(2πi h·x_j)、Z_j = 2 (A* Re f_j + B* Im f_j) u_j とすると、サイトの像 j
+    (x_j = R_j x + t_j)の和で
+
+        ∂|F|²/∂occ  = Σ_j Re Z_j
+        ∂|F|²/∂x_α  = −2π Σ_j occ_j (h R_j)_α Im Z_j
+        ∂|F|²/∂U_iso = −(2π²/d²) Σ_j occ_j Re Z_j
+        ∂|F|²/∂U_αβ = −2π² m_αβ Σ_j occ_j g_α g_β Re Z_j
+
+    (g = (h_i a*_i) R_j。m_αβ は対角で 1、ほかは 2)。
+
+    特殊位置では、許される向きの変位について、同じ像を作るどの操作でも同じ値になる。
+
+    格子は、1/d²(f0 と等方性の温度因子)と、逆格子の軸の長さ(異方性の β_ij = 2π² a*_i a*_j U_ij)を
+    通して効く(原子の分率座標は変えない)。
+
+    Args:
+        sites: 微分するサイトの添字。None なら全部
+
+    出典: Giacovazzo『Fundamentals of Crystallography』2.7 節(構造因子の微分)
+    """
+    h = np.atleast_2d(np.asarray(hkl, dtype=np.int64))
+    ex = structure.expand()
+    inv_d2 = structure.lattice.inverse_d_squared(h)
+    s = 0.5 * np.sqrt(inv_d2)
+    f_species = species_scattering_factors(
+        ex.species, s, radiation, xray_table=xray_table, anomalous=anomalous, override=override
+    )
+    slopes = _form_factor_slopes(ex.species, s, radiation, xray_table=xray_table, override=override)
+    rec = structure.lattice.reciprocal
+    astar = np.array([rec.a, rec.b, rec.c])
+    rot = structure.spacegroup.rotations[ex.op_index].astype(np.float64)  # (Na, 3, 3)
+    wanted = range(structure.n_sites) if sites is None else sorted(sites)
+    images = {i: np.flatnonzero(ex.site_index == i) for i in wanted}
+    out: dict[tuple[int, str], FloatArray] = {}
+    n = len(h)
+    by_inv_d2 = np.empty(n)
+    by_reciprocal = np.zeros((n, 3))
+    aniso = np.flatnonzero(ex.is_anisotropic)
+    # 等方性の温度因子の ∂(ln T)/∂(1/d²)(異方性の原子は 0)
+    iso_slope = np.where(ex.is_anisotropic, 0.0, -TWO_PI2 * ex.u_iso)
+
+    def put(site: int, name: str, sl: slice, values: FloatArray) -> None:
+        out.setdefault((site, name), np.zeros(n))[sl] = values
+
+    for start in range(0, n, chunk):
+        sl = slice(start, min(start + chunk, n))
+        hh = h[sl].astype(np.float64)
+        f_atom = f_species[sl][:, ex.species_index]
+        u = _temperature_factors(ex, hh, inv_d2[sl]) * np.exp(2j * math.pi * (hh @ ex.positions.T))
+        w = ex.occupancy[None, :] * u
+        a = np.sum(f_atom.real * w, axis=1)
+        b = np.sum(f_atom.imag * w, axis=1)
+        z = 2.0 * (a.conj()[:, None] * f_atom.real + b.conj()[:, None] * f_atom.imag) * u
+        f_slope = slopes[sl][:, ex.species_index]
+        by_inv_d2[sl] = np.sum(
+            2.0 * f_slope * (a.conj()[:, None] * w).real + iso_slope * ex.occupancy * z.real, axis=1
+        )
+        if aniso.size:
+            # ∂(h^T β h)/∂(ln a*_i) = 2 h_i (β h)_i
+            bh = np.einsum("aij,nj->nai", ex.beta[aniso], hh)
+            weight = -2.0 * ex.occupancy[aniso] * z.real[:, aniso]
+            by_reciprocal[sl] = hh * np.einsum("na,nai->ni", weight, bh)
+        for i, idx in images.items():
+            occ = float(structure.sites[i].occupancy)
+            re, im = z.real[:, idx], z.imag[:, idx]
+            total = re.sum(axis=1)
+            put(i, "occ", sl, total)
+            hr = np.einsum("ni,aij->naj", hh, rot[idx])
+            grad = -2.0 * math.pi * occ * np.einsum("na,naj->nj", im, hr)
+            for k, nm in enumerate("xyz"):
+                put(i, nm, sl, grad[:, k])
+            if not structure.sites[i].is_anisotropic:
+                put(i, "uiso", sl, -TWO_PI2 * occ * inv_d2[sl] * total)
+                continue
+            g = np.einsum("ni,aij->naj", hh * astar, rot[idx])
+            for nm, (p, q) in _UIJ.items():
+                m = 1.0 if p == q else 2.0
+                put(i, nm, sl, -TWO_PI2 * m * occ * np.sum(re * g[:, :, p] * g[:, :, q], axis=1))
+    return F2Derivatives(out, inv_d2, by_inv_d2, astar, by_reciprocal)
 
 
 def structure_factors(

@@ -1,8 +1,14 @@
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
 from kaisetsu.crystal import AtomSite, Lattice, SpaceGroup, Structure
 from kaisetsu.reflections import generate_reflections, structure_factors
+from kaisetsu.reflections.structure_factor import (
+    powder_f2_derivatives,
+    powder_structure_factor_squared,
+)
 from kaisetsu.scattering import NeutronScatteringLengths, Radiation, XrayScatteringFactors
 
 NEUTRON = Radiation.neutron(1.5)
@@ -127,3 +133,129 @@ def test_xray_uses_form_factor_and_anomalous() -> None:
     # f0 の上書き
     f3 = structure_factors(st, hkl, xray, anomalous={"Fe": 0j}, f0_override={"Fe": [10.0, 5.0]})
     assert np.allclose(f3, [10.0, 5.0])
+
+
+# ---------------------------------------------------------------- 微分
+CU = Radiation.characteristic("Cu")
+_DERIVATIVE_CASES = {
+    # 一般位置。異方性と、占有率が 1 でない等方性のサイト
+    "P21/c": (
+        Structure(
+            Lattice.monoclinic(5.1, 7.3, 9.2, 101.0),
+            SpaceGroup.from_symbol("P 1 21/c 1"),
+            [
+                AtomSite("Pb", "Pb", [0.10, 0.22, 0.31], u_aniso=np.array(
+                    [0.006, 0.009, 0.004, 0.001, -0.001, 0.0005])),
+                AtomSite("O", "O", [0.40, 0.05, 0.70], u_iso=0.01, occupancy=0.8),
+            ],
+        ),
+        CU,
+        1.1,
+    ),
+    # 中心対称でなく f'' が効く(Friedel 対の平均)。六方軸の特殊位置
+    "P63mc": (
+        Structure(
+            Lattice.hexagonal(3.25, 5.21),
+            SpaceGroup.from_symbol("P 63 m c"),
+            [
+                AtomSite("Zn", "Zn", [1 / 3, 2 / 3, 0.0], u_aniso=np.array(
+                    [0.007, 0.007, 0.009, 0.0035, 0.0, 0.0])),
+                AtomSite("O", "O", [1 / 3, 2 / 3, 0.382], u_iso=0.006),
+            ],
+        ),
+        CU,
+        0.8,
+    ),
+    "P42/mnm、中性子": (
+        Structure(
+            Lattice.tetragonal(4.594, 2.959),
+            SpaceGroup.from_symbol("P42/mnm"),
+            [
+                AtomSite("Ti", "Ti", [0, 0, 0], u_aniso=np.array(
+                    [0.006, 0.006, 0.005, -0.0004, 0.0, 0.0])),
+                AtomSite("O", "O", [0.305, 0.305, 0], u_iso=0.008, occupancy=0.95),
+            ],
+        ),
+        NEUTRON,
+        0.7,
+    ),
+}  # fmt: skip
+
+
+def _five_point(values: list[np.ndarray], h: float) -> np.ndarray:
+    """2h, h, -h, -2h での値から、1 階微分(5 点の中心差分)。"""
+    return (8.0 * (values[1] - values[2]) - (values[0] - values[3])) / (12.0 * h)
+
+
+@pytest.mark.parametrize("case", _DERIVATIVE_CASES)
+def test_f2_derivatives_match_finite_differences(case: str) -> None:
+    """座標・占有率・U の微分が、対称性の拘束の範囲で差分と合うこと。"""
+    from kaisetsu.api import Project
+
+    st, rad, d_min = _DERIVATIVE_CASES[case]
+    hkl = generate_reflections(st.lattice, st.spacegroup, d_min).hkl
+    table = powder_f2_derivatives(st, hkl, rad)
+    proj = Project("d")
+    proj.add_phase(st.copy(), name="P")
+    params = proj.build_parameters()
+    moved = proj.phases["P"].structure
+    labels = [s.label for s in moved.sites]
+    names = [q.name for q in params if q.tie is None and not q.locked and ":cell:" not in q.name]
+    assert len(names) >= 6
+    for name in names:
+        expected = np.zeros(len(hkl))
+        for q in params:
+            c = proj._linear_dependence(q.name, {name: 0}).get(name, 0.0)
+            if c:
+                _phase, site, tag = q.name.split(":")
+                expected += c * table.sites[labels.index(site), tag]
+        value, h, values = params[name].value, 1e-5, []
+        for k in (2, 1, -1, -2):
+            params[name].value = value + k * h
+            params.evaluate_ties()
+            params.apply_all()
+            values.append(powder_structure_factor_squared(moved, hkl, rad))
+        params[name].value = value
+        params.evaluate_ties()
+        params.apply_all()
+        num = _five_point(values, h)
+        assert np.abs(expected - num).max() < 1e-8 * max(np.abs(num).max(), 1.0), name
+
+
+@pytest.mark.parametrize("case", _DERIVATIVE_CASES)
+def test_f2_change_with_the_lattice(case: str) -> None:
+    st, rad, d_min = _DERIVATIVE_CASES[case]
+    hkl = generate_reflections(st.lattice, st.spacegroup, d_min).hkl
+    table = powder_f2_derivatives(st, hkl, rad, sites=())
+    assert table.sites == {}
+    for name in ("a", "b", "c", "alpha", "beta", "gamma"):
+        h = 1e-5
+        by_formula, values = [], []
+        for k in (2, 1, -1, -2):
+            other = st.copy()
+            other.lattice = replace(st.lattice, **{name: getattr(st.lattice, name) + k * h})
+            by_formula.append(table.f2_change(other.lattice, hkl))
+            values.append(powder_structure_factor_squared(other, hkl, rad))
+        num = _five_point(values, h)
+        err = np.abs(_five_point(by_formula, h) - num).max()
+        assert err < 1e-6 * np.abs(num).max(), (name, err)
+
+
+def test_f2_derivatives_do_not_depend_on_chunks_and_respect_overrides() -> None:
+    st, rad, d_min = _DERIVATIVE_CASES["P21/c"]
+    hkl = generate_reflections(st.lattice, st.spacegroup, d_min).hkl
+    whole = powder_f2_derivatives(st, hkl, rad)
+    pieces = powder_f2_derivatives(st, hkl, rad, chunk=7)
+    for key, values in whole.sites.items():
+        assert np.allclose(values, pieces.sites[key], rtol=1e-12)
+    assert np.allclose(whole.by_inv_d2, pieces.by_inv_d2, rtol=1e-12)
+    assert np.allclose(whole.by_reciprocal, pieces.by_reciprocal, rtol=1e-12)
+    # 散乱因子を定数に差し替えると、1/d² には温度因子だけを通して効く
+    fixed = powder_f2_derivatives(st, hkl, rad, override={"Pb": 80.0 + 1j, "O": 8.0})
+    other = st.copy()
+    other.lattice = replace(st.lattice, b=st.lattice.b + 1e-6)
+    change = powder_structure_factor_squared(other, hkl, rad, override={"Pb": 80.0 + 1j, "O": 8.0})
+    change -= powder_structure_factor_squared(st, hkl, rad, override={"Pb": 80.0 + 1j, "O": 8.0})
+    assert np.allclose(
+        fixed.f2_change(other.lattice, hkl), change, atol=2e-6 * np.abs(change).max()
+    )

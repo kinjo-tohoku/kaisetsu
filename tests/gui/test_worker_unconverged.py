@@ -51,8 +51,10 @@ def _rutile_project() -> Project:
         inst,
         n_background=4,
     )
-    p.phase_contribution(0, "rutile").scale = 28.0
-    p.phase_contribution(0, "rutile").march_dollase_r = 0.92
+    # 評価回数の上限(max_cycles=1 で 5 回)までには収束しないように、答えから離しておく
+    p.phase_contribution(0, "rutile").scale = 6.0
+    p.phase_contribution(0, "rutile").march_dollase_r = 1.3
+    p.phases["rutile"].structure.lattice = Lattice.tetragonal(4.601, 2.963)
     p.build_parameters()
     p.vary(
         "h0:bkg:*", "h0:rutile:scale", "rutile:O:x", "rutile:*:uiso", "rutile:O:occ",

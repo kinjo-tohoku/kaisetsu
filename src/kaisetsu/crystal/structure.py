@@ -44,6 +44,7 @@ class ExpandedAtoms:
         magnetic_forms: 磁気形状因子のイオンの名前(重複なし)
         magnetic_form_index: (N,) 各原子の magnetic_forms 内の添字(非磁性は −1)
         lande_g: (N,) ランデの g 因子
+        op_index: (N,) 像を作った操作(空間群の操作の添字)。座標の微分に使う
     """
 
     positions: FloatArray
@@ -59,6 +60,7 @@ class ExpandedAtoms:
     magnetic_forms: tuple[str, ...] = ()
     magnetic_form_index: IntArray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
     lande_g: FloatArray = field(default_factory=lambda: np.zeros(0))
+    op_index: IntArray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
 
     def __len__(self) -> int:
         return len(self.positions)
@@ -265,12 +267,14 @@ class Structure:
         forms: list[str] = []
         form_idx: list[int] = []
         lande: list[float] = []
+        ops: list[IntArray] = []
         for i, s in enumerate(self.sites):
             positions, op_index = self.spacegroup.equivalent_positions(
                 s.position, tol, lattice=self.lattice
             )
             m = len(positions)
             mult.append(m)
+            ops.append(op_index)
             if s.moment is not None:
                 if s.magnetic_ion not in forms:
                     forms.append(s.magnetic_ion)
@@ -310,6 +314,7 @@ class Structure:
             magnetic_forms=tuple(forms),
             magnetic_form_index=np.array(form_idx, dtype=np.int64),
             lande_g=np.array(lande, dtype=np.float64),
+            op_index=np.concatenate(ops) if ops else np.zeros(0, dtype=np.int64),
         )
 
     def copy(self) -> Structure:

@@ -2387,8 +2387,15 @@ class Project:
         from kaisetsu.refine.jacobian import project_jacobian
 
         fn = self.residuals_with_penalty if with_penalty else self.residuals
+
+        def widths() -> FloatArray:
+            """残差の、データの行のすぐ後ろに並ぶ罰則の行(ピーク幅の罰則。無効なら空)。"""
+            return self.width_penalty() if self.penalize_negative_widths else np.zeros(0)
+
         # 数値微分の列は残差しか使わないので、反射ごとの寄与を作らない計算で済ませる
-        jac = project_jacobian(self, base, residual_fn=fn, perturbed_fn=lambda: fn(peaks=False))
+        jac = project_jacobian(
+            self, base, residual_fn=fn, perturbed_fn=lambda: fn(peaks=False), penalty_fn=widths
+        )
         if with_penalty and self.restraints:
             # 解析列(背景・スケール・構造パラメータ)はデータの行しか埋めない。ソフト拘束の行は
             # 座標と格子定数に依存するので、拘束の残差だけを微分して入れ直す
@@ -2569,7 +2576,7 @@ class Project:
         `FitResult.chi2` と esd は最後の最小二乗の時点の値(その後の分配更新で `rfactors()` の
         χ² とはわずかにずれる。PbSO4 の Le Bail で 37.27 と 37.16)。esd は最小二乗の
         ヤコビアンから決まるものなので、こちらは更新しない(レビュー 2026-10-18 その他)。
-        analytic_jacobian が真なら、背景・スケール・構造パラメータの微分を半解析的に求める
+        analytic_jacobian が真なら、変数ごとにパターンを計算し直さずに微分を求める
         (`kaisetsu.refine.jacobian`)。Pawley 相があるときは数値微分に戻す。
         """
         if not self.histograms and not self.pdf_datasets:

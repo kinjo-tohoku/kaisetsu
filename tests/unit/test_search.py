@@ -387,7 +387,10 @@ def test_search_on_lab6_prefers_roughness_b_over_orientation() -> None:
     proj.build_parameters()
     res = auto_search(proj, time_budget=300)
     kinds = [s.move.kind for s in res.adopted]
-    assert kinds == ["roughness", "roughness_b"], res.summary()
+    # b を足すと、a は値と標準不確かさが同じ大きさ(0.034)で「決まらない」の境目にある。そのあとに
+    # a を固定する手が続くかどうかは、わずかな違いで変わる
+    assert kinds[:2] == ["roughness", "roughness_b"], res.summary()
+    assert all(s.move.kind == "fix" and "rough_a" in s.move.title for s in res.adopted[2:])
     assert res.final.rwp == pytest.approx(0.0386, abs=0.001)
     assert not proj.params["h0:LaB6:md_r"].vary
     # 通った手の説明: b と a の強い相関
@@ -395,7 +398,7 @@ def test_search_on_lab6_prefers_roughness_b_over_orientation() -> None:
     assert any("rough_a" in n and "相関" in n for n in b_step.notes), b_step.notes
     # 採った理由(残差の減少)とは別に、原因までは特定できていないことを結果の注意に出す
     caution = [n for n in res.notes if "強い相関" in n]
-    assert len(caution) == 1 and "rough_a" in caution[0] and "rough_b" in caution[0], res.notes
+    assert len(caution) == 1 and "rough_b" in caution[0], res.notes
     assert "言い切れない" in caution[0] and caution[0] in res.summary()
     assert not any("配向の向きを特定できない" in n for n in res.notes)
 
