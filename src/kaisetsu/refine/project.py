@@ -527,6 +527,16 @@ class HistogramEntry:
         frozen = self.frozen_weight
         return frozen is not None and frozen.shape == self.data.weight.shape
 
+    def ensure_model_weights(self, y_calc: npt.ArrayLike) -> None:
+        """計算値からの重みを使うのに、まだ固定していなければ、y_calc から作って固定する。
+
+        固定した重みはファイルに保存しないので、開いた直後・複製・元に戻したあとには無い。精密化の
+        外で重みを使う所(残差、Pawley 法の強度)は、先にこれを呼ぶ。呼ばないと観測の重みで解いて、
+        Pawley 法の強度が開き直すたびに小さい側に変わる。
+        """
+        if self.model_weights and not self.has_frozen_weight():
+            self.frozen_weight = self.weights_from_model(y_calc)
+
     def fit_weights(self) -> FloatArray:
         """最小二乗に使う重み(全点の長さ)。`model_weights` なら固定してある計算値からの重み。"""
         assert self.data.weight is not None
@@ -2192,6 +2202,7 @@ class Project:
         if not idx:
             return
         assert h.data.weight is not None
+        h.ensure_model_weights(res.y_calc)
         mask = h.mask()
         y_fixed = res.y_calc.copy()
         for k in idx:
@@ -2274,6 +2285,7 @@ class Project:
         k = names.index(phase)
         tbl = res.peaks[k]
         assert h.data.weight is not None
+        h.ensure_model_weights(res.y_calc)
         mask = h.mask()
         inside = reflections_inside(h.data.x, tbl.two_theta, h.range_mask())
         profiles = [
@@ -2538,9 +2550,7 @@ class Project:
         for i, h in enumerate(self.histograms):
             res = self.calculate(i, peaks=peaks)
             m = h.mask()
-            if h.model_weights and h.frozen_weight is None:
-                # 精密化の外から呼ばれた(保存したプロジェクトを開いた直後の走査など)
-                h.frozen_weight = h.weights_from_model(res.y_calc)
+            h.ensure_model_weights(res.y_calc)  # 開いた直後の走査など、精密化の外から呼ばれたとき
             w = h.fit_weights()[m] * h.weight_factor
             parts.append(np.sqrt(w) * (h.data.y[m] - res.y_calc[m]))
         for i, g in enumerate(self.pdf_datasets):

@@ -21,7 +21,7 @@ from kaisetsu.api import (
     Structure,
     read_powder_data,
 )
-from kaisetsu.io.project import load_project, save_project
+from kaisetsu.io.project import clone_project, load_project, save_project
 from kaisetsu.pattern.calculator import PatternResult
 from kaisetsu.pattern.histogram import is_count_data, poisson_weights
 from kaisetsu.refine.recipe import standard_recipe
@@ -222,6 +222,42 @@ def test_extracted_intensities_use_the_same_weights_as_the_fit(data_dir: Path, m
             p.refine()
         ratios.append(float(np.sum(_inner_intensities(p.calculate(0)))) / total)
     assert abs(float(np.mean(ratios)) - 1.0) < 0.06
+
+
+def test_pawley_intensities_survive_saving(data_dir: Path, tmp_path: Path) -> None:
+    """計算値からの重みで解いた Pawley の強度は、開き直しても・複製しても・元に戻しても同じ。
+
+    固定した重みはファイルに無いので、以前は開き直した所で観測の重みに戻り、強度が小さくなった
+    (MEM に渡す |F| も)。
+    """
+    p = _nickel(data_dir, _low_count_pattern(data_dir, 1, peak=60.0, background=BACKGROUND))
+    p.histograms[0].model_weights = True
+    p.start_pawley("Ni")
+    p.fix_all()
+    p.vary("h0:bkg:*")
+    for _ in range(4):
+        p.refine()
+
+    def state(q: Project) -> tuple[float, float]:
+        q.invalidate_results()
+        strength = float(np.sum(_inner_intensities(q.calculate(0))))
+        return q.rfactors()["total"].rwp, strength
+
+    rwp, strength = state(p)
+    opened = load_project(save_project(p, tmp_path / "pawley.kaisetsu.json"))
+    assert opened.histograms[0].frozen_weight is None
+    undone = clone_project(p)
+    before = UndoState.capture(undone)
+    undone.histograms[0].model_weights = False
+    undone.reset_to_initial()
+    before.restore(undone)
+    for q in (opened, clone_project(p), undone):
+        got = state(q)
+        assert got[0] == pytest.approx(rwp, rel=2e-4)
+        assert got[1] == pytest.approx(strength, rel=2e-3)  # 直す前は 0.87 倍
+    _hkl, f2, _sigma = opened.pawley_structure_factors(0, "Ni")
+    _hkl, f2_before, _sigma = p.pawley_structure_factors(0, "Ni")
+    assert float(np.sum(f2)) == pytest.approx(float(np.sum(f2_before)), rel=2e-3)
 
 
 def _inner_intensities(res: PatternResult) -> np.ndarray:
