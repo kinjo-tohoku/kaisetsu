@@ -35,6 +35,7 @@ from kaisetsu.gui.dialogs import InstrumentDialog
 from kaisetsu.gui.i18n import tr
 from kaisetsu.gui.paths import last_dir, remember_dir
 from kaisetsu.io.readers import read_powder_data, too_few_points_message
+from kaisetsu.io.readers.gsas import gsas_bank_of
 from kaisetsu.refine.project import safe_phase_name
 from kaisetsu.refine.recipe import kalpha2_radiation, standard_recipe
 
@@ -81,6 +82,10 @@ class _FilePage(QWizardPage):
             # 先に中身を調べてから欄に入れる(欄の変更で装置ページへのヒントが走る。調べた結果を
             # そこで使い回す)
             text = self.describe(path)
+            if self.edit.text() == path:
+                # 同じ文字列を入れても「変わった」と知らされない。中身を直して同じ名前で選び直した
+                # ファイルの波長などが、装置ページに入らないままになる
+                self.edit.clear()
             self.edit.setText(path)
             self.info.setText(text)
             self.completeChanged.emit()
@@ -480,6 +485,7 @@ class StartWizard(QWizard):
         if tof:
             return
         dlg = self.page_inst.dialog
+        dlg.bank = gsas_bank_of(meta)
         dlg.reset_hints()
         dlg.apply_hints(meta)
         self.page_inst.set_file_hint(meta)

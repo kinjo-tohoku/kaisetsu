@@ -34,6 +34,7 @@ from kaisetsu.gui import stability_dialog as stability_mod
 from kaisetsu.gui.background_dialog import BackgroundDialog
 from kaisetsu.gui.dialog_utils import DATA_FILTER
 from kaisetsu.gui.dialogs import InstrumentDialog
+from kaisetsu.gui.lattice_dialog import LatticeDialog
 from kaisetsu.gui.magnetic_dialog import MagneticFormDialog
 from kaisetsu.gui.main_window import MainWindow
 from kaisetsu.gui.mem_dialog import MEMDialog
@@ -46,7 +47,7 @@ from kaisetsu.gui.stability_dialog import StabilityDialog
 from kaisetsu.io.project import clone_project
 from kaisetsu.profile.background import ChebyshevBackground, InterpolatedBackground
 from kaisetsu.refine.search.reliability import StabilityResult, StartRun
-from kaisetsu.refine.sequential import SequenceResult
+from kaisetsu.refine.sequential import SequenceResult, SequenceRow
 from kaisetsu.scattering.magnetic import default_lande_g
 from tests.gui.test_modulated_gui import _structure as _modulated_structure
 
@@ -206,6 +207,85 @@ def test_running_a_sequence_again_starts_from_the_main_project(
         dlg.run()
         _wait(qtbot, dlg)
     assert started == [win.project.params["Ni:cell:a"].value] * 2
+
+
+def test_continuing_a_sequence_after_applying_starts_from_the_applied_result(
+    qtbot, tiny_window: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    """結果をメインに反映してから続きのファイルを実行すると、反映した値(いまのメイン)から始まる。
+
+    反映する前の値から始めると、系列の途中のデータが、系列の始めの格子定数から始まって外れる。
+    """
+    win = tiny_window
+    win.project.vary("h0:bkg:*", "h0:Ni:scale")
+    monkeypatch.setattr(win, "_ask", lambda box: QMessageBox.StandardButton.Discard)
+    started: list[float] = []
+
+    def fake(project: Project, _paths: object, **_kw: object) -> SequenceResult:
+        a = project.params["Ni:cell:a"]
+        started.append(a.value)
+        a.value += 0.1
+        project.params.apply_all()
+        row = SequenceRow("a", "a.xy", True, 0.05, 1.0, {}, {}, 0.0)
+        return SequenceResult([row])
+
+    monkeypatch.setattr(sequence_mod, "refine_sequence", fake)
+    dlg = SequenceDialog(win.project, apply=win._adopt_sequence_result)
+    qtbot.addWidget(dlg)
+    dlg.set_paths(["a.xy"])
+    first = win.project.params["Ni:cell:a"].value
+    dlg.run()
+    _wait(qtbot, dlg)
+    dlg.apply_to_main()
+    assert win.project.params["Ni:cell:a"].value == pytest.approx(first + 0.1)
+    main = win.project
+    dlg.run()
+    _wait(qtbot, dlg)
+    assert started == [first, main.params["Ni:cell:a"].value]
+    # 2 回目の実行は、メインのプロジェクトそのものは書き換えない
+    assert win.project is main and dlg.project is not main
+
+
+def test_lattice_dialog_uses_the_instrument_of_the_opened_result(
+    qtbot, tiny_window: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    """Le Bail の結果をメインで開いたら、「メインウィンドウの装置と試料」は開いたものの装置。"""
+    win = tiny_window
+    monkeypatch.setattr(win, "_ask", lambda box: QMessageBox.StandardButton.Discard)
+    dlg = LatticeDialog(win.project, win, main=win)
+    qtbot.addWidget(dlg)
+    dlg.rb_main.setChecked(True)
+    result = clone_project(win.project)
+    instrument = result.histograms[0].instrument
+    assert isinstance(instrument, CWInstrument)
+    instrument.w *= 2.0
+    monkeypatch.setattr(dlg, "last_project", lambda: result)
+    dlg.open_in_main()
+    assert win.project is result
+    assert dlg.instrument_and_sample()[0] == win.project.histograms[0].instrument
+
+
+# ---------------------------------------------------------------- 計算できない相の書き出し
+def test_exports_of_a_phase_that_cannot_be_calculated_tell_why(
+    tiny_window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """計算できない相(磁気形状因子の係数が無いイオンなど)があるときの書き出しは、理由を出して断る。"""
+    win = tiny_window
+    told: list[str] = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda _p, _t, text, *a: told.append(text))
+    monkeypatch.setattr(
+        "kaisetsu.gui.main_window.QFileDialog.getSaveFileName",
+        lambda *a, **k: (str(tmp_path / "out.csv"), ""),
+    )
+
+    def cannot(*_a: object, **_kw: object) -> None:
+        raise ValueError("磁気形状因子の係数がありません: Ir4+")
+
+    win.project.invalidate_results()
+    monkeypatch.setattr(Project, "calculate", cannot)
+    for export in (win.export_pattern_csv, win.export_reflections_csv, win.export_pdcif):
+        export()
+    assert len(told) == 3 and all("Ir4+" in text for text in told)
 
 
 # ---------------------------------------------------------------- 磁気形状因子

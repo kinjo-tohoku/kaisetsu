@@ -282,11 +282,15 @@ class SequenceDialog(QDialog):
         # 複製を渡す。self.project をそのまま渡すと、反映のあとはこのダイアログの作業用コピーが
         # メインのプロジェクトそのものになり、2 回目の実行がメインを直接書き換えていた
         # (レビュー 2026-12-12 GD-5)
-        if self.apply(clone_project(self.project)) is False:
+        adopted = clone_project(self.project)
+        if self.apply(adopted) is False:
             self.log.appendPlainText(
                 tr("メインウィンドウには反映しませんでした(未保存の確認でやめたか、精密化の実行中)")
             )
             return
+        # もう一度実行したら、反映した結果(いまのメイン)から始める。続きのファイルを実行するときに、
+        # 系列の始めの格子定数に戻ると合わない
+        self.source_project = adopted
         self.log.appendPlainText(tr("メインウィンドウに反映しました(最後のデータの状態)"))
 
     def save_csv(self) -> None:

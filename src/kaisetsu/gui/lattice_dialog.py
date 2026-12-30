@@ -644,6 +644,12 @@ class LatticeDialog(QDialog):
             self.log.appendPlainText(
                 tr("メインウィンドウでは開きませんでした(未保存の確認でやめたか、精密化の実行中)")
             )
+            return
+        # 「メインウィンドウの装置と試料」は、いま開いたものを指す(前のプロジェクトの装置を
+        # 使い続けていた)
+        self.project = proj
+        self.rb_main.setEnabled(bool(proj.histograms))
+        self._sync_wavelength()
 
     def _stop(self) -> bool:
         """解析中なら中止を頼んで待つ。スレッドが止まっていれば(走っていなければ)True。"""

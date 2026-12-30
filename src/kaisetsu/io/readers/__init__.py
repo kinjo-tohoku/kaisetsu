@@ -43,10 +43,7 @@ def bank_numbers(path: str | Path) -> list[int]:
         return [1]
     try:
         if is_gsas_file(p):
-            numbers = gsas_bank_numbers(p)
-            if not numbers or len(set(numbers)) < len(numbers):
-                return list(range(1, max(len(numbers), 1) + 1))
-            return numbers
+            return gsas_bank_numbers(p) or [1]
         with p.open("rb") as f:
             head = f.read(4000)
     except OSError:

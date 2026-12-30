@@ -291,16 +291,20 @@ class CWInstrument:
         """GSAS-II .instprm、GSAS .prm/.inst、Z-Rietveld .zDiffractometer を中身で判定して読む。
 
         bank は複数バンクのファイルで読むバンクの番号。None なら、.instprm はいちばん小さい番号、
-        .prm はバンク 1。
+        .prm はバンク 1。バンクが 1 つだけのファイルなら、番号によらずそれを読む。
         """
         from kaisetsu.io.readers.zrietveld import is_zdiffractometer
 
         p = Path(path)
         # BOM 付きで保存し直したファイルも同じに読む(レビュー 2026-12-16 IO-9)
-        head = p.read_text(encoding="utf-8-sig", errors="replace")[:4000]
+        text = p.read_text(encoding="utf-8-sig", errors="replace")
+        head = text[:4000]
         if is_zdiffractometer(head):
             return cls.from_zdiffractometer(p)
         if "INS   HTYPE" in head or head.lstrip().startswith("INS"):
+            written = {int(n) for n in _PRM_BANK.findall(text)}
+            if len(written) == 1:
+                bank = written.pop()
             return cls.from_gsas_prm(p, 1 if bank is None else bank)
         return cls.from_instprm(p, bank)
 
@@ -316,6 +320,9 @@ class CWInstrument:
             "SH/L": self.s_l + self.h_l,
         }
 
+
+#: GSAS の .prm の、バンクごとの行(``INS  2 ICONS``)
+_PRM_BANK = re.compile(r"^INS([ \d]{2}\d) ICONS", re.MULTILINE)
 
 #: 複数バンクの .instprm の区切り(``#Bank 2: GSAS-II instrument parameter file; …``)
 _INSTPRM_BANK = re.compile(r"#\s*bank\s*(\d+)?", re.IGNORECASE)

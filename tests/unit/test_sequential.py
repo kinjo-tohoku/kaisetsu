@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from kaisetsu.api import (
     AtomSite,
@@ -20,7 +21,8 @@ from kaisetsu.api import (
     Structure,
     calculate_pattern,
 )
-from kaisetsu.refine.sequential import refine_sequence
+from kaisetsu.io.readers import read_powder_data
+from kaisetsu.refine.sequential import read_like, refine_sequence
 
 
 def test_refine_sequence_tracks_lattice(tmp_path: Path) -> None:
@@ -112,3 +114,28 @@ def test_refine_sequence_decides_the_weights_for_each_data_set(tmp_path: Path) -
         proj, paths[:1], params=["h0:Ni:scale"], progress=lambda _m: flags.append(h.model_weights)
     )
     assert flags == [False]
+
+
+def _banks(path: Path, *numbers: int) -> Path:
+    """番号 n のバンクの強度が 100 n の GSAS 形式のファイル。"""
+    text = "title\n"
+    for n in numbers:
+        text += f"BANK {n} 4 1 CONST 2400 5 0 0\n" + f" 1{100 * n:6d}" * 4 + "\n"
+    path.write_text(text, encoding="latin-1")
+    return path
+
+
+def test_the_same_bank_is_read_from_the_following_files(tmp_path: Path) -> None:
+    """続きのファイルからは、並び順でなく番号が同じバンクを読む。無ければ断る。"""
+    first = _banks(tmp_path / "a.gsa", 2, 3)
+    reference = dict(read_powder_data(first, bank=2).metadata)  # バンク 3
+    more = _banks(tmp_path / "b.gsa", 1, 2, 3)
+    assert read_like(more, reference).y[0] == 300.0  # 以前は、上から 2 番目のバンク 2
+    with pytest.raises(ValueError, match=r"バンク 3 .*バンク 1, 2"):
+        read_like(_banks(tmp_path / "c.gsa", 1, 2), reference)
+    # 番号の分からない古いプロジェクトでは、これまでどおり並び順
+    old = {k: v for k, v in reference.items() if k not in ("bank_number", "path")}
+    assert read_like(more, old).y[0] == 200.0
+    # 1 バンクだけのファイルが続くとき、番号は測定の通し番号などのことがある
+    single = dict(read_powder_data(_banks(tmp_path / "d.gsa", 5)).metadata)
+    assert read_like(_banks(tmp_path / "e.gsa", 6), single).y[0] == 600.0

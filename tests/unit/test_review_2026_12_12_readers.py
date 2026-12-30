@@ -15,6 +15,7 @@ import pytest
 
 from kaisetsu.io import read_powder_data
 from kaisetsu.io.readers import bank_count, bank_numbers
+from kaisetsu.io.readers.gsas import gsas_bank_of
 from kaisetsu.io.readers.vendors import parse_ras_text
 from kaisetsu.io.readers.xy import parse_xy_text
 from kaisetsu.pattern.instrument import CWInstrument
@@ -213,10 +214,40 @@ def test_gsas_data_carries_the_number_on_its_bank_line(tmp_path: Path) -> None:
     # 同じ番号が並ぶファイルは、選ぶための番号としては使えないので、並び順にする
     p.write_text("title\n" + line.format(n=1) + line.format(n=1), encoding="latin-1")
     assert bank_numbers(p) == [1, 2]
-    assert read_powder_data(p, bank=2).metadata["bank_number"] == 1
+    assert read_powder_data(p, bank=2).metadata["bank_number"] == 2
     p.write_text("title\n" + line.format(n="A"), encoding="latin-1")
     assert bank_numbers(p) == [1] and read_powder_data(p).metadata["bank_number"] == 1
     assert bank_numbers(tmp_path) == [1]
+
+
+def test_bank_number_of_data_saved_without_one(tmp_path: Path) -> None:
+    """番号を残していなかった版(0.1.28 まで)のデータは、元のファイルから番号を引く。"""
+    line = "BANK {n} 4 1 CONST 2400 5 0 0\n 1   100 1   200 1   300 1   400\n"
+    p = tmp_path / "banks.gsa"
+    p.write_text("title\n" + line.format(n=2) + line.format(n=3), encoding="latin-1")
+    meta = dict(read_powder_data(p, bank=2).metadata)
+    assert gsas_bank_of(meta) == 3
+    del meta["bank_number"]
+    assert gsas_bank_of(meta) == 3
+    p.unlink()
+    assert gsas_bank_of(meta) is None  # 元のファイルが無ければ分からない
+    assert gsas_bank_of({"format": "xy"}) is None
+
+
+def test_constant_wavelength_files_with_several_banks(tmp_path: Path, data_dir: Path) -> None:
+    """定波長の装置ファイルも、データの番号のバンクを読む(1 バンクだけなら番号によらない)。"""
+    bank = (
+        "#Bank {n}: GSAS-II instrument parameter file; do not add/delete items!\n"
+        "Type:PNC\nBank:{n}\nLam:{lam}\nZero:0.0\nPolariz.:0.0\nU:100.0\nV:-100.0\nW:100.0\n"
+        "X:0.0\nY:0.0\nZ:0.0\nSH/L:0.02\nAzimuth:0.0\n"
+    )
+    p = tmp_path / "two.instprm"
+    p.write_text(bank.format(n=1, lam=1.5) + bank.format(n=2, lam=2.4), encoding="utf-8")
+    assert CWInstrument.from_instrument_file(p).radiation.wavelength == 1.5
+    assert CWInstrument.from_instrument_file(p, bank=2).radiation.wavelength == 2.4
+    one = data_dir / "pbso4" / "INST_XRY.PRM"
+    expected = CWInstrument.from_instrument_file(one)
+    assert CWInstrument.from_instrument_file(one, bank=2) == expected
 
 
 def test_instprm_banks_and_semicolons(tmp_path: Path) -> None:

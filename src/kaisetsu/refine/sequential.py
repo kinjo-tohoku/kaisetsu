@@ -30,7 +30,7 @@ import numpy as np
 from kaisetsu.i18n import tr
 from kaisetsu.io.readers import read_powder_data, too_few_points_message
 from kaisetsu.io.readers.bruker import is_bruker_raw
-from kaisetsu.io.readers.gsas import is_gsas_file
+from kaisetsu.io.readers.gsas import gsas_bank_numbers, gsas_bank_of, is_gsas_file
 from kaisetsu.pattern.histogram import PowderData
 from kaisetsu.refine.cell_scan import CellScanResult, scan_all_cells
 from kaisetsu.refine.lsq import FitResult, convergence_note
@@ -98,17 +98,41 @@ class SequenceResult:
         return "\n".join(lines)
 
 
+def _same_bank(path: Path, reference: dict[str, object], position: int) -> int:
+    """最初のデータと同じバンクが、path の上から何番目か(position は最初のデータで何番目か)。
+
+    バンクの番号で探す。並び順で選ぶと、バンク 2 と 3 だけのデータから始めて、次のファイルに
+    バンク 1〜3 があるとき、別のバンクを黙って読む。番号の分からない古いプロジェクトでは並び順。
+    バンクが 1 つだけのファイルを続けて読むときは、番号が違っても読む(測定の通し番号などが
+    書いてあることがある)。
+    """
+    number = gsas_bank_of(reference)
+    numbers = gsas_bank_numbers(path)
+    if number is None or (position == 1 and len(numbers) == 1):
+        return position
+    if number not in numbers:
+        raise ValueError(
+            tr(
+                "{name}: バンク {bank} のデータがありません(このファイルにあるのはバンク {banks})",
+                name=path.name,
+                bank=number,
+                banks=", ".join(str(n) for n in numbers),
+            )
+        )
+    return numbers.index(number) + 1
+
+
 def read_like(path: Path, reference: dict[str, object]) -> PowderData:
     """最初のデータ(そのメタデータ reference)と同じ BANK・同じ走査を path から読む。
 
     複数 BANK の GSAS ファイルで BANK 2 を選んで精密化したプロジェクトの逐次精密化が、後の
     ファイルを既定の BANK 1 で読み、装置パラメータは BANK 2 のまま合わせていた(レビュー
-    2026-12-12 C-03)。Bruker の複数レンジ(scan)も同じ。指定の BANK が無いファイルは
-    リーダーがエラーにする(黙って別の BANK を読まない)。
+    2026-12-12 C-03)。Bruker の複数レンジ(scan)も同じ。同じ BANK が無いファイルはエラーに
+    する(黙って別の BANK を読まない)。
     """
     bank = reference.get("bank")
     if isinstance(bank, int) and not isinstance(bank, bool) and is_gsas_file(path):
-        return read_powder_data(path, bank=bank)
+        return read_powder_data(path, bank=_same_bank(path, reference, bank))
     scan = reference.get("scan")
     if isinstance(scan, int) and not isinstance(scan, bool):
         try:

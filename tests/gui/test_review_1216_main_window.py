@@ -360,6 +360,34 @@ def test_instrument_dialog_gets_the_bank_of_the_histogram(
     assert seen == [(4, 5000.0)]  # 以前は、上から 2 番目のバンク(8000)を読んだ
 
 
+def test_banks_with_the_same_number_are_told_apart_by_their_order(
+    tiny_window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """BANK 行の番号がどれも同じファイルでは、装置ファイルのバンクも上から何番目かで照らす。"""
+    head = "BANK 1 60 60 SLOG 8000 8590 0.0002 0 FXYE\n"
+    rows = "".join(f"{8000 + 10 * k} {100 + k} 1.0\n" for k in range(60))
+    path = tmp_path / "same.gsa"
+    path.write_text("t\n" + (head + rows) * 2, encoding="latin-1")
+    instprm = tmp_path / "two.instprm"
+    instprm.write_text(_tof_bank(1, 7000.0, 90.0) + _tof_bank(2, 22000.0, 90.0), encoding="utf-8")
+    monkeypatch.setattr(
+        "kaisetsu.gui.tof_dialog.QFileDialog.getOpenFileName", lambda *a, **k: (str(instprm), "")
+    )
+    titles: list[str] = []
+
+    def read_file(self: TOFInstrumentDialog) -> QDialog.DialogCode:
+        self.load_instprm()
+        titles.append(self.windowTitle())
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(TOFInstrumentDialog, "exec", read_file)
+    win = tiny_window
+    assert win.load_data_file(str(path), all_banks=True)
+    assert titles == ["TOF 装置パラメータ(バンク 1)", "TOF 装置パラメータ(バンク 2)"]
+    difc = [h.instrument.difc for h in win.project.histograms if h.is_tof]  # type: ignore[union-attr]
+    assert difc == [7000.0, 22000.0]
+
+
 def test_bank_choice_shows_the_numbers_in_the_file(
     tiny_window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

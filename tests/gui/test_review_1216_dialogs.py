@@ -149,6 +149,35 @@ def test_wizard_blocks_next_while_the_chosen_data_is_unreadable(
     assert "2θ" in page.info.text() and page.isComplete()
 
 
+def test_wizard_reads_the_wavelength_of_a_file_picked_again_after_mending(
+    qtbot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    """読めなかったファイルを直して同じ名前で選び直すと、書いてある波長が装置ページに入る。
+
+    以前は、欄の文字列が同じなので「変わった」と伝わらず、装置ページは Cu Kα のままだった。
+    """
+    win = MainWindow()
+    qtbot.addWidget(win)
+    wiz = StartWizard(win)
+    qtbot.addWidget(wiz)
+    path = tmp_path / "scan.asc"
+    path.write_text("これは測定データではありません\n", encoding="utf-8")
+    monkeypatch.setattr(
+        wizard_mod.QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: (str(path), ""))
+    )
+    page, lam1 = wiz.page_data, wiz.page_inst.dialog.lam1
+    page._browse()
+    assert not page.isComplete() and lam1.value() == pytest.approx(1.5406, abs=1e-3)
+    counts = ", ".join(str(100 + k) for k in range(60))
+    path.write_text(
+        "*WAVE_LENGTH1\t=  0.70932\n*BEGIN\n*START\t=  10.0\n*STEP\t=  0.02\n*COUNT\t=  60\n"
+        f"{counts}\n*END\n*EOF\n",
+        encoding="utf-8",
+    )
+    page._browse()
+    assert page.isComplete() and lam1.value() == pytest.approx(0.70932)
+
+
 # ---------------------------------------------------------------- GB-2
 def test_lattice_dialog_wavelength_range_matches_instrument_dialog(qtbot) -> None:  # type: ignore[no-untyped-def]
     """GB-2: 0.1 Å より短い放射光・10 Å より長い中性子のヘッダの波長が丸められない。"""

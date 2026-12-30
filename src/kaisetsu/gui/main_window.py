@@ -74,6 +74,7 @@ from kaisetsu.gui.worker import RefineThread, RefineWorker
 from kaisetsu.io.export import write_pattern_csv, write_pdf_csv, write_reflections_csv
 from kaisetsu.io.project import load_project_with_notes, save_project
 from kaisetsu.io.readers import read_powder_data, too_few_points_message
+from kaisetsu.io.readers.gsas import gsas_bank_of
 from kaisetsu.pattern.instrument import CWInstrument, SampleGeometry
 from kaisetsu.pattern.tof import TOFInstrument
 from kaisetsu.pdf.data import PDFData, read_pdf_data
@@ -1246,6 +1247,11 @@ class MainWindow(QMainWindow):
                 ),
             )
             return False
+        except Exception as exc:
+            # モデルが計算できない(磁気形状因子の係数が無いイオンなど)
+            log.warning("書き出せませんでした: %s (%s)", path, exc)
+            QMessageBox.critical(self, title, tr("保存できませんでした:\n{error}", error=exc))
+            return False
         self._remember_dir(path)
         return True
 
@@ -1398,6 +1404,7 @@ class MainWindow(QMainWindow):
         if instrument is None:
             dlg = InstrumentDialog(None, None, self)
             dlg.setWindowTitle(tr("このデータの装置と試料の設定"))
+            dlg.bank = number
             dlg.apply_hints(data.metadata)
             if data.metadata.get("target"):
                 self.log(
@@ -1859,6 +1866,7 @@ class MainWindow(QMainWindow):
             self._refresh_all()
             return
         dlg = InstrumentDialog(h.instrument, h.sample, self)
+        dlg.bank = _bank_number(h.data.metadata)
         if dlg.exec() != InstrumentDialog.DialogCode.Accepted:
             return
         inst, smp = dlg.result_instrument()
@@ -2800,12 +2808,16 @@ def _status_line(message: str) -> str:
 
 
 def _bank_number(meta: dict[str, object]) -> int | None:
-    """データの BANK 行に書いてある番号(BANK の無い形式なら None)。
+    """画面に出し、装置ファイルのバンクと照らす番号(BANK の無い形式なら None)。
 
-    番号を残していなかった版(0.1.28 まで)で保存したプロジェクトでは、上から何番目か。
+    番号が分からないとき(0.1.28 までに保存したプロジェクトで、元のファイルも無い)は、上から
+    何番目か。
     """
-    number = meta.get("bank_number", meta.get("bank"))
-    return number if isinstance(number, int) and not isinstance(number, bool) else None
+    number = gsas_bank_of(meta)
+    if number is not None:
+        return number
+    position = meta.get("bank")
+    return position if isinstance(position, int) and not isinstance(position, bool) else None
 
 
 def _guess_tof_instrument(meta: dict[str, object]) -> TOFInstrument:

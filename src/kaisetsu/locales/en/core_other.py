@@ -225,6 +225,7 @@ T: dict[str, str] = {
     "{name}: TOF の装置ファイルです(TOF 装置の設定で読んでください)": "{name}: this is a TOF instrument file (load it in the TOF instrument settings)",
     "{name}: 波長 [Wave length] がありません": "{name}: no wavelength [Wave length]",
     "{name}: バンク {bank} の装置パラメータがありません(このファイルにあるのはバンク {banks})": "{name}: no instrument parameters for bank {bank} (banks in this file: {banks})",
+    "{name}: バンク {bank} のデータがありません(このファイルにあるのはバンク {banks})": "{name}: no data for bank {bank} (banks in this file: {banks})",
     # pattern/presets.py
     # (装置プリセットの名前(PRESETS のキー)は表示する側が tr(name) で訳す)
     "プリセット '{key}' はありません。番号 1〜{n}、短い名前({aliases})、または正式名で指定してください": "No preset '{key}'. Specify a number 1–{n}, a short name ({aliases}) or the full name",

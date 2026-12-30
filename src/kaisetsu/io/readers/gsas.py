@@ -20,6 +20,7 @@ GSAS-II の G2pwd_fxye.py と同じ解釈(強度 0 の点は重み 0)。
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
@@ -72,27 +73,55 @@ def _bank_number(header: list[str], position: int) -> int:
         return position
 
 
+def _bank_labels(lines: list[str]) -> list[int]:
+    """BANK 行の番号(並んでいる順)。同じ番号が 2 つ以上あれば区別できないので、上から何番目か。"""
+    headers = [line.split() for line in lines if line.startswith("BANK")]
+    numbers = [_bank_number(header, k) for k, header in enumerate(headers, start=1)]
+    return numbers if len(set(numbers)) == len(numbers) else list(range(1, len(numbers) + 1))
+
+
+def _text_lines(path: Path) -> list[str]:
+    """ファイルの行。DOS の EOF(Ctrl-Z、0x1A)で終わる古いファイルは、そこまで。"""
+    # そこから先は読まない(そのまま数値にしようとして ValueError になっていた。GSAS-II も 0x1A で
+    # 読み終える。レビュー 2026-12-12 IO-6)
+    return path.read_text(encoding="latin-1").split(chr(26), 1)[0].splitlines()
+
+
 def gsas_bank_numbers(path: str | Path) -> list[int]:
-    """GSAS 形式ファイルの BANK 行に書いてある番号(並んでいる順。GSAS 形式でなければ空)。"""
+    """GSAS 形式ファイルのバンクの番号(並んでいる順。GSAS 形式でなければ空)。
+
+    BANK 行に書いてある番号。同じ番号が 2 つ以上あるファイルでは、上から何番目か(1 始まり)。
+    """
     try:
-        lines = Path(path).read_text(encoding="latin-1").splitlines()
+        return _bank_labels(_text_lines(Path(path)))
     except OSError:
         return []
-    headers = [line.split() for line in lines if line.startswith("BANK")]
-    return [_bank_number(header, k) for k, header in enumerate(headers, start=1)]
+
+
+def gsas_bank_of(metadata: Mapping[str, object]) -> int | None:
+    """読み込んだデータのバンクの番号(`gsas_bank_numbers` の番号)。GSAS 形式でなければ None。
+
+    番号を残していなかった版(0.1.28 まで)で保存したプロジェクトのデータには、上から何番目かしか
+    無い。元のファイルがあれば番号を引き、無ければ分からないので None。
+    """
+    number, position = metadata.get("bank_number"), metadata.get("bank")
+    if isinstance(number, int) and not isinstance(number, bool):
+        return number
+    if not isinstance(position, int) or isinstance(position, bool):
+        return None
+    path = metadata.get("path")
+    numbers = gsas_bank_numbers(str(path)) if path else []
+    return numbers[position - 1] if 1 <= position <= len(numbers) else None
 
 
 def read_gsas(path: str | Path, bank: int = 1) -> PowderData:
     """GSAS 形式を読む。複数 BANK があれば、上から bank 番目(1 始まり)を読む。
 
-    metadata の "bank" は上から何番目か(同じ所を読み直すため)、"bank_number" は BANK 行に書いて
-    ある番号(装置ファイルのバンクと照らすため)。
+    metadata の "bank" は上から何番目か(同じ所を読み直すため)、"bank_number" はバンクの番号
+    (`gsas_bank_numbers`。装置ファイルのバンクと照らすため)。
     """
     p = Path(path)
-    # DOS の EOF(Ctrl-Z、0x1A)で終わる古いファイルがある。そこから先は読まない(そのまま数値に
-    # しようとして ValueError になっていた。GSAS-II も 0x1A で読み終える。レビュー 2026-12-12 IO-6)
-    text = p.read_text(encoding="latin-1").split(chr(26), 1)[0]
-    lines = text.splitlines()
+    lines = _text_lines(p)
     title = lines[0].strip() if lines else ""
     bank_lines = [i for i, line in enumerate(lines) if line.startswith("BANK")]
     if not bank_lines:
@@ -240,7 +269,7 @@ def read_gsas(path: str | Path, bank: int = 1) -> PowderData:
         "subformat": fmt,
         "title": title,
         "bank": bank,
-        "bank_number": _bank_number(header, bank),
+        "bank_number": _bank_labels(lines)[bank - 1],
         "path": str(p),
         "binning": binning,
         "xunit": "tof_us" if is_tof else "two_theta_deg",

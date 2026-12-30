@@ -48,6 +48,10 @@ def _spin(value: float, lo: float, hi: float, decimals: int, step: float) -> QDo
 class InstrumentDialog(QDialog):
     """装置パラメータと試料形状の設定。"""
 
+    #: データのバンクの番号。複数バンクの装置ファイルを取り込むときは、この番号のバンクを読む
+    #: (TOF の装置のダイアログと同じ)。None なら、いちばん小さい番号のバンク
+    bank: int | None = None
+
     def __init__(
         self,
         instrument: CWInstrument | None,
@@ -280,7 +284,7 @@ class InstrumentDialog(QDialog):
         if not path:
             return
         try:
-            inst = CWInstrument.from_instrument_file(path)
+            inst = CWInstrument.from_instrument_file(path, bank=self.bank)
         except Exception as exc:
             QMessageBox.warning(
                 self, tr("装置ファイル"), tr("読めませんでした:\n{error}", error=exc)
