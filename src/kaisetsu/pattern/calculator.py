@@ -312,6 +312,9 @@ def default_d_max(x_min: float, wavelength: float) -> float:
     return wavelength / (2.0 * math.sin(math.radians(tt / 2.0)))
 
 
+#: ピークを計算する範囲(低角側、高角側)。FWHM の倍数(GSAS-II と同じ)
+WINDOW_FWHM = (50.0, 75.0)
+
 #: ピーク窓の点数の合計(全相・全波長)の上限。幅が発散したときにメモリを使い尽くす前に
 #: 止める(1e8 点で寄与配列 1 本が 800 MB。正常なら放射光の大きな格子でも 1e6 程度)
 MAX_WINDOW_POINTS = 100_000_000
@@ -336,6 +339,107 @@ def window_size_message(
     )
 
 
+@dataclass
+class PeakComponent:
+    """1 つの波長の成分の、反射ごとのピークの量(ピークの形を計算する前)。"""
+
+    wavelength: float
+    position: FloatArray  # 補正済みのピーク位置 [deg](この波長では届かない反射は NaN)
+    fwhm_gauss: FloatArray
+    fwhm_lorentz: FloatArray
+    intensity: FloatArray  # 積分強度(面積 1 の形に掛ける係数)
+
+
+def phase_peaks(
+    ph: PhaseContribution,
+    hkl: IntArray,
+    d: FloatArray,
+    multiplicity: IntArray,
+    f2: FloatArray,
+    instrument: CWInstrument,
+    sample: SampleGeometry,
+    *,
+    kalpha2_mode: str = "exact",
+    orientation: FloatArray | None = None,
+) -> list[PeakComponent]:
+    """1 相の、反射ごとのピークの位置・幅・積分強度を、波長の成分ごとに求める。
+
+    `calculate_pattern` の、ピークの形を計算する前の部分。パターンはここで決まる量だけを通して
+    パラメータに依存するので、微分(`kaisetsu.refine.jacobian`)もこの関数の差から組み立てる。
+
+    Args:
+        hkl, d, multiplicity: 反射の一覧。d は ph.structure の今の格子でのもの
+        f2: 反射ごとの |F|²
+        orientation: 選択配向の補正(`PhaseContribution.orientation_factor`)。None なら計算する
+    """
+    rad = instrument.radiation
+    lam1 = rad.wavelength
+    volume = ph.structure.lattice.volume
+    po = ph.orientation_factor(hkl) if orientation is None else orientation
+    out: list[PeakComponent] = []
+    corr1: FloatArray | None = None
+    fg1: FloatArray | None = None
+    fl1: FloatArray | None = None
+    for wl, ratio in rad.wavelengths:
+        # 使い回すのは Kα2 だけ。Kβ は λ1 から 10% 離れていて、tanθ の 1 次の近似では位置が
+        # 2θ = 100° で 0.8° ずれ、幅や LP も Kα1 の角度のものになる(レビュー 2026-12-16 PT-7)
+        reuse = kalpha2_mode == "gsas" and wl == rad.wavelength2 and corr1 is not None
+        if reuse:
+            # GSAS-II 流: Kα1 の補正位置に (360/π)(Δλ/λ) tanθ を足し、
+            # 強度補正と幅は Kα1 の位置で求めたものを使い回す
+            pos1 = _corrected_position(_bragg_two_theta(d, lam1), instrument, sample)
+            pos = pos1 + (360.0 / math.pi) * ((wl - lam1) / lam1) * np.tan(np.radians(pos1 / 2.0))
+            assert corr1 is not None and fg1 is not None and fl1 is not None
+            corr, fg, fl = corr1, fg1, fl1
+        else:
+            pos = _corrected_position(_bragg_two_theta(d, wl), instrument, sample)
+            lp = lorentz_factor(pos)
+            if rad.is_xray:
+                lp = lp * polarization_factor(pos, instrument.polarization)
+            if sample.kind is GeometryKind.DEBYE_SCHERRER:
+                absorb = cylinder_absorption(sample.mu_r, pos)
+            else:
+                absorb = surface_roughness_suortti(sample.roughness_a, sample.roughness_b, pos)
+            corr = lp * absorb
+            add_g2, add_l = ph.sample_broadening(pos, wl, hkl, 1.0 / (d * d))
+            fg = np.sqrt(instrument.fwhm_gauss(pos) ** 2 + add_g2)
+            fl = instrument.fwhm_lorentz(pos) + add_l
+            if wl == lam1:
+                corr1, fg1, fl1 = corr, fg, fl
+        ok = np.isfinite(pos)
+        ext = ph.extinction_factor(f2, wl, np.where(ok, pos, 90.0), rad.is_xray)
+        inten = ph.scale * ratio / volume * multiplicity * f2 * corr * po * ext
+        out.append(PeakComponent(wl, pos, fg, fl, inten))
+    return out
+
+
+def peak_windows(
+    x: FloatArray,
+    peaks: PeakComponent,
+    instrument: CWInstrument,
+    window_fwhm: tuple[float, float] = WINDOW_FWHM,
+) -> tuple[IntArray, IntArray, FloatArray]:
+    """反射ごとの計算の窓 x[start : stop] と、窓を決める幅 [deg]。計算しない反射は長さ 0。
+
+    GSAS-II と同じ規則: 低角側 50 幅 + 軸発散分、高角側 75 幅。90° を越えたら入れ替え。幅は
+    Γ_G + Γ_L で TCH の全 FWHM より少し大きい。この式はここだけにある(以前あった同じ式の関数は
+    未使用の二重実装だったので外した。レビュー 2026-10-18 その他)。
+    """
+    ok = np.isfinite(peaks.position)
+    pos_safe = np.where(ok, peaks.position, 0.0)
+    width = np.maximum(peaks.fwhm_gauss + peaks.fwhm_lorentz, 1e-4)
+    lo_w = window_fwhm[0] * (
+        width + (instrument.s_l + instrument.h_l) * np.abs(np.cos(np.radians(pos_safe)))
+    )
+    hi_w = window_fwhm[1] * width
+    high = pos_safe > 90.0
+    lo_w, hi_w = np.where(high, hi_w, lo_w), np.where(high, lo_w, hi_w)
+    i0 = np.searchsorted(x, pos_safe - lo_w).astype(np.int64)
+    i1 = np.searchsorted(x, pos_safe + hi_w).astype(np.int64)
+    use = ok & (peaks.intensity > 0.0) & (i1 > i0)
+    return i0, np.where(use, i1, i0), width
+
+
 def calculate_pattern(
     x: npt.ArrayLike,
     phases: Sequence[PhaseContribution],
@@ -345,7 +449,7 @@ def calculate_pattern(
     *,
     d_min: float | None = None,
     d_max: float | None = None,
-    window_fwhm: tuple[float, float] = (50.0, 75.0),
+    window_fwhm: tuple[float, float] = WINDOW_FWHM,
     kalpha2_mode: str = "exact",
     xray_table: TableName = "it1992",
     anomalous: Mapping[str, complex] | None = None,
@@ -379,7 +483,6 @@ def calculate_pattern(
     if sample is None:
         sample = SampleGeometry()
     rad = instrument.radiation
-    lam1 = rad.wavelength
     lams = [wl for wl, _ratio in rad.wavelengths]
     dmin = d_min if d_min is not None else default_d_min(float(xa[-1]), min(lams))
     dmax = d_max if d_max is not None else default_d_max(float(xa[0]), max(lams))
@@ -421,65 +524,26 @@ def calculate_pattern(
                 anomalous=anomalous,
                 override=scattering_override,
             )
-        volume = st.lattice.volume
         n_refl = len(refl)
         # 波長成分ごとの寄与(平らな配列、開始位置、窓の始まり、窓の長さ)
         parts: list[tuple[FloatArray, IntArray, IntArray, IntArray]] = []
         inten_total = np.zeros(n_refl)
-
-        po = ph.orientation_factor(refl.hkl)
-
         table: PeakTable | None = None
-        corr1: FloatArray | None = None
-        fg1: FloatArray | None = None
-        fl1: FloatArray | None = None
-        for wl, ratio in rad.wavelengths:
-            # 使い回すのは Kα2 だけ。Kβ は λ1 から 10% 離れていて、tanθ の 1 次の近似では位置が
-            # 2θ = 100° で 0.8° ずれ、幅や LP も Kα1 の角度のものになる(レビュー 2026-12-16 PT-7)
-            reuse = kalpha2_mode == "gsas" and wl == rad.wavelength2 and corr1 is not None
-            if reuse:
-                # GSAS-II 流: Kα1 の補正位置に (360/π)(Δλ/λ) tanθ を足し、
-                # 強度補正と幅は Kα1 の位置で求めたものを使い回す
-                pos1 = _corrected_position(_bragg_two_theta(refl.d, lam1), instrument, sample)
-                pos = pos1 + (360.0 / math.pi) * ((wl - lam1) / lam1) * np.tan(
-                    np.radians(pos1 / 2.0)
-                )
-                assert corr1 is not None and fg1 is not None and fl1 is not None
-                corr, fg, fl = corr1, fg1, fl1
-            else:
-                pos = _corrected_position(_bragg_two_theta(refl.d, wl), instrument, sample)
-                lp = lorentz_factor(pos)
-                if rad.is_xray:
-                    lp = lp * polarization_factor(pos, instrument.polarization)
-                if sample.kind is GeometryKind.DEBYE_SCHERRER:
-                    absorb = cylinder_absorption(sample.mu_r, pos)
-                else:
-                    absorb = surface_roughness_suortti(sample.roughness_a, sample.roughness_b, pos)
-                corr = lp * absorb
-                add_g2, add_l = ph.sample_broadening(pos, wl, refl.hkl, 1.0 / (refl.d * refl.d))
-                fg = np.sqrt(instrument.fwhm_gauss(pos) ** 2 + add_g2)
-                fl = instrument.fwhm_lorentz(pos) + add_l
-                if wl == lam1:
-                    corr1, fg1, fl1 = corr, fg, fl
-            ok = np.isfinite(pos)
-            ext = ph.extinction_factor(f2, wl, np.where(ok, pos, 90.0), rad.is_xray)
-            inten = ph.scale * ratio / volume * refl.multiplicity * f2 * corr * po * ext
-            # ピーク窓(GSAS-II と同じ規則: 低角側 50 幅 + 軸発散分、高角側 75 幅。90° を越えたら
-            # 入れ替え。幅は Γ_G + Γ_L で TCH の全 FWHM より少し大きい)をまとめて決め、全ピークを
-            # 一括計算する。この式はここだけにある(以前あった同じ式の関数 peak_window は未使用の
-            # 二重実装だったので外した。レビュー 2026-10-18 その他)
-            pos_safe = np.where(ok, pos, 0.0)
-            width = np.maximum(fg + fl, 1e-4)
-            lo_w = window_fwhm[0] * (
-                width + (instrument.s_l + instrument.h_l) * np.abs(np.cos(np.radians(pos_safe)))
-            )
-            hi_w = window_fwhm[1] * width
-            high = pos_safe > 90.0
-            lo_w, hi_w = np.where(high, hi_w, lo_w), np.where(high, lo_w, hi_w)
-            i0 = np.searchsorted(xa, pos_safe - lo_w).astype(np.int64)
-            i1 = np.searchsorted(xa, pos_safe + hi_w).astype(np.int64)
-            use = ok & (inten > 0.0) & (i1 > i0)
-            i1 = np.where(use, i1, i0)
+        for comp in phase_peaks(
+            ph,
+            refl.hkl,
+            refl.d,
+            refl.multiplicity,
+            f2,
+            instrument,
+            sample,
+            kalpha2_mode=kalpha2_mode,
+        ):
+            pos, inten = comp.position, comp.intensity
+            fg, fl = comp.fwhm_gauss, comp.fwhm_lorentz
+            # 全ピークの窓をまとめて決め、一括計算する
+            i0, i1, width = peak_windows(xa, comp, instrument, window_fwhm)
+            pos_safe = np.where(np.isfinite(pos), pos, 0.0)
             n_window += int(np.sum(i1 - i0))
             if n_window > max_window_points:
                 raise PatternSizeError(
